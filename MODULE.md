@@ -110,7 +110,9 @@ All shipped assemblies are `autoReferenced: false` — a consumer references the
 - `AssetGroup` (`AssetEntry`, `DistributionMode`, `BundlePackingMode`) — authored content unit.
 - `ContentBuildManifest` (`ContentSet`, `BuildSelectionMode`) — curated set-based build entry point; `ResolveGroups`.
 - `CatalogEditorConfig` (`ContentEnvironmentEntry`, `BuildMode`) — the build "how": platform, mode, env, catalog versioning.
-- `BundleBuildPipeline` (`ContentBuildReport`, `BundleReportEntry`) — the SBP build.
+- `BundleBuildPipeline` (`ContentBuildReport`, `BundleReportEntry`) — the SBP build; `Plan(groups)` only says where every file would lie (§2).
+- `BundlePlanner` (`BundlePlan`, `IPlanFiles`) — the rules that give every file its bundle. No Unity types, so a test needs only names.
+- `ContentLayout` (`LayoutBundle`, `LayoutFile`, `LayoutNeed`, `LayoutCopies`) — where every file lies and which bundle needs which, as data and as text.
 - `CatalogBuilder` — builds the catalog document (in-memory); `CatalogEditorBuildRunner` is the **single** on-disk catalog producer (one binary `.lzma`, see §2). `ContentDeliveryMenu` / `CatalogEditorBuildRunner` — menu entry points.
 - `BuildScope` / `BuildScopeFilter`, `BundleDuplicateAnalyzer`, `ContentBuildReportExporter`.
 - `EditorFastPathMode` (`[InitializeOnLoad]`) + `EditorAssetSource` + `EditorAddressMap` — the play-mode fast path.
@@ -270,7 +272,11 @@ anywhere under `Assets` — the pipeline finds them via `AssetDatabase`):
 - **`AssetGroup`** — one per logical bundle. Set `BundleName` (defaults to the asset file name),
   `Distribution` (`Local`/`Remote`), `Packing` (`PackTogether`/`PackSeparately`), `Phase`, an optional
   content-`Pack` id, `ExcludeInProduction`, and the `Entries` (each an asset + stable `Address` +
-  free-form `Labels`).
+  free-form `Labels`). Two switches decide where files lie (§2):
+  - `CollectsShared`: the bundle of this group also takes the common files. Only one group of a build can do
+    that.
+  - `MediaApart`: pictures and sounds go into a second bundle `<name>_media`. After a change of a prefab the app
+    then loads only the small bundle again. Not with `PackSeparately`.
 - **`CatalogEditorConfig`** — the "how" of a build, centered on the `OfflineBuild` switch (force every
   group into StreamingAssets and strip remote entries). Carries `BuildPlatform`, `Mode`
   (`Development`/`Production` — Production drops `ExcludeInProduction` groups), `GameId`, the shared
@@ -311,12 +317,57 @@ Run a menu item under `PFound/Content Delivery/`:
   groups), honoring the offline switch + upload gate; `App Clear Embedded Package` clears the staged
   StreamingAssets content. (The old `Selected Groups` / `Production` menus were removed — set-selection
   is the manifest's job, and Production is now `CatalogEditorConfig.Mode`.)
-- `Analyze Duplicate Dependencies` — reports assets implicitly embedded in more than one bundle.
+- `Plan Content (All Groups, No Build)` — opens the list of what would lie where, without a build.
 
 The build runs on the **Scriptable Build Pipeline** (`BundleBuildPipeline` → `ContentPipeline`):
-groups become `AssetBundleBuild`s, each bundle output is content-addressed by its hash. Output goes to
-`<project>/ContentBuild/`. Bundle bytes are LZMA-compressed for transfer by default
-(`BundleCompression.Lzma`, Unity-uncompressed underneath); the runtime decompresses.
+it gives every file its bundle, and each bundle output is content-addressed by its hash. Output goes to
+`<project>/ContentBuild/`. Remote bundles are LZMA-compressed for transfer by default
+(`BundleCompression.Lzma`, Unity-uncompressed underneath); the runtime decompresses. Local bundles are
+always `BundleCompression.None`: nobody downloads them, and `ContentCatalogService` opens them where they lie.
+
+**In which bundle a file lies.** The files of a group need other files: a prefab its materials, a material its
+pictures and its shader. Left alone, Unity packs a copy of such a file into every bundle that needs it. So the
+build first asks Unity's pipeline which file needs which, and then gives every file one place (`BundlePlanner`):
+
+| The file | Its bundle |
+| --- | --- |
+| It has an address | The one of its group |
+| It has none, and one bundle needs it | That one |
+| It has none, and two or more bundles need it | The shared bundle |
+
+- The shared bundle is the one of the group with `CollectsShared`. If no group has it, the build makes a bundle
+  named `shared`, and only when there is something to share. It is Local when a Local bundle needs it.
+- With `MediaApart` the pictures and sounds of a group lie in `<name>_media`. For the table both bundles count
+  as one, so what only this group needs is not shared.
+- A file without an address has no line in the catalog. Its name in the bundle is its GUID, so moving it changes
+  no bundle.
+- Scripts and the parts of Unity itself (for example the material `Sprites-Default`) cannot be shared. Every
+  bundle has its own copy, and the list names them.
+- The same content always gives the same bundles, in whatever order the groups and their entries stand.
+
+**What stops a build.** The error names the group and the file and says what to do:
+- an entry without a file or without an address, or with something a bundle cannot hold (a script, a folder)
+- one address twice, or one file twice: a file has one place and one address
+- a scene in one bundle with other files: Unity does not pack that
+- a second group with `CollectsShared`; `CollectsShared` or `MediaApart` together with `PackSeparately`
+- two bundles with the same name
+- bundles that need each other in a circle: the app could open none of them. The error names for every step the
+  two files that are the reason
+- a file that Unity has packed into two bundles all the same. The build looks for it in what was written, so
+  this also finds a mistake of the plan
+
+The inspectors show the first four before a build.
+
+**The list.** Every build writes `ContentBuild/content-<platform>.txt`: each bundle with its size and the bundles
+it needs, its files by size, who needs the common ones, and what still lies in more than one bundle. It has no
+dates in it, so two of them can be compared. The same as data is `ContentBuildReport.Layout`. A game can also ask
+without a build, for example in a test:
+
+```csharp
+ContentLayout layout = BundleBuildPipeline.Plan(groups);
+Assert.IsFalse(layout.Needs("forest", "seaside"));   // names of groups or bundles; also through a third one
+Assert.AreEqual("shared", layout.BundleOf("Assets/Art/Grass.mat"));
+```
 
 **The catalog is a single binary `.lzma` file.** `CatalogEditorBuildRunner` is the one and only catalog
 producer (`BundleBuildPipeline` builds the document in-memory but writes no catalog file). Its name
@@ -512,6 +563,9 @@ ContentDelivery/
 ├─ Editor/                           # PFound.ContentDelivery.Editor (Editor-only)
 │  ├─ AssetGroup.cs · CatalogEditorConfig.cs · AssetReferenceDrawer.cs
 │  ├─ BundleBuildPipeline.cs · CatalogBuilder.cs      # Scriptable Build Pipeline build + catalog emit
+│  ├─ BundlePlanner.cs               # the rules: in which bundle every file lies (no Unity types)
+│  ├─ ProjectFiles.cs · UnityPipeline.cs      # asks Unity which file needs which, runs its pipeline
+│  ├─ ContentLayout.cs               # the finished layout, as data and as text
 │  ├─ BuildScope.cs · BundleDuplicateAnalyzer.cs · ContentBuildReportExporter.cs
 │  ├─ ContentDeliveryMenu.cs · CatalogEditorBuildRunner.cs   # menu entry points
 │  ├─ EditorFastPathMode.cs · EditorAssetSource.cs · EditorAddressMap.cs
@@ -558,6 +612,8 @@ the natural caller.
 
 - **Catalog updates are whole-catalog swaps**, not shard/diff: a changed `Catalog.Version` re-pulls
   content; there is no partial catalog merge.
+- **There is one shared bundle for all common files.** Whoever needs one of them gets all of them. Common files
+  are shared whole: when two bundles use one mesh each of a large model, the whole model is in the shared bundle.
 - **Hasher must match end-to-end.** The runtime source and the build must use the same `IContentHasher`
   (runtime/build default `XxHash3ContentHasher`; `BundleProvisioner`'s bare default is
   `Sha256ContentHasher`). A mismatch fails hash verification.
@@ -579,4 +635,5 @@ in the middle.
 
 The engine-free catalog/provisioning/scheduling core has a standalone csc/mono runner
 (`Core/Tests/Program.cs`, asmdef `noEngineReferences: true`); the runtime + editor layers have NUnit
-EditMode/PlayMode suites under `Tests/`.
+EditMode/PlayMode suites under `Tests/`. `BundlePlannerTests` checks the rules of the plan with names only;
+`SharedPackTests` makes small prefabs, pictures, sounds and scenes, builds them and opens the finished bundles.

@@ -36,7 +36,12 @@ var hero = await loader.InstantiateAsync<GameObject>("props/hero");   // never a
 | Download policy | `DownloadSchedulerOptions` (split retry + stall watchdog), `DownloadSpeedMeter` |
 | How long the start waits | `ContentServiceOptions.PointerTimeLimit`, `CatalogTimeLimit`; then the content that the app has |
 | Authoring (editor) | `AssetGroup`, `CatalogEditorConfig` SOs + `PFound/Content Delivery/…` menu |
+| What lies in which bundle (editor) | `ContentBuildReport.Layout`, or without a build `BundleBuildPipeline.Plan(groups)` → `ContentLayout` |
 | Diagnostics | `ContentMemoryReporter.Capture(deep)` → `ContentMemoryReport` |
+
+A group lists the assets the app asks for. What they need beside that (materials, pictures, shaders) is packed
+by the build itself: into the bundle that needs it, or into one shared bundle when two or more do. Every build
+writes a readable list of it, `ContentBuild/content-<platform>.txt`.
 
 ## Dependencies
 
