@@ -80,6 +80,13 @@ namespace PFound.ContentDelivery.Tests
                 "forest: tree.prefab='tree' -> shared_local | seaside: boat.prefab='boat' -> shared, shared_local | shared: sail.mat | " +
                 "shared_local: bark.mat, bark.png | village: hut.prefab='hut' -> shared", Text(plan));
             CollectionAssert.AreEqual(new[] { "forest", "shared_local" }, plan.Bundles.Where(b => b.Local).Select(b => b.Name));
+
+            // The picture of the sail is in the app. The sail stays on the server, so it can change without a new app.
+            forest.Entries.Add(new PlanEntry { File = "sail.png", Address = "sail" });
+            Assert.AreEqual(
+                "forest: sail.png='sail', tree.prefab='tree' -> shared_local | seaside: boat.prefab='boat' -> shared, shared_local | " +
+                "shared: sail.mat -> forest | shared_local: bark.mat, bark.png | village: hut.prefab='hut' -> shared",
+                PlanOf(BarkAndSail().With("sail.mat", "sail.png"), forest, Group("seaside", "boat.prefab"), Group("village", "hut.prefab")));
         }
 
         [Test]
