@@ -13,7 +13,8 @@ namespace PFound.ContentDelivery.Core
     /// <see cref="CatalogBundle.Hash"/> is the remote object name (download + verify target), and the cache file is
     /// named by <see cref="CatalogBundle.UncompressedHash"/> — so the cache holds the RAW bundle exactly once (1×),
     /// even for compressed content: the compressed blob is verified and decompressed in-flight, never persisted.
-    /// A present cache file is trusted by its content-addressed name (no per-launch re-hash of a large bundle).
+    /// A present cache file is trusted by its content-addressed name (no per-launch re-hash of a large bundle): what is not
+    /// whole and checked yet has another one (<see cref="UnfinishedFile"/>).
     /// Download is the one external boundary, so retry/backoff + hash verification concentrate here; transports stay dumb.
     /// </summary>
     public sealed class BundleProvisioner
@@ -28,6 +29,7 @@ namespace PFound.ContentDelivery.Core
         private readonly string _baseUrl;
         private readonly string _localBaseUrl;
         private readonly int _maxAttempts;
+        private readonly IDiskSpace _diskSpace;
         // Bounds how many bundles are checked and unpacked at once (CPU-bound + holds a working buffer each) — a
         // count-based mem/CPU guard; leaves a core for the main thread.
         private readonly SemaphoreSlim _storeGate = new SemaphoreSlim(Math.Max(1, Environment.ProcessorCount - 1));
@@ -42,9 +44,10 @@ namespace PFound.ContentDelivery.Core
         /// URL. Null falls back to <paramref name="baseUrl"/>, so a remote-only catalog needs only the one origin.
         /// </param>
         /// <param name="hasher">Content hasher; null = SHA-256. MUST match the hasher the catalog was built with.</param>
+        /// <param name="diskSpace">Says how much room there is; null = .NET is asked, which has no answer on a tablet.</param>
         public BundleProvisioner(
             IDownloadTransport transport, string cacheDirectory, string baseUrl, string localBaseUrl = null,
-            int maxAttempts = 3, IContentHasher hasher = null)
+            int maxAttempts = 3, IContentHasher hasher = null, IDiskSpace diskSpace = null)
         {
             if (maxAttempts < 1) throw new ArgumentOutOfRangeException(nameof(maxAttempts));
             _transport = transport;
@@ -53,6 +56,7 @@ namespace PFound.ContentDelivery.Core
             _baseUrl = baseUrl;
             _localBaseUrl = localBaseUrl;
             _maxAttempts = maxAttempts;
+            _diskSpace = diskSpace ?? new DriveDiskSpace();
         }
 
         /// <summary>The cache path of the ready-to-load (raw) bundle, named by its uncompressed content hash.</summary>
@@ -63,13 +67,25 @@ namespace PFound.ContentDelivery.Core
         /// Ensures a verified, ready-to-load local copy of <paramref name="bundle"/> and returns its path. A present
         /// cache file (named by the uncompressed hash) is trusted without re-hashing. On a miss, downloads the stored
         /// object with retry, verifies it against <see cref="CatalogBundle.Hash"/>, then materializes the RAW bundle:
-        /// uncompressed content is written as-is; compressed content is stream-decompressed in-flight (the compressed
-        /// blob is never persisted → the cache stays 1×). The transport is only called on the thread of the caller; the
-        /// work on the downloaded bytes is done beside it. When a bundle is asked for while its download runs, that one is
-        /// waited for, and when it fails, all who waited get its error. Only when it is cancelled, the next of them begins a
-        /// new one.
+        /// uncompressed content goes straight into a file and is checked there, so it is never in memory as a whole;
+        /// compressed content is stream-decompressed in-flight (the compressed blob is never persisted → the cache stays
+        /// 1×). The transport is only called on the thread of the caller; the work on the downloaded bytes is done beside
+        /// it. When a bundle is asked for while its download runs, that one is waited for, and when it fails, all who waited
+        /// get its error. Only when it is cancelled, the next of them begins a new one.
+        /// <para>
+        /// However it ends, nothing half is left behind. A device without room is a
+        /// <see cref="NotEnoughDiskCapacityException"/>: before the download when the size of the bundle is known, otherwise
+        /// as soon as the device is full. It is not tried again.
+        /// </para>
         /// </summary>
-        public async Task<string> EnsureBundleAsync(CatalogBundle bundle, CancellationToken cancellationToken = default)
+        public Task<string> EnsureBundleAsync(CatalogBundle bundle, CancellationToken cancellationToken = default) =>
+            EnsureBundleAsync(bundle, null, cancellationToken);
+
+        /// <param name="received">
+        /// Is told how many bytes of the stored object have arrived so far; a new attempt begins with none. While somebody
+        /// else downloads the bundle it hears nothing. Null when nobody wants to know.
+        /// </param>
+        public async Task<string> EnsureBundleAsync(CatalogBundle bundle, IProgress<long> received, CancellationToken cancellationToken)
         {
             string loadable = GetCachePath(bundle);
             // Atomic writes mean a present file is complete; trust the content-addressed name (no per-launch re-hash).
@@ -77,7 +93,7 @@ namespace PFound.ContentDelivery.Core
 
             await InTurnAsync(loadable, isDownload: true, async () =>
             {
-                if (!File.Exists(loadable)) await DownloadAsync(bundle, loadable, cancellationToken);
+                if (!File.Exists(loadable)) await DownloadAsync(bundle, loadable, received, cancellationToken);
             }, cancellationToken);
             return loadable;
         }
@@ -109,35 +125,122 @@ namespace PFound.ContentDelivery.Core
             }
         }
 
-        private async Task DownloadAsync(CatalogBundle bundle, string loadablePath, CancellationToken cancellationToken)
+        private async Task DownloadAsync(
+            CatalogBundle bundle, string loadablePath, IProgress<long> received, CancellationToken cancellationToken)
         {
             // Local content ships in the build (StreamingAssets origin); remote content comes from the CDN.
             string origin = bundle.Local && !string.IsNullOrEmpty(_localBaseUrl) ? _localBaseUrl : _baseUrl;
-            string url = CombineUrl(origin, bundle.Hash);
+            string url = AssetBundleLayout.CombineUrl(origin, bundle.Hash);
+            UnfinishedFile.Delete(loadablePath); // of a run that was cut off: it is never used, and it takes room
             Exception last = null;
             for (int attempt = 1; attempt <= _maxAttempts; attempt++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 try
                 {
-                    byte[] stored = await _transport.DownloadBytesAsync(url, cancellationToken);
-                    await StoreBesideCallerAsync(bundle, stored, loadablePath, cancellationToken);
+                    EnsureRoom(bundle.SizeBytes, "The bundle '" + bundle.Name + "'");
+                    Directory.CreateDirectory(_cacheDirectory);
+                    if (bundle.Compression == BundleCompression.None)
+                        await FetchPlainAsync(bundle, url, loadablePath, received, cancellationToken);
+                    else
+                        await FetchPackedAsync(bundle, url, loadablePath, received, cancellationToken);
                     return;
                 }
-                catch (OperationCanceledException)
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                 {
-                    throw;
+                    throw; // any other one is the transport giving up, and that is a failed attempt
                 }
                 catch (ContentDeliveryException e) when (!e.Retryable)
                 {
                     throw; // fatal (no disk, corrupt archive) — don't waste the remaining attempts
                 }
+                catch (IOException e) when (DiskFull.IsReasonFor(e))
+                {
+                    throw new NotEnoughDiskCapacityException("The device is full, the bundle '" + bundle.Name + "' does not fit: " + e.Message, e);
+                }
                 catch (Exception e)
                 {
                     last = e;
                 }
+                finally
+                {
+                    UnfinishedFile.Delete(loadablePath);
+                }
             }
             throw new RetryCountExceededException(bundle.Name, _maxAttempts, url, last);
+        }
+
+        // The stored object is the bundle itself: it goes straight into a file, however large it is, and is checked there.
+        private async Task FetchPlainAsync(
+            CatalogBundle bundle, string url, string loadablePath, IProgress<long> received, CancellationToken cancellationToken)
+        {
+            string file = UnfinishedFile.NameOf(loadablePath);
+            if (received != null && _transport is IDownloadProgressTransport watched)
+                await watched.DownloadToFileAsync(url, file, received, cancellationToken);
+            else
+                await _transport.DownloadToFileAsync(url, file, cancellationToken);
+            if (received != null) received.Report(new FileInfo(file).Length);
+
+            await StoreBesideCallerAsync(() =>
+            {
+                if (!HasHash(file, bundle.Hash)) throw new HashMismatchException(bundle.Name);
+                Finish(loadablePath);
+            }, cancellationToken);
+        }
+
+        // The stored object is packed: it stays in memory and is unpacked straight into the file (input and output streamed →
+        // low peak memory). It is never written to disk itself, so the cache is 1×.
+        private async Task FetchPackedAsync(
+            CatalogBundle bundle, string url, string loadablePath, IProgress<long> received, CancellationToken cancellationToken)
+        {
+            byte[] stored = received != null && _transport is IDownloadProgressTransport watched
+                ? await watched.DownloadBytesAsync(url, received, cancellationToken)
+                : await _transport.DownloadBytesAsync(url, cancellationToken);
+            if (received != null) received.Report(stored.Length);
+
+            // How large it is unpacked stands in what has arrived. The room is asked here: Android only answers the caller's thread.
+            bool isKnown = _diskSpace.TryGetFree(_cacheDirectory, out long free);
+            await StoreBesideCallerAsync(() =>
+            {
+                if (!_hasher.Verify(stored, bundle.Hash)) throw new HashMismatchException(bundle.Name);
+                if (isKnown) EnsureFits(Lzma.ReadUncompressedLength(stored), free, "The bundle '" + bundle.Name + "', unpacked,");
+                Unpack(bundle, stored, UnfinishedFile.NameOf(loadablePath));
+                Finish(loadablePath);
+            }, cancellationToken);
+        }
+
+        private static void Unpack(CatalogBundle bundle, byte[] stored, string path)
+        {
+            try
+            {
+                using (var packed = new MemoryStream(stored, false))
+                using (var file = new FileStream(path, FileMode.Create, FileAccess.Write))
+                    Lzma.DecompressInto(packed, file);
+            }
+            catch (Exception e) when (!IsFileError(e))
+            {
+                throw new DecompressionFailedException("Failed to decompress bundle '" + bundle.Name + "'.", e);
+            }
+        }
+
+        // An app can fill the folder by itself, with what it has inside. Then the file that is there is good, and it may be open.
+        private static void Finish(string loadablePath)
+        {
+            if (!File.Exists(loadablePath)) UnfinishedFile.Finish(loadablePath);
+        }
+
+        /// <summary>
+        /// Refuses what does not fit on the device, before it is downloaded. Nothing is refused when the size (0) or the free
+        /// room is not known.
+        /// </summary>
+        internal void EnsureRoom(long needed, string what)
+        {
+            if (needed > 0 && _diskSpace.TryGetFree(_cacheDirectory, out long free)) EnsureFits(needed, free, what);
+        }
+
+        private static void EnsureFits(long needed, long free, string what)
+        {
+            if (free < needed) throw new NotEnoughDiskCapacityException(what + " needs " + needed + " bytes, and only " + free + " are free.");
         }
 
         /// <summary>
@@ -174,8 +277,7 @@ namespace PFound.ContentDelivery.Core
             string damage = "has wrong bytes";
             try
             {
-                if (string.Equals(_hasher.ComputeFile(path), Path.GetFileName(path), StringComparison.OrdinalIgnoreCase))
-                    return (false, "The file has the right bytes and stays.");
+                if (HasHash(path, Path.GetFileName(path))) return (false, "The file has the right bytes and stays.");
             }
             catch (Exception e) when (IsFileError(e))
             {
@@ -194,6 +296,9 @@ namespace PFound.ContentDelivery.Core
             }
         }
 
+        private bool HasHash(string path, string hash) =>
+            string.Equals(_hasher.ComputeFile(path), hash, StringComparison.OrdinalIgnoreCase);
+
         private static bool IsFileError(Exception e) => e is IOException || e is UnauthorizedAccessException;
 
         // Hashing, unpacking and writing a large bundle takes longer than a frame, and the thread of the caller may be the
@@ -208,66 +313,17 @@ namespace PFound.ContentDelivery.Core
 #endif
         }
 
-        private async Task StoreBesideCallerAsync(
-            CatalogBundle bundle, byte[] stored, string loadablePath, CancellationToken cancellationToken)
+        private async Task StoreBesideCallerAsync(Action work, CancellationToken cancellationToken)
         {
             await _storeGate.WaitAsync(cancellationToken);
             try
             {
-                await RunBesideCaller(() => Store(bundle, stored, loadablePath), cancellationToken);
+                await RunBesideCaller(work, cancellationToken);
             }
             finally
             {
                 _storeGate.Release();
             }
-        }
-
-        /// <summary>
-        /// Checks the downloaded bytes and writes the ready-to-load (raw) bundle to <paramref name="loadablePath"/>.
-        /// Uncompressed content is the bundle itself. Compressed content is decompressed by streaming the in-memory
-        /// blob straight into the cache file (input + output streamed → low peak memory) — the compressed blob is
-        /// never written to disk, so the cache is 1×. Before that a disk-capacity precheck runs against the uncompressed
-        /// size the LZMA header declares.
-        /// </summary>
-        private void Store(CatalogBundle bundle, byte[] stored, string loadablePath)
-        {
-            if (File.Exists(loadablePath)) return; // an app can fill the folder by itself, with what it has inside
-            if (!_hasher.Verify(stored, bundle.Hash)) throw new HashMismatchException(bundle.Name);
-
-            if (bundle.Compression == BundleCompression.None)
-            {
-                WriteCache(loadablePath, file => file.Write(stored, 0, stored.Length));
-                return;
-            }
-
-            EnsureDiskCapacity(Lzma.ReadUncompressedLength(stored), bundle.Name);
-            try
-            {
-                using (var packed = new MemoryStream(stored, false))
-                    WriteCache(loadablePath, file => Lzma.DecompressInto(packed, file));
-            }
-            catch (Exception e)
-            {
-                throw new DecompressionFailedException("Failed to decompress bundle '" + bundle.Name + "'.", e);
-            }
-        }
-
-        // Refuse to decompress when the cache drive can't hold the result (re-adds old AssetSystem robustness).
-        private void EnsureDiskCapacity(long needed, string bundleName)
-        {
-            long free;
-            try
-            {
-                string root = Path.GetPathRoot(Path.GetFullPath(_cacheDirectory));
-                free = new DriveInfo(root).AvailableFreeSpace;
-            }
-            catch
-            {
-                return; // can't determine free space → don't block on a guess
-            }
-            if (free < needed)
-                throw new NotEnoughDiskCapacityException(
-                    "Cannot cache bundle '" + bundleName + "': need " + needed + " bytes, " + free + " free.");
         }
 
         /// <summary>Ensures a whole dependency closure in dependencies-first order; returns each local path.</summary>
@@ -278,21 +334,6 @@ namespace PFound.ContentDelivery.Core
             for (int i = 0; i < closure.Count; i++)
                 paths.Add(await EnsureBundleAsync(closure[i], cancellationToken));
             return paths;
-        }
-
-        // The bundle gets its name only when it is complete, so a file with that name can be trusted.
-        private void WriteCache(string loadablePath, Action<Stream> write)
-        {
-            Directory.CreateDirectory(_cacheDirectory);
-            string temp = loadablePath + ".tmp";
-            using (var file = new FileStream(temp, FileMode.Create, FileAccess.Write)) write(file);
-            File.Move(temp, loadablePath);
-        }
-
-        private static string CombineUrl(string baseUrl, string name)
-        {
-            if (string.IsNullOrEmpty(baseUrl)) return name;
-            return baseUrl.EndsWith("/", StringComparison.Ordinal) ? baseUrl + name : baseUrl + "/" + name;
         }
     }
 }

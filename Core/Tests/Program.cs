@@ -43,6 +43,15 @@ namespace PFound.ContentDelivery.Core.Tests
                 Run("EnsureBundle trusts a present cache file by its content-addressed name", () => Ensure_TrustsCacheByName(temp));
                 Run("EnsureClosure provisions every bundle deps-first", () => Ensure_Closure(temp));
                 Run("EnsureBundle decompresses an LZMA bundle + caches", () => Ensure_DecompressesLzmaBundle(temp));
+                Run("EnsureBundle writes a plain bundle under another name until it is checked", () => Ensure_OtherNameUntilChecked(temp));
+                Run("EnsureBundle: a line that breaks in the middle, once and always", () => Ensure_LineBreaks(temp));
+                Run("EnsureBundle: wrong bytes, once and always", () => Ensure_WrongBytes(temp));
+                Run("EnsureBundle: no room is told before the download, or as soon as the disk is full, and not tried again", () => Ensure_NoRoom(temp));
+                Run("EnsureBundle: cancelled in the middle, it has stopped and leaves nothing", () => Ensure_CancelledInTheMiddle(temp));
+                Run("EnsureBundle: what an earlier run has left is deleted and never used", () => Ensure_Leftovers(temp));
+                Run("EnsureBundle: a transport that gives up by itself has failed and is not cancelled", () => Ensure_TransportGivesUp(temp));
+                Run("EnsureBundle tells how much has arrived, also without a transport that can be watched", () => Ensure_TellsWhatArrives(temp));
+                Run("The free room is asked for the disk of the folder, and a full disk is known by its error", () => DiskSpace_OfTheFolder(temp));
                 Run("LZMA round-trips empty + tiny inputs", () => Lzma_RoundTripEdge());
                 Run("LZMA round-trips + compresses repetitive data", () => Lzma_RoundTripCompressible());
                 Run("LZMA round-trips random (incompressible) data", () => Lzma_RoundTripRandom());
@@ -433,7 +442,8 @@ namespace PFound.ContentDelivery.Core.Tests
             public int Calls;
             public int FailFirst;
             public int HangFirst;
-            public bool Corrupt; // always return bytes that will NOT match the expected hash
+            public int CorruptFirst; // the first so many times return bytes that will NOT match the expected hash
+            public bool Corrupt;     // always
 
             public void Put(string url, byte[] bytes) => _content[url] = bytes;
 
@@ -442,17 +452,132 @@ namespace PFound.ContentDelivery.Core.Tests
                 int call = Interlocked.Increment(ref Calls);
                 if (call <= HangFirst) await Task.Delay(System.Threading.Timeout.Infinite, cancellationToken);
                 if (call <= FailFirst) throw new IOException("simulated transient failure");
-                if (Corrupt) return Payload("corrupt-bytes-that-will-not-match-" + call);
+                if (Corrupt || call <= CorruptFirst) return Payload("corrupt-bytes-that-will-not-match-" + call);
                 if (!_content.TryGetValue(url, out var bytes)) throw new IOException("404 " + url);
                 return bytes;
             }
 
-            public Task DownloadToFileAsync(string url, string destinationPath, CancellationToken cancellationToken = default)
+            public async Task DownloadToFileAsync(string url, string destinationPath, CancellationToken cancellationToken = default) =>
+                File.WriteAllBytes(destinationPath, await DownloadBytesAsync(url, cancellationToken));
+        }
+
+        /// <summary>
+        /// A server behind a bad line. A few bytes come at a time and are told, and every download can have a trouble of its
+        /// own: what happens after so many bytes. As a real transport it writes under another name and leaves nothing behind
+        /// when it fails.
+        /// </summary>
+        private sealed class BadLine : IDownloadProgressTransport
+        {
+            private readonly IDownloadTransport _server;
+            private readonly Queue<(int After, Func<CancellationToken, Task> Happens)> _troubles =
+                new Queue<(int, Func<CancellationToken, Task>)>();
+            private int _running;
+
+            public BadLine(IDownloadTransport server) { _server = server; }
+
+            public int BytesAtOnce = 10;
+            public int Running => Volatile.Read(ref _running);
+
+            /// <summary>For the next download that has none yet.</summary>
+            public BadLine Trouble(int after, Func<CancellationToken, Task> happens)
             {
-                var bytes = DownloadBytesAsync(url, cancellationToken).GetAwaiter().GetResult();
-                File.WriteAllBytes(destinationPath, bytes);
-                return Task.CompletedTask;
+                _troubles.Enqueue((after, happens));
+                return this;
             }
+
+            public Task<byte[]> DownloadBytesAsync(string url, CancellationToken cancellationToken = default) =>
+                DownloadBytesAsync(url, null, cancellationToken);
+
+            public Task DownloadToFileAsync(string url, string destinationPath, CancellationToken cancellationToken = default) =>
+                DownloadToFileAsync(url, destinationPath, null, cancellationToken);
+
+            public async Task<byte[]> DownloadBytesAsync(string url, IProgress<long> received, CancellationToken cancellationToken)
+            {
+                using var bytes = new MemoryStream();
+                await ReceiveAsync(url, bytes, received, cancellationToken);
+                return bytes.ToArray();
+            }
+
+            public async Task DownloadToFileAsync(string url, string destinationPath, IProgress<long> received, CancellationToken cancellationToken)
+            {
+                string temp = destinationPath + ".tmp";
+                try
+                {
+                    using (var file = new FileStream(temp, FileMode.Create)) await ReceiveAsync(url, file, received, cancellationToken);
+                    File.Move(temp, destinationPath);
+                }
+                catch
+                {
+                    File.Delete(temp);
+                    throw;
+                }
+            }
+
+            private async Task ReceiveAsync(string url, Stream into, IProgress<long> received, CancellationToken cancellationToken)
+            {
+                Interlocked.Increment(ref _running);
+                try
+                {
+                    var (after, happens) = _troubles.Count > 0 ? _troubles.Dequeue() : (int.MaxValue, null);
+                    byte[] all = await _server.DownloadBytesAsync(url, cancellationToken);
+                    for (int sent = 0; sent < all.Length;)
+                    {
+                        if (sent >= after)
+                        {
+                            await happens(cancellationToken);
+                            after = int.MaxValue;
+                        }
+                        cancellationToken.ThrowIfCancellationRequested();
+                        int count = Math.Min(BytesAtOnce, all.Length - sent);
+                        into.Write(all, sent, count);
+                        sent += count;
+                        if (received != null) received.Report(sent);
+                        await Task.Yield();
+                    }
+                }
+                finally { Interlocked.Decrement(ref _running); }
+            }
+        }
+
+        // What can happen to a download.
+        private static Task LineBreaks(CancellationToken _) => throw new NetworkException("the line broke");
+        private static Task IsSilent(CancellationToken cancellationToken) => Task.Delay(Timeout.Infinite, cancellationToken);
+        private static Task DiskIsFull(CancellationToken _) => throw new IOException("Disk full. Path /cache/x", unchecked((int)0x80070027)); // as Unity's .NET says it
+
+        /// <summary>A device with so much room, or one that does not say it.</summary>
+        private sealed class FakeDiskSpace : IDiskSpace
+        {
+            public long? Free;
+            public bool TryGetFree(string folder, out long bytes)
+            {
+                bytes = Free ?? 0;
+                return Free.HasValue;
+            }
+        }
+
+        private sealed class Heard : IProgress<long>
+        {
+            public readonly List<long> All = new List<long>();
+            public void Report(long bytes) { lock (All) All.Add(bytes); }
+        }
+
+        private static string FilesIn(string folder)
+        {
+            var names = new List<string>();
+            foreach (string path in Directory.GetFiles(folder)) names.Add(Path.GetFileName(path));
+            names.Sort(StringComparer.Ordinal);
+            return string.Join(", ", names);
+        }
+
+        private static TException Catch<TException>(Action action, string what) where TException : Exception
+        {
+            TException caught = null;
+            AssertThrows<TException>(() =>
+            {
+                try { action(); }
+                catch (TException e) { caught = e; throw; }
+            }, what);
+            return caught;
         }
 
         // ---- harness -----------------------------------------------------------------------------
@@ -794,8 +919,8 @@ namespace PFound.ContentDelivery.Core.Tests
                 finally { lock (Threads) _running--; }
             }
 
-            public Task DownloadToFileAsync(string url, string destinationPath, CancellationToken cancellationToken = default) =>
-                throw new NotSupportedException();
+            public async Task DownloadToFileAsync(string url, string destinationPath, CancellationToken cancellationToken = default) =>
+                File.WriteAllBytes(destinationPath, await DownloadBytesAsync(url, cancellationToken));
         }
 
         /// <summary>Remembers on which threads it had to work.</summary>
@@ -948,6 +1073,240 @@ namespace PFound.ContentDelivery.Core.Tests
             });
         }
 
+        // A plain bundle and a packed one: they come in two ways, and the same can happen to both.
+        private static CatalogBundle[] PublishBothKinds(FakeTransport server)
+        {
+            var raw = new byte[500];
+            new Random(11).NextBytes(raw);
+            byte[] packed = CompressionCodecs.Default.Compress(raw);
+            server.Put(Url(ContentHash.Compute(raw)), raw);
+            server.Put(Url(ContentHash.Compute(packed)), packed);
+            return new[]
+            {
+                new CatalogBundle { Name = "plain", Hash = ContentHash.Compute(raw), SizeBytes = raw.Length },
+                new CatalogBundle { Name = "packed", Hash = ContentHash.Compute(packed), UncompressedHash = "unpacked", Compression = BundleCompression.Lzma, SizeBytes = packed.Length },
+            };
+        }
+
+        private static void Ensure_OtherNameUntilChecked(string root)
+        {
+            foreach (int i in new[] { 0, 1 })
+            {
+                var dir = Fresh(root);
+                var server = new FakeTransport();
+                var bundle = PublishBothKinds(server)[i];
+                string during = null;
+                var line = new BadLine(server).Trouble(100, _ => { during = FilesIn(dir); return Task.CompletedTask; });
+                string whileChecked = null;
+                var hasher = new CallingHasher(() => whileChecked = FilesIn(dir));
+                var provisioner = new BundleProvisioner(line, dir, "https://cdn/", hasher: hasher);
+
+                string path = Wait(provisioner.EnsureBundleAsync(bundle));
+                string name = Path.GetFileName(path);
+                AssertEqual(i == 0 ? name + ".part.tmp" : "", during, "while it comes: a file that says so, or only memory");
+                AssertEqual(i == 0 ? name + ".part" : "", whileChecked, "while it is checked it has not its name yet");
+                AssertEqual(name, FilesIn(dir), "then it has, and nothing else is there");
+            }
+        }
+
+        /// <summary>Calls the test each time that it has to check something.</summary>
+        private sealed class CallingHasher : IContentHasher
+        {
+            private readonly Sha256ContentHasher _inner = new Sha256ContentHasher();
+            private readonly Action _onCheck;
+
+            public CallingHasher(Action onCheck) { _onCheck = onCheck; }
+
+            public string Compute(byte[] data) => _inner.Compute(data);
+            public string ComputeFile(string path) { _onCheck(); return _inner.ComputeFile(path); }
+            public bool Verify(byte[] data, string expectedHash) { _onCheck(); return _inner.Verify(data, expectedHash); }
+        }
+
+        private static void Ensure_LineBreaks(string root)
+        {
+            foreach (int i in new[] { 0, 1 })
+            {
+                var dir = Fresh(root);
+                var server = new FakeTransport();
+                var bundle = PublishBothKinds(server)[i];
+
+                var always = new BadLine(server).Trouble(50, LineBreaks).Trouble(0, LineBreaks).Trouble(490, LineBreaks);
+                var error = Catch<RetryCountExceededException>(
+                    () => Wait(new BundleProvisioner(always, dir, "https://cdn/").EnsureBundleAsync(bundle)), "three times is enough");
+                AssertEqual("the line broke", error.InnerException.Message, "it says why");
+                AssertEqual("", FilesIn(dir), "nothing half is left");
+
+                var once = new BadLine(server).Trouble(490, LineBreaks);
+                string path = Wait(new BundleProvisioner(once, dir, "https://cdn/").EnsureBundleAsync(bundle));
+                AssertEqual(500, File.ReadAllBytes(path).Length, "the second attempt brings all of it");
+                AssertEqual(Path.GetFileName(path), FilesIn(dir), "and nothing else is there");
+                AssertEqual(5, server.Calls, "three attempts, then two");
+            }
+        }
+
+        private static void Ensure_WrongBytes(string root)
+        {
+            foreach (int i in new[] { 0, 1 })
+            {
+                var dir = Fresh(root);
+                var server = new FakeTransport { Corrupt = true };
+                var bundle = PublishBothKinds(server)[i];
+                var provisioner = new BundleProvisioner(new BadLine(server), dir, "https://cdn/");
+
+                var error = Catch<RetryCountExceededException>(() => Wait(provisioner.EnsureBundleAsync(bundle)), "never the right ones");
+                Assert(error.InnerException is HashMismatchException, "it says why, and not " + error.InnerException);
+                AssertEqual("", FilesIn(dir), "wrong bytes do not stay");
+
+                server.Corrupt = false;
+                server.CorruptFirst = server.Calls + 1;
+                string path = Wait(provisioner.EnsureBundleAsync(bundle));
+                AssertEqual(5, server.Calls, "three attempts, then one with wrong bytes and one with right ones");
+                AssertEqual(500, File.ReadAllBytes(path).Length, "they are complete");
+                AssertEqual(Path.GetFileName(path), FilesIn(dir), "nothing else is there");
+            }
+        }
+
+        private static void Ensure_NoRoom(string root)
+        {
+            foreach (int i in new[] { 0, 1 })
+            {
+                var dir = Fresh(root);
+                var server = new FakeTransport();
+                var bundle = PublishBothKinds(server)[i];
+                var space = new FakeDiskSpace { Free = bundle.SizeBytes - 1 };
+                var line = new BadLine(server);
+                var provisioner = new BundleProvisioner(line, dir, "https://cdn/", diskSpace: space);
+
+                var before = Catch<NotEnoughDiskCapacityException>(() => Wait(provisioner.EnsureBundleAsync(bundle)), "one byte is missing");
+                Assert(before.Message.Contains("'" + bundle.Name + "'") && before.Message.Contains((bundle.SizeBytes - 1).ToString()),
+                    "it says for what and how much there is, and not: " + before.Message);
+                AssertEqual(0, server.Calls, "nothing was asked for");
+
+                // Another app can take the room, a catalog of an earlier build does not know the size, a device does not say its room.
+                foreach (var (size, free) in new[] { (bundle.SizeBytes, (long?)bundle.SizeBytes + 1000), (0, 1000), (bundle.SizeBytes, null) })
+                {
+                    bundle.SizeBytes = size;
+                    space.Free = free;
+                    int calls = server.Calls;
+                    line.Trouble(100, DiskIsFull);
+                    var during = Catch<NotEnoughDiskCapacityException>(() => Wait(provisioner.EnsureBundleAsync(bundle)), "full in the middle");
+                    Assert(during.Message.Contains("'" + bundle.Name + "'") && during.Message.Contains("Disk full"), "it says so, and not: " + during.Message);
+                    AssertEqual(calls + 1, server.Calls, "a second attempt would not find more room");
+                    AssertEqual("", FilesIn(dir), "the room that it took is free again");
+                }
+
+                space.Free = Math.Max(bundle.SizeBytes, 500); // packed, noise is a little larger than it is
+                Assert(File.Exists(Wait(provisioner.EnsureBundleAsync(bundle))), "it just fits");
+            }
+
+            // Packed it fits, unpacked it does not.
+            var folder = Fresh(root);
+            var content = new FakeTransport();
+            var packed = PublishBothKinds(content)[1];
+            byte[] small = CompressionCodecs.Default.Compress(new byte[10000]);
+            packed.Hash = ContentHash.Compute(small);
+            packed.SizeBytes = small.Length;
+            content.Put(Url(packed.Hash), small);
+            var unpacks = new BundleProvisioner(content, folder, "https://cdn/", diskSpace: new FakeDiskSpace { Free = 9999 });
+            var error = Catch<NotEnoughDiskCapacityException>(() => Wait(unpacks.EnsureBundleAsync(packed)), "one byte is missing");
+            Assert(error.Message.Contains("10000"), "it says what it needs, and not: " + error.Message);
+            AssertEqual("", FilesIn(folder), "nothing was begun");
+        }
+
+        private static void Ensure_CancelledInTheMiddle(string root)
+        {
+            foreach (int i in new[] { 0, 1 })
+            {
+                var dir = Fresh(root);
+                var server = new FakeTransport();
+                var bundle = PublishBothKinds(server)[i];
+                using var cancelled = new CancellationTokenSource();
+                bool hasStopped = false;
+                // It needs a moment to stop, as a real one does.
+                var line = new BadLine(server).Trouble(100, async _ => { cancelled.Cancel(); await Task.Delay(30); hasStopped = true; });
+                var provisioner = new BundleProvisioner(line, dir, "https://cdn/");
+
+                OneThread.Run(async () =>
+                {
+                    Assert(await IsCancelled(provisioner.EnsureBundleAsync(bundle, cancelled.Token)), "that is no failure");
+                    Assert(hasStopped && line.Running == 0, "the download is over by then");
+                    AssertEqual("", FilesIn(dir), "and leaves nothing");
+                    AssertEqual(1, server.Calls, "it is not tried again");
+                    return true;
+                });
+                Assert(File.Exists(Wait(provisioner.EnsureBundleAsync(bundle))), "the next request works");
+            }
+        }
+
+        private static void Ensure_Leftovers(string root)
+        {
+            foreach (int i in new[] { 0, 1 })
+                foreach (bool isRight in new[] { false, true })
+                {
+                    var dir = Fresh(root);
+                    var server = new FakeTransport();
+                    var bundle = PublishBothKinds(server)[i];
+                    var provisioner = new BundleProvisioner(new BadLine(server), dir, "https://cdn/");
+                    string path = provisioner.GetCachePath(bundle);
+                    byte[] left = isRight ? Wait(server.DownloadBytesAsync(Url(PublishBothKinds(server)[0].Hash))) : Payload("half a bun");
+                    foreach (string ending in new[] { ".part", ".part.tmp", ".tmp" }) File.WriteAllBytes(path + ending, left);
+                    File.WriteAllBytes(path + "0.part", left); // of another bundle, which may be on its way just now
+                    int calls = server.Calls;
+
+                    Wait(provisioner.EnsureBundleAsync(bundle));
+                    AssertEqual(calls + 1, server.Calls, "it is fetched, even when the piece looks complete: nobody knows how it was written");
+                    AssertEqual(500, File.ReadAllBytes(path).Length, "all of it");
+                    AssertEqual(Path.GetFileName(path) + ", " + Path.GetFileName(path) + "0.part", FilesIn(dir), "the pieces are gone");
+                }
+
+            // They go before the room is measured, because they take some of it.
+            var folder = Fresh(root);
+            var plain = PublishBothKinds(new FakeTransport())[0];
+            File.WriteAllText(Path.Combine(folder, plain.Hash + ".part"), "half a bun");
+            var full = new BundleProvisioner(new FakeTransport(), folder, "https://cdn/", diskSpace: new FakeDiskSpace { Free = 1 });
+            AssertThrows<NotEnoughDiskCapacityException>(() => Wait(full.EnsureBundleAsync(plain)), "no room for the whole");
+            AssertEqual("", FilesIn(folder), "but the old piece is gone");
+        }
+
+        private static void Ensure_TransportGivesUp(string root)
+        {
+            var bundle = new CatalogBundle { Name = "b", Hash = "h" };
+            var error = Catch<RetryCountExceededException>(
+                () => Wait(new BundleProvisioner(new GivingUpTransport(), Fresh(root), "https://cdn/").EnsureBundleAsync(bundle)),
+                "nobody has cancelled, so nobody may see a cancellation");
+            AssertEqual("gave up", error.InnerException.Message, "it says why");
+        }
+
+        private static void Ensure_TellsWhatArrives(string root)
+        {
+            foreach (int i in new[] { 0, 1 })
+            {
+                var server = new FakeTransport();
+                var bundle = PublishBothKinds(server)[i];
+                var line = new BadLine(server) { BytesAtOnce = 200 }.Trouble(400, LineBreaks);
+
+                var heard = new Heard();
+                Wait(new BundleProvisioner(line, Fresh(root), "https://cdn/").EnsureBundleAsync(bundle, heard, CancellationToken.None));
+                string end = bundle.SizeBytes + ", " + bundle.SizeBytes; // the transport and then the one who has the file
+                AssertEqual("200, 400, 200, 400, " + end, string.Join(", ", heard.All), "as it comes, from the beginning for each attempt");
+
+                var atTheEnd = new Heard();
+                Wait(new BundleProvisioner(server, Fresh(root), "https://cdn/").EnsureBundleAsync(bundle, atTheEnd, CancellationToken.None));
+                AssertEqual(bundle.SizeBytes.ToString(), string.Join(", ", atTheEnd.All), "a transport that cannot be watched: all of it at once");
+            }
+        }
+
+        private static void DiskSpace_OfTheFolder(string root)
+        {
+            Assert(new DriveDiskSpace().TryGetFree(Path.Combine(Fresh(root), "not", "there", "yet"), out long free) && free > 0, "a computer says it");
+
+            Assert(DiskFull.IsReasonFor(DiskFull.Error("full")), "the one we make");
+            foreach (int number in new[] { unchecked((int)0x80070070), unchecked((int)0x80070027) })
+                Assert(DiskFull.IsReasonFor(new IOException("full", number)), "the ones .NET makes");
+            Assert(!DiskFull.IsReasonFor(new IOException("a broken block")), "another trouble with a file");
+            Assert(!DiskFull.IsReasonFor(new NetworkException("no answer")), "and one with the network");
+        }
+
         private static async Task<bool> IsCancelled(Task task)
         {
             try { await task; return false; }
@@ -990,7 +1349,8 @@ namespace PFound.ContentDelivery.Core.Tests
             Assert(!File.Exists(unpacked), "so it goes too");
         }
 
-        /// <summary>Reads a file as the test says: from a storage that is broken, or that somebody has locked.</summary>
+        /// <summary>Reads a file of the cache as the test says: from a storage that is broken, or that somebody has locked. A
+        /// download that is not finished it reads as it is.</summary>
         private sealed class FakeReader : IContentHasher
         {
             private readonly Sha256ContentHasher _inner = new Sha256ContentHasher();
@@ -999,7 +1359,7 @@ namespace PFound.ContentDelivery.Core.Tests
             public FakeReader(Func<string, string> read) { _read = read; }
 
             public string Compute(byte[] data) => _inner.Compute(data);
-            public string ComputeFile(string path) => _read(path);
+            public string ComputeFile(string path) => path.EndsWith(".part", StringComparison.Ordinal) ? _inner.ComputeFile(path) : _read(path);
             public bool Verify(byte[] data, string expectedHash) => _inner.Verify(data, expectedHash);
         }
 
@@ -1454,7 +1814,7 @@ namespace PFound.ContentDelivery.Core.Tests
                 Task.FromException<byte[]>(new OperationCanceledException("gave up"));
 
             public Task DownloadToFileAsync(string url, string destinationPath, CancellationToken cancellationToken = default) =>
-                throw new NotSupportedException();
+                DownloadBytesAsync(url, cancellationToken);
         }
 
         private static void RankedList_Order()
