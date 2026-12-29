@@ -2,9 +2,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using UnityEditor;
-using UnityEditor.Build.Content;
 using UnityEditor.Build.Pipeline;
-using UnityEditor.Build.Pipeline.Interfaces;
 using UnityEngine;
 using PFound.ContentDelivery.Core;
 using PFound.Compression;
@@ -33,14 +31,17 @@ namespace PFound.ContentDelivery.Editor
         public string StreamingAssetsDirectory; // the folder inside of the app, where Local bundles were written
         public string CatalogVersion;     // content-derived hash stamped into the catalog (its ContentHash)
         public BundleReportEntry[] Bundles; // per-bundle summary (name, hash, stored size, routing)
+        public ContentLayout Layout;      // where every file lies and which bundle needs which
+        public string LayoutTextFile;     // the same as text for a person
     }
 
     /// <summary>
-    /// Orchestrates a content build on the Scriptable Build Pipeline (<see cref="ContentPipeline"/>): turns
-    /// <see cref="AssetGroup"/>s into AssetBundles, content-addresses each output by its hash (so the remote object
-    /// name and the cache file name are the hash), and emits the runtime catalog JSON. Bundle dependency edges come
-    /// from SBP's per-bundle results; the runtime walks the closure. SBP gives deterministic hashes, an incremental
-    /// build cache, and per-object WriteResults (the basis for a later duplicate/waste analyzer). Editor-only.
+    /// Orchestrates a content build on the Scriptable Build Pipeline (<see cref="ContentPipeline"/>): decides in which
+    /// bundle every file of the <see cref="AssetGroup"/>s lies (<see cref="BundlePlanner"/>), turns that into
+    /// AssetBundles, content-addresses each output by its hash (so the remote object name and the cache file name are
+    /// the hash), and emits the runtime catalog JSON. Bundle dependency edges come from SBP's per-bundle results; the
+    /// runtime walks the closure. SBP gives deterministic hashes, an incremental build cache, and per-object
+    /// WriteResults, from which the <see cref="ContentLayout"/> of the report is made. Editor-only.
     /// </summary>
     public static class BundleBuildPipeline
     {
@@ -48,14 +49,35 @@ namespace PFound.ContentDelivery.Editor
         public static ContentBuildReport Build(IReadOnlyList<AssetGroup> groups, string outputDirectory) =>
             Build(groups, outputDirectory, EditorUserBuildSettings.activeBuildTarget);
 
+        /// <summary>
+        /// Says where every file of these groups would lie, without packing them, so a game can check its groups in a test.
+        /// Stops at the same mistakes as a build.
+        /// </summary>
+        /// <exception cref="ContentDeliveryException">The groups cannot be built. The message says what to do.</exception>
+        public static ContentLayout Plan(IReadOnlyList<AssetGroup> groups, BuildTarget target)
+        {
+            if (groups == null) throw new System.ArgumentNullException(nameof(groups));
+
+            var pipeline = new UnityPipeline(target);
+            var files = new ProjectFiles(pipeline);
+            BundlePlan plan = BundlePlanner.Make(ProjectFiles.Read(groups), files);
+            return new ContentLayout(plan, files, files.PiecesOf(pipeline.Ask(files.ToBuilds(plan), withLayout: true), isWritten: false));
+        }
+
+        /// <summary>Plans for the active editor build target.</summary>
+        public static ContentLayout Plan(IReadOnlyList<AssetGroup> groups) =>
+            Plan(groups, EditorUserBuildSettings.activeBuildTarget);
+
         /// <param name="hasher">
         /// Content hasher for bundle naming; null = xxHash3 (the runtime default). The runtime verifies with the
         /// same algorithm, so this MUST match what the consuming app constructs its source with.
         /// </param>
         /// <param name="compression">
-        /// Transfer compression for the stored objects. <c>Lzma</c> (default) builds bundles uncompressed (so our
-        /// LZMA is effective) then LZMA-compresses each — smaller downloads than Unity's LZ4; the runtime
-        /// decompresses. <c>None</c> keeps Unity's LZ4 chunk compression and stores the bundle as-is.
+        /// Transfer compression for the stored objects of Remote bundles. <c>Lzma</c> (default) builds bundles
+        /// uncompressed (so our LZMA is effective) then LZMA-compresses each — smaller downloads than Unity's LZ4; the
+        /// runtime decompresses. <c>None</c> keeps Unity's LZ4 chunk compression and stores the bundle as-is. Local
+        /// bundles are always <c>None</c>: nobody downloads them, and <see cref="ContentCatalogService"/> opens them
+        /// where they lie.
         /// </param>
         public static ContentBuildReport Build(
             IReadOnlyList<AssetGroup> groups, string outputDirectory, BuildTarget target,
@@ -65,37 +87,32 @@ namespace PFound.ContentDelivery.Editor
             if (string.IsNullOrEmpty(outputDirectory)) throw new System.ArgumentException("Output directory required.", nameof(outputDirectory));
             hasher = hasher ?? new XxHash3ContentHasher();
 
-            var builds = new List<AssetBundleBuild>();
-            var addresses = new List<CatalogBuilder.AddressRecord>();
-            var bundleLocal = new Dictionary<string, bool>();
-            var packMembers = new Dictionary<string, List<string>>(); // pack name → produced bundle names
-            CollectBuilds(groups, builds, addresses, bundleLocal, packMembers);
+            // Everything is read from the groups before the first run of Unity's pipeline, which can unload them.
+            var planGroups = ProjectFiles.Read(groups);
+            var addresses = CollectAddresses(groups);
+            var pipeline = new UnityPipeline(target);
+            var files = new ProjectFiles(pipeline);
+            BundlePlan plan = BundlePlanner.Make(planGroups, files);
 
             string staging = Path.Combine(outputDirectory, "staging");
             Directory.CreateDirectory(staging);
 
             // For our-LZMA we want raw (Uncompressed) bundles so the LZMA pass has uncompressed bytes to work on;
             // for None we keep SBP's LZ4 archive and store the bundle as-is.
-            var buildParams = new BundleBuildParameters(target, BuildPipeline.GetBuildTargetGroup(target), staging)
-            {
-                BundleCompression = compression == Core.BundleCompression.Lzma
-                    ? BuildCompression.Uncompressed
-                    : BuildCompression.LZ4,
-            };
-            var buildContent = new BundleBuildContent(builds);
-            ReturnCode code = ContentPipeline.BuildAssetBundles(buildParams, buildContent, out IBundleBuildResults results);
-            if (code < ReturnCode.Success)
-                throw new ContentDeliveryException("SBP build failed (" + code + ").");
+            var compressionOf = plan.Bundles.ToDictionary(b => b.Name, b => b.Local ? Core.BundleCompression.None : compression);
+            var written = pipeline.Write(files.ToBuilds(plan), staging,
+                name => compressionOf[name] == Core.BundleCompression.Lzma ? BuildCompression.Uncompressed : BuildCompression.LZ4);
+            var layout = new ContentLayout(plan, files, files.PiecesOf(written, isWritten: true));
 
             // Stored object per bundle = the bytes we content-address, transfer and cache: the raw bundle, or its
             // LZMA. Hash the STORED bytes (that is what the runtime downloads + verifies).
-            var built = new List<CatalogBuilder.BuiltBundle>(builds.Count);
-            var storedBytes = new Dictionary<string, byte[]>(builds.Count);
-            for (int i = 0; i < builds.Count; i++)
+            var built = new List<CatalogBuilder.BuiltBundle>(plan.Bundles.Count);
+            var storedBytes = new Dictionary<string, byte[]>(plan.Bundles.Count);
+            foreach (var bundle in plan.Bundles)
             {
-                string name = builds[i].assetBundleName;
+                string name = bundle.Name;
                 byte[] raw = File.ReadAllBytes(Path.Combine(staging, name));
-                byte[] stored = compression == Core.BundleCompression.Lzma ? CompressionCodecs.Default.Compress(raw) : raw;
+                byte[] stored = compressionOf[name] == Core.BundleCompression.Lzma ? CompressionCodecs.Default.Compress(raw) : raw;
                 storedBytes[name] = stored;
                 built.Add(new CatalogBuilder.BuiltBundle
                 {
@@ -103,19 +120,28 @@ namespace PFound.ContentDelivery.Editor
                     Hash = hasher.Compute(stored),                 // the transferred/cached-blob hash
                     SizeBytes = stored.Length,
                     UncompressedHash = hasher.Compute(raw),        // names the 1× decompressed cache file at runtime
-                    DirectDependencies = results.BundleInfos[name].Dependencies,
-                    Local = bundleLocal.TryGetValue(name, out bool local) && local,
-                    Compression = compression,
+                    // Unity sorts these by the language of the computer, and the catalog must not depend on that.
+                    DirectDependencies = written.Results.BundleInfos[name].Dependencies.OrderBy(d => d, System.StringComparer.Ordinal).ToArray(),
+                    Local = bundle.Local,
+                    Compression = compressionOf[name],
                 });
+            }
+
+            var bundleOf = plan.Bundles.SelectMany(b => b.Files).Where(f => f.HasAddress).ToDictionary(f => f.NameInBundle, f => f.Bundle.Name);
+            for (int i = 0; i < addresses.Count; i++)
+            {
+                var record = addresses[i];
+                record.Bundle = bundleOf[record.Address];
+                addresses[i] = record;
             }
 
             // Content-derived catalog version: a digest of all bundle hashes, so the version changes iff any
             // bundle content changes (deterministic, no timestamp). The runtime compares it to decide a re-pull.
             string version = Catalog.ComputeContentHash(built.Select(bundle => bundle.Hash), hasher);
 
-            var packs = new List<CatalogBuilder.PackRecord>(packMembers.Count);
-            foreach (var kv in packMembers)
-                packs.Add(new CatalogBuilder.PackRecord { Name = kv.Key, Bundles = kv.Value.ToArray() });
+            var packs = plan.Bundles.Where(b => !string.IsNullOrEmpty(b.Group.Pack))
+                .GroupBy(b => b.Group.Pack).OrderBy(p => p.Key, System.StringComparer.Ordinal)
+                .Select(p => new CatalogBuilder.PackRecord { Name = p.Key, Bundles = p.Select(b => b.Name).ToArray() }).ToList();
 
             string catalogJson = CatalogBuilder.ToJson(addresses, built, packs, version);
 
@@ -152,6 +178,10 @@ namespace PFound.ContentDelivery.Editor
             // so there is never a stray catalog.json on disk (embedded OR remote).
             AssetDatabase.Refresh();
 
+            layout.SetStored(entries);
+            string layoutText = Path.Combine(outputDirectory, "content-" + ContentPlatform.EditorPlatformFolder(target) + ".txt");
+            File.WriteAllText(layoutText, layout.ToText());
+
             return new ContentBuildReport
             {
                 PublishDirectory = publish,
@@ -162,81 +192,19 @@ namespace PFound.ContentDelivery.Editor
                 StreamingAssetsDirectory = insideApp,
                 CatalogVersion = version,
                 Bundles = entries,
+                Layout = layout,
+                LayoutTextFile = layoutText,
             };
         }
 
-        private static void CollectBuilds(
-            IReadOnlyList<AssetGroup> groups, List<AssetBundleBuild> builds,
-            List<CatalogBuilder.AddressRecord> addresses, Dictionary<string, bool> bundleLocal,
-            Dictionary<string, List<string>> packMembers)
+        // The lines of the catalog: by group, and in a group in the order of its author. Their bundle comes from the plan.
+        private static List<CatalogBuilder.AddressRecord> CollectAddresses(IReadOnlyList<AssetGroup> groups)
         {
-            foreach (var group in groups)
-            {
-                if (group == null || group.Entries == null) continue;
-                string groupBundle = group.ResolveBundleName();
-                int phase = (int)group.Phase;
-                bool local = group.Distribution == DistributionMode.Local;
-                string pack = group.Pack;
-
-                if (group.Packing == BundlePackingMode.PackSeparately)
-                {
-                    foreach (var e in group.Entries)
-                    {
-                        if (!TryGetAssetPath(e, out string path)) continue;
-                        string bundleName = PerAssetBundleName(groupBundle, e.Address);
-                        builds.Add(new AssetBundleBuild
-                        {
-                            assetBundleName = bundleName,
-                            assetNames = new[] { path },
-                            addressableNames = new[] { e.Address },
-                        });
-                        addresses.Add(new CatalogBuilder.AddressRecord { Address = e.Address, Bundle = bundleName, Phase = phase, Labels = e.Labels?.ToArray() });
-                        bundleLocal[bundleName] = local;
-                        AddToPack(packMembers, pack, bundleName);
-                    }
-                    continue;
-                }
-
-                // PackTogether: one bundle holds the whole group.
-                var paths = new List<string>();
-                var names = new List<string>();
+            var addresses = new List<CatalogBuilder.AddressRecord>();
+            foreach (var group in groups.OrderBy(g => g.ResolveBundleName(), System.StringComparer.Ordinal))
                 foreach (var e in group.Entries)
-                {
-                    if (!TryGetAssetPath(e, out string path)) continue;
-                    paths.Add(path);
-                    names.Add(e.Address);
-                    addresses.Add(new CatalogBuilder.AddressRecord { Address = e.Address, Bundle = groupBundle, Phase = phase, Labels = e.Labels?.ToArray() });
-                }
-                if (paths.Count == 0) continue;
-                builds.Add(new AssetBundleBuild
-                {
-                    assetBundleName = groupBundle,
-                    assetNames = paths.ToArray(),
-                    addressableNames = names.ToArray(),
-                });
-                bundleLocal[groupBundle] = local;
-                AddToPack(packMembers, pack, groupBundle);
-            }
-        }
-
-        // Registers a produced bundle as a member of its group's pack (no-op when the group has no pack; deduped).
-        private static void AddToPack(Dictionary<string, List<string>> packMembers, string pack, string bundleName)
-        {
-            if (string.IsNullOrEmpty(pack)) return;
-            if (!packMembers.TryGetValue(pack, out var members))
-            {
-                members = new List<string>();
-                packMembers[pack] = members;
-            }
-            if (!members.Contains(bundleName)) members.Add(bundleName);
-        }
-
-        private static bool TryGetAssetPath(AssetEntry entry, out string path)
-        {
-            path = null;
-            if (entry == null || entry.Asset == null || string.IsNullOrEmpty(entry.Address)) return false;
-            path = AssetDatabase.GetAssetPath(entry.Asset);
-            return !string.IsNullOrEmpty(path);
+                    addresses.Add(new CatalogBuilder.AddressRecord { Address = e.Address, Phase = (int)group.Phase, Labels = e.Labels?.ToArray() });
+            return addresses;
         }
 
         /// <summary>Bundle id for a separately-packed asset; shared by the build and the catalog so they agree.</summary>

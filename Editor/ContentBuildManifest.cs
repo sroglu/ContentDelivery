@@ -110,16 +110,8 @@ namespace PFound.ContentDelivery.Editor
             }
             var resolved = ResolveGroups(this, Selection, SelectedSetId);
 
-            // 1) Buildability gate: every resolved entry valid + addresses unique across the set.
-            var seenAddr = new HashSet<string>(StringComparer.Ordinal);
-            foreach (var g in resolved)
-                foreach (var e in g.Entries)
-                {
-                    string where = $"{g.name}/{(e.Asset ? e.Asset.name : "?")}";
-                    if (!e.Asset) yield return AuthoringIssue.Error($"[{where}] no Asset assigned.");
-                    if (string.IsNullOrWhiteSpace(e.Address)) yield return AuthoringIssue.Error($"[{where}] empty Address.");
-                    else if (!seenAddr.Add(e.Address)) yield return AuthoringIssue.Error($"Duplicate Address '{e.Address}' across the resolved set.");
-                }
+            // 1) Buildability gate: what would stop a build of these groups together.
+            foreach (string mistake in ProjectFiles.FindMistakes(resolved)) yield return AuthoringIssue.Error(mistake);
 
             // 2) Orphan: project AssetGroups covered by NO set and not AlwaysIncluded → never build.
             var covered = new HashSet<AssetGroup>(Sets.SelectMany(s => s.Groups).Concat(AlwaysIncluded).Where(x => x));
