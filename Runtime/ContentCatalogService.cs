@@ -233,7 +233,7 @@ namespace PFound.ContentDelivery
             CancellationToken cancellationToken = default)
         {
             var downloader = new CatalogContentDownloader(
-                _options.Transport, _options.CacheDirectory, remoteConfig, _options.Hasher);
+                _options.Transport, _options.CacheDirectory, remoteConfig, _options.Hasher, diskSpace: new DeviceDiskSpace());
             return await downloader.DownloadCatalogContentAsync(_index.Catalog, progress, cancellationToken).AsUniTask();
         }
     }

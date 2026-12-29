@@ -24,8 +24,6 @@ namespace PFound.ContentDelivery
         private readonly Catalog _catalog;
         private readonly LoadedBundleRegistry _registry;
         private readonly BundleProvisioner _provisioner;
-        // The downloaded-bundle cache root, kept so the concurrent prewarm scheduler can run its disk checks against it.
-        private readonly string _cacheDirectory;
         // What each load of an address holds open. An address can be loaded several times, and each Release frees one of them.
         private readonly Dictionary<string, Stack<LoadedBundleRegistry.OpenClosure>> _held =
             new Dictionary<string, Stack<LoadedBundleRegistry.OpenClosure>>();
@@ -41,15 +39,15 @@ namespace PFound.ContentDelivery
         /// ignore it.
         /// </param>
         /// <param name="hasher">Content hasher; null = xxHash3. MUST match the hasher the catalog was built with.</param>
+        /// <param name="diskSpace">Says how much room there is for downloads; null = the device is asked.</param>
         public RemoteBundleAssetSource(
             Catalog catalog, IDownloadTransport transport, string cacheDirectory, string baseUrl,
-            string localBaseUrl = null, IContentHasher hasher = null)
+            string localBaseUrl = null, IContentHasher hasher = null, IDiskSpace diskSpace = null)
         {
             _catalog = catalog;
-            _cacheDirectory = cacheDirectory;
             _provisioner = new BundleProvisioner(
                 transport, cacheDirectory, baseUrl, localBaseUrl ?? ContentPlatform.GetEmbeddedAssetBundleUrl(),
-                hasher: hasher ?? new XxHash3ContentHasher());
+                hasher: hasher ?? new XxHash3ContentHasher(), diskSpace: diskSpace ?? new DeviceDiskSpace());
             _registry = new LoadedBundleRegistry(_provisioner);
         }
 
@@ -138,26 +136,31 @@ namespace PFound.ContentDelivery
         /// boot content onto disk before the rest, so a later <see cref="LoadAsync{T}"/> is a cache hit with no
         /// network wait. Only remote, not-yet-cached bundles are fetched (deduplicated); a fully-cached set is a no-op.
         /// </summary>
-        public async UniTask PreloadAsync(
+        /// <returns>
+        /// How it ended. A bundle that failed is no exception, because the others are there and can be used: it is in
+        /// <see cref="SchedulerResult.Failures"/> with its reason, and a warning says so too. Without any missing bundle
+        /// all numbers are 0.
+        /// </returns>
+        public async UniTask<SchedulerResult> PreloadAsync(
             int maxPhaseInclusive, System.IProgress<SchedulerProgress> progress, CancellationToken cancellationToken = default)
         {
-            var queue = BuildPreloadQueue(maxPhaseInclusive);
-            if (queue.Count == 0) return; // everything is embedded or already on disk — nothing to fetch
-
-            var scheduler = new DownloadScheduler(_provisioner);
-            await scheduler.ProvisionAsync(queue, progress, cancellationToken).AsUniTask();
+            var result = await new DownloadScheduler(_provisioner)
+                .ProvisionAsync(BuildPreloadQueue(maxPhaseInclusive), progress, cancellationToken).AsUniTask();
+            if (result.Failed > 0)
+                Debug.LogWarning($"[ContentDelivery] {result.Failed} bundle(s) could not be downloaded:\n{string.Join("\n", result.Failures)}");
+            return result;
         }
 
         /// <summary>Convenience overload taking the <see cref="AssetPhase"/> band directly.</summary>
-        public UniTask PreloadAsync(
+        public UniTask<SchedulerResult> PreloadAsync(
             AssetPhase maxPhaseInclusive, System.IProgress<SchedulerProgress> progress, CancellationToken cancellationToken = default) =>
             PreloadAsync((int)maxPhaseInclusive, progress, cancellationToken);
 
         /// <summary>No-progress prewarm: same concurrent+retry fetch as the byte-progress overload, without reporting.</summary>
-        public UniTask PreloadAsync(int maxPhaseInclusive) => PreloadAsync(maxPhaseInclusive, progress: null, default);
+        public UniTask<SchedulerResult> PreloadAsync(int maxPhaseInclusive) => PreloadAsync(maxPhaseInclusive, progress: null, default);
 
         /// <summary>Convenience overload taking the <see cref="AssetPhase"/> band directly.</summary>
-        public UniTask PreloadAsync(AssetPhase maxPhaseInclusive) => PreloadAsync((int)maxPhaseInclusive);
+        public UniTask<SchedulerResult> PreloadAsync(AssetPhase maxPhaseInclusive) => PreloadAsync((int)maxPhaseInclusive);
 
         // The deduplicated download queue for a phase band: for every asset up to the band, each bundle in its
         // closure that is remote AND not yet cached, deduped by bundle name (mirrors CatalogContentDownloader's

@@ -2,7 +2,9 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using Cysharp.Threading.Tasks;
@@ -124,6 +126,57 @@ namespace PFound.ContentDelivery.Tests
             await source.PreloadAsync(AssetPhase.Standard);
             Assert.IsTrue(File.Exists(Path.Combine(_cache, stdHash)), "standard content provisions once its phase is preloaded");
         });
+
+        [UnityTest]
+        public IEnumerator Preload_SaysHowItEnded() => UniTask.ToCoroutine(async () =>
+        {
+            byte[] forest = Encoding.UTF8.GetBytes("the forest with its trees"), lake = Encoding.UTF8.GetBytes("the lake");
+            var catalog = new Catalog(
+                new[]
+                {
+                    new CatalogBundle { Name = "forest", Hash = Publish(_remote, forest), SizeBytes = forest.Length },
+                    new CatalogBundle { Name = "lake", Hash = Publish(_remote, lake), SizeBytes = lake.Length },
+                },
+                new[]
+                {
+                    new CatalogAsset { Address = "forest", Bundle = "forest", AssetName = "forest", Phase = (int)AssetPhase.Essential },
+                    new CatalogAsset { Address = "lake", Bundle = "lake", AssetName = "lake", Phase = (int)AssetPhase.Essential },
+                });
+            var disk = new FakeDiskSpace { Free = forest.Length + lake.Length - 1 };
+            var source = new RemoteBundleAssetSource(
+                catalog, new UnityWebRequestTransport(), _cache, Url(_remote), Url(_local), new Sha256ContentHasher(), disk);
+
+            LogAssert.Expect(LogType.Warning, new Regex("2 bundle.*\nforest: .*bytes.*\nlake: .*bytes"));
+            var result = await source.PreloadAsync(AssetPhase.Essential);
+            Assert.AreEqual(2, result.Failed, "one byte is missing, so nothing is downloaded");
+            CollectionAssert.AreEqual(new[] { "forest", "lake" }, result.Failures.Select(failure => failure.Bundle.Name));
+            Assert.IsInstanceOf<NotEnoughDiskCapacityException>(result.Failures[0].Error);
+            CollectionAssert.IsEmpty(Directory.GetFiles(_cache));
+
+            disk.Free = long.MaxValue;
+            float last = 0;
+            result = await source.PreloadAsync(AssetPhase.Essential, new Bar(now => last = now.Fraction));
+            Assert.AreEqual(2, result.Succeeded);
+            CollectionAssert.IsEmpty(result.Failures);
+            Assert.AreEqual(forest.Length + lake.Length, result.BytesProvisioned);
+            Assert.AreEqual(1f, last, "the bar is full");
+
+            result = await source.PreloadAsync((int)AssetPhase.Essential);
+            Assert.AreEqual(0, result.Succeeded + result.Failed + result.Failures.Length, "there is nothing left to do");
+
+            using var cancelled = new CancellationTokenSource();
+            cancelled.Cancel();
+            foreach (string file in Directory.GetFiles(_cache)) File.Delete(file);
+            var (isCancelled, _) = await source.PreloadAsync(AssetPhase.Essential, null, cancelled.Token).SuppressCancellationThrow();
+            Assert.IsTrue(isCancelled, "that is no result");
+        });
+
+        private sealed class Bar : IProgress<SchedulerProgress>
+        {
+            private readonly Action<SchedulerProgress> _show;
+            public Bar(Action<SchedulerProgress> show) { _show = show; }
+            public void Report(SchedulerProgress progress) => _show(progress);
+        }
 
         [UnityTest]
         public IEnumerator PreloadSequential_EssentialCompletesBeforeStandardBegins() => UniTask.ToCoroutine(async () =>

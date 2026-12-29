@@ -132,11 +132,18 @@ namespace PFound.ContentDelivery.Tests
                 DownloadBytesAsync(url, cancellationToken);
         }
 
+        private string Cache => Path.Combine(_folder, "cache");
+
         // As the platform folder an absolute path leads to the folder of the test, so the real StreamingAssets stay as they are.
-        private UniTask<CatalogResolveResult> Resolve(string origin, IDownloadTransport server) =>
+        private UniTask<CatalogResolveResult> Resolve(
+            string origin, IDownloadTransport server, TimeSpan? pointerTimeLimit = null, TimeSpan? catalogTimeLimit = null) =>
             RemoteCatalogResolver.ResolveAsync(
                 new RemoteContentConfig(origin, "Android", catalogFileName: null),
-                new ContentServiceOptions { PlatformFolder = _folder, CacheDirectory = Path.Combine(_folder, "cache"), Transport = server });
+                new ContentServiceOptions
+                {
+                    PlatformFolder = _folder, CacheDirectory = Cache, Transport = server,
+                    PointerTimeLimit = pointerTimeLimit, CatalogTimeLimit = catalogTimeLimit,
+                });
 
         [UnityTest]
         public IEnumerator Resolver_WithoutServerAddress_OpensTheOneInside() => UniTask.ToCoroutine(async () =>
@@ -173,6 +180,63 @@ namespace PFound.ContentDelivery.Tests
             Assert.IsNull(result.Catalog);
             StringAssert.Contains("no answer", result.Error);
             StringAssert.Contains(Path.Combine(_folder, Pointer), result.Error);
+        });
+
+        private const string ServerFolder = "AssetBundles/Android/";
+
+        /// <summary>Puts a catalog and its pointer on the server, as the build does. Returns the name of the catalog.</summary>
+        private static string Publish(TestServer server, int build)
+        {
+            var hasher = new XxHash3ContentHasher();
+            var bundle = new CatalogBundle { Name = "forest", Hash = "0011" };
+            byte[] file = CatalogBinary.Write(new Catalog(
+                new[] { bundle }, Array.Empty<CatalogAsset>(), Catalog.ComputeContentHash(new[] { bundle.Hash }, hasher)));
+            string name = CatalogNameVersion.Compose("test", "1.0", build, "dev", hasher.Compute(file));
+            server.Put(ServerFolder + name, file);
+            server.Put(ServerFolder + AssetBundleLayout.RemoteCatalogPointerFileName, Encoding.UTF8.GetBytes(AssetBundleLayout.CatalogFileNameKey + "=" + name));
+            return name;
+        }
+
+        [UnityTest]
+        public IEnumerator Resolver_TakesTheNewestFromTheServer_WhenItsHashesAreRight() => UniTask.ToCoroutine(async () =>
+        {
+            Put(Pointer, CatalogName);
+            Put(CatalogName, CatalogBytes());
+            using var server = new TestServer();
+            string newest = Publish(server, build: 2);
+
+            var result = await Resolve(server.Url, null);
+            Assert.AreEqual(CatalogSource.Download, result.Source, result.Error);
+            Assert.IsTrue(result.Catalog.TryGetBundle("forest", out _));
+            CollectionAssert.AreEqual(new[] { newest }, Array.ConvertAll(Directory.GetFiles(Cache), Path.GetFileName));
+            Assert.AreEqual(CatalogSource.Cached, (await Resolve(server.Url, null)).Source);
+
+            // The same catalog under another name: the name stands for other bytes.
+            byte[] file = File.ReadAllBytes(Path.Combine(Cache, newest));
+            string other = Publish(server, build: 3).Replace("_dev_", "_dev_0");
+            server.Put(ServerFolder + other, file);
+            server.Put(ServerFolder + AssetBundleLayout.RemoteCatalogPointerFileName, Encoding.UTF8.GetBytes(AssetBundleLayout.CatalogFileNameKey + "=" + other));
+            LogAssert.Expect(LogType.Warning, new Regex(Regex.Escape(CatalogName) + ".*" + Regex.Escape(other) + ".*other bytes than its name says"));
+            Assert.AreEqual(CatalogSource.Embedded, (await Resolve(server.Url, null)).Source);
+            CollectionAssert.AreEqual(new[] { newest }, Array.ConvertAll(Directory.GetFiles(Cache), Path.GetFileName), "it is not kept");
+        });
+
+        [UnityTest]
+        public IEnumerator Resolver_WithASilentServer_OpensTheOneInside_WhenTheTimeIsOver([Values] bool isPointer) => UniTask.ToCoroutine(async () =>
+        {
+            Put(Pointer, CatalogName);
+            Put(CatalogName, CatalogBytes());
+            using var server = new TestServer();
+            string silent = Publish(server, build: 2);
+            if (isPointer) silent = AssetBundleLayout.RemoteCatalogPointerFileName;
+            server.Put(ServerFolder + silent, new byte[10], silentAfter: 0);
+            LogAssert.Expect(LogType.Warning, new Regex(Regex.Escape(silent) + ".*did not come within 0"));
+            TimeSpan soon = TimeSpan.FromMilliseconds(200), late = TimeSpan.FromHours(1);
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+
+            var result = await Resolve(server.Url, null, isPointer ? soon : late, isPointer ? late : soon);
+            Assert.AreEqual(CatalogSource.Embedded, result.Source, result.Error);
+            Assert.Less(clock.Elapsed, TimeSpan.FromSeconds(5), "the app says how long it waits");
         });
     }
 }
