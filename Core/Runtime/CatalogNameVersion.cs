@@ -1,4 +1,5 @@
 using System;
+using System.Globalization;
 
 namespace PFound.ContentDelivery.Core
 {
@@ -45,9 +46,9 @@ namespace PFound.ContentDelivery.Core
             string.IsNullOrEmpty(appVersion) ? "0" : appVersion.Replace('_', '-').Replace(' ', '-');
 
         /// <summary>
-        /// Parses the <c>_v&lt;appVersion&gt;_b&lt;build&gt;.json</c> postfix out of a catalog file name. Tolerant of a
-        /// gameId that itself contains underscores (the build segment is the last <c>_b&lt;digits&gt;.json</c>).
-        /// Returns <see cref="None"/> (Parsed == false) for an un-versioned legacy name.
+        /// Reads the version out of a catalog file name. It is the last <c>_v&lt;appVersion&gt;</c> with a
+        /// <c>_b&lt;digits&gt;</c> right behind it: a gameId may hold underscores and look like a version, and a content hash
+        /// may begin with a <c>b</c>. Returns <see cref="None"/> (Parsed == false) for an un-versioned legacy name.
         /// </summary>
         public static CatalogNameVersion Parse(string catalogFileName)
         {
@@ -58,30 +59,18 @@ namespace PFound.ContentDelivery.Core
             if (name.EndsWith(".lzma", StringComparison.Ordinal)) name = name.Substring(0, name.Length - 5);
             else if (name.EndsWith(".json", StringComparison.Ordinal)) name = name.Substring(0, name.Length - 5);
 
-            int bAt = name.LastIndexOf("_b", StringComparison.Ordinal);
-            if (bAt < 0) return None;
-            // After "_b": the build digits, then OPTIONAL "_<mode>" and "_<hash>" tokens (e.g. "12", "12_prod",
-            // or "12_prod_<hash>"). mode = the first token after the build; any further token is the content hash.
-            string tail = name.Substring(bAt + 2);
-            int us1 = tail.IndexOf('_');
-            string buildText = us1 >= 0 ? tail.Substring(0, us1) : tail;
-            string afterBuild = us1 >= 0 ? tail.Substring(us1 + 1) : null;  // "<mode>" or "<mode>_<hash>"
-            string mode = afterBuild;
-            if (afterBuild != null)
+            string[] parts = name.Split('_');
+            for (int i = parts.Length - 1; i > 0; i--)
             {
-                int us2 = afterBuild.IndexOf('_');
-                if (us2 >= 0) mode = afterBuild.Substring(0, us2);          // drop the trailing _<hash>
+                string appVersion = After('v', parts[i - 1]), number = After('b', parts[i]);
+                if (appVersion.Length == 0 || !int.TryParse(number, NumberStyles.None, CultureInfo.InvariantCulture, out int build)) continue;
+                return new CatalogNameVersion(appVersion, build, i + 1 < parts.Length ? parts[i + 1] : null);
             }
-            if (buildText.Length == 0 || !int.TryParse(buildText, out int build)) return None;
-
-            string head = name.Substring(0, bAt);              // catalog_<gameId>_v<appVersion>
-            int vAt = head.LastIndexOf("_v", StringComparison.Ordinal);
-            if (vAt < 0) return None;
-            string appVersion = head.Substring(vAt + 2);
-            if (appVersion.Length == 0) return None;
-
-            return new CatalogNameVersion(appVersion, build, mode);
+            return None;
         }
+
+        private static string After(char letter, string part) =>
+            part.Length > 0 && part[0] == letter ? part.Substring(1) : string.Empty;
 
         /// <summary>(appVersion, build) order. App version compared numeric-component-wise (1.10 &gt; 1.9), then build.</summary>
         public int CompareTo(CatalogNameVersion other)

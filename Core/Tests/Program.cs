@@ -66,13 +66,15 @@ namespace PFound.ContentDelivery.Core.Tests
                 Run("EnsureBundle checks and unpacks beside the caller's thread", () => Ensure_ChecksBesideTheCaller(temp));
                 Run("EnsureBundle of one bundle by many at once stores it once and fails nobody", () => Ensure_SameBundleAtOnce(temp));
                 Run("CatalogCodec says of every damaged file that it is damaged", () => CatalogCodec_DamagedFile());
+                Run("A catalog name says its version, whatever its game and its hash look like", () => CatalogName_SaysItsVersion());
+                Run("A catalog is newer by the version of the app first, then by its number", () => CatalogName_Order());
                 Run("Newest catalog is downloaded, then opened from the cache", () => Acquire_DownloadsThenOpensCached(temp));
                 Run("Newest catalog is the one inside of the app: nothing is downloaded", () => Acquire_EmbeddedIsNewest(temp));
                 Run("No answer, no file or a damaged file open the catalog inside of the app and say why", () => Acquire_FallsBackToEmbedded(temp));
                 Run("The same failures stay failures when the app has no catalog inside", () => Acquire_FailsWithoutEmbedded(temp));
                 Run("A damaged catalog in the cache is not used and fetched again at the next start", () => Acquire_DamagedCacheHeals(temp));
                 Run("Without a server address the catalog inside of the app opens and nobody is asked", () => Acquire_WithoutServer(temp));
-                Run("A catalog older than the app is not taken", () => Acquire_OlderThanApp(temp));
+                Run("A catalog older than the app is not taken, a newer one is", () => Acquire_OlderThanApp(temp));
                 Run("A server that names no catalog is not asked for one", () => Acquire_ServerNamesNone(temp));
                 Run("Opening a catalog throws a cancellation by the caller and no other", () => Acquire_Cancellation(temp));
                 Run("Two failures on the way to a catalog are both told", () => Acquire_TellsBothReasons(temp));
@@ -849,6 +851,41 @@ namespace PFound.ContentDelivery.Core.Tests
                         () => CatalogCodec.Decode(whole.AsSpan(0, length).ToArray(), _ => null), "the first " + length + " bytes of a catalog");
         }
 
+        private static void CatalogName_SaysItsVersion()
+        {
+            foreach (string name in new[] { ShippedName, NewerName, OlderName })
+                Assert(CatalogNameVersion.Parse(name).Parsed, "the names of these tests say their version: " + name);
+
+            // A game and a hash can look like a version or like a number.
+            foreach (string game in new[] { "game", "mini_game", "my_b2", "my_v2", "big_v2_b3" })
+                foreach (string mode in new[] { null, "dev", "prod" })
+                    foreach (string hash in mode == null ? new string[] { null } : new[] { null, "0011223344556677", "b3f0123456789abc", "b000000000000012" })
+                    {
+                        string name = CatalogNameVersion.Compose(game, "1.10", 7, mode, hash);
+                        var version = CatalogNameVersion.Parse(name);
+                        Assert(version.Parsed, "says its version: " + name);
+                        AssertEqual("1.10", version.AppVersion, "version of the app in " + name);
+                        AssertEqual(7, version.Build, "number in " + name);
+                        AssertEqual(mode, version.Mode, "mode in " + name);
+                    }
+
+            AssertEqual(7, CatalogNameVersion.Parse("catalog_game_v1.0_b7.json").Build, "the form before .lzma");
+            foreach (string name in new[] { null, "", "catalog.json", "catalog_v42.json", "catalog_game_b7.lzma", "catalog_game_v_b7.lzma", "catalog_game_v1.0_b.lzma", "catalog_game_v1.0_beta.lzma" })
+                Assert(!CatalogNameVersion.Parse(name).Parsed, "says no version: '" + name + "'");
+        }
+
+        private static void CatalogName_Order()
+        {
+            var ascending = new[]
+            {
+                new CatalogNameVersion("0.9", 50), new CatalogNameVersion("1.9", 7), new CatalogNameVersion("1.9", 8), new CatalogNameVersion("1.9", 10),
+                new CatalogNameVersion("1.10", 1), new CatalogNameVersion("1.10.1", 0), new CatalogNameVersion("2.0", 0),
+            };
+            for (int i = 0; i < ascending.Length; i++)
+                for (int k = 0; k < ascending.Length; k++)
+                    AssertEqual(Math.Sign(i.CompareTo(k)), Math.Sign(ascending[i].CompareTo(ascending[k])), ascending[i] + " against " + ascending[k]);
+        }
+
         /// <summary>A server whose pointer names this catalog. The catalog itself is only there when the test puts it.</summary>
         private static FakeTransport ServerNaming(string catalog)
         {
@@ -859,22 +896,29 @@ namespace PFound.ContentDelivery.Core.Tests
         }
 
         private static AcquiredCatalog Acquire(
-            IDownloadTransport server, string cache, bool shipped = true, string origin = "https://cdn", string nameInConfig = null,
+            IDownloadTransport server, string cache, string shipped = ShippedName, string origin = "https://cdn", string nameInConfig = null,
             CancellationToken cancellationToken = default)
         {
             var acquirer = new CatalogAcquirer(server, cache, bytes => throw new FormatException("no JSON in these tests"));
             return Wait(acquirer.AcquireAsync(
                 new RemoteContentConfig(origin, "Android", nameInConfig),
-                shipped ? CatalogOf("shipped") : null, shipped ? ShippedName : null, cancellationToken));
+                shipped == null ? null : CatalogOf("shipped"), shipped, cancellationToken));
         }
 
-        private static void AssertShippedOpens(AcquiredCatalog opened, string reason, string when)
+        private static void AssertShippedOpens(AcquiredCatalog opened, string reason, string when, string shipped = ShippedName)
         {
             Assert(opened.Catalog != null, "a catalog opens: " + when);
             AssertEqual("shipped", opened.Catalog.ContentHash, "it is the one inside of the app: " + when);
             AssertEqual(CatalogSource.Embedded, opened.Source, "and the source says so: " + when);
-            Assert(opened.Problem != null && opened.Problem.Contains(reason) && opened.Problem.Contains(ShippedName),
+            Assert(opened.Problem != null && opened.Problem.Contains(reason) && opened.Problem.Contains(shipped),
                 "the problem names '" + reason + "' and what is used instead: " + when + ", but it is '" + opened.Problem + "'");
+        }
+
+        private static void AssertNewestOpens(AcquiredCatalog opened, CatalogSource source, string when)
+        {
+            Assert(opened.Catalog != null, "a catalog opens: " + when + ", but the problem is '" + opened.Problem + "'");
+            AssertEqual("newer", opened.Catalog.ContentHash, "it is the newest one: " + when);
+            AssertEqual(source, opened.Source, "where it comes from: " + when);
         }
 
         // Everything that can go wrong between the server and the app, with a word that has to be in the reason.
@@ -944,7 +988,7 @@ namespace PFound.ContentDelivery.Core.Tests
             foreach (var (when, server, reason) in BrokenServers())
                 foreach (string nameInConfig in new[] { null, NewerName })
                 {
-                    var opened = Acquire(server, Fresh(root), shipped: false, nameInConfig: nameInConfig);
+                    var opened = Acquire(server, Fresh(root), shipped: null, nameInConfig: nameInConfig);
                     Assert(opened.Catalog == null, "no catalog: " + when);
                     AssertEqual(CatalogSource.Download, opened.Source, "it should have come from the server: " + when);
                     Assert(opened.Problem.Contains(reason), "the problem says why: " + when + ", but it is '" + opened.Problem + "'");
@@ -980,7 +1024,7 @@ namespace PFound.ContentDelivery.Core.Tests
 
                 foreach (string nameInConfig in new[] { null, NewerName })
                 {
-                    var nothing = Acquire(server, Fresh(root), shipped: false, origin: origin, nameInConfig: nameInConfig);
+                    var nothing = Acquire(server, Fresh(root), shipped: null, origin: origin, nameInConfig: nameInConfig);
                     Assert(nothing.Catalog == null, "no server and nothing inside of the app: there is no catalog");
                     Assert(nothing.Problem.Contains("no server address"), "the problem says so, but it is '" + nothing.Problem + "'");
                 }
@@ -990,10 +1034,24 @@ namespace PFound.ContentDelivery.Core.Tests
 
         private static void Acquire_OlderThanApp(string root)
         {
-            var server = ServerNaming(OlderName);
-            server.Put(ServerFolder + OlderName, CatalogFile("older"));
-            AssertShippedOpens(Acquire(server, Fresh(root)), OlderName, "the server names an older one");
-            AssertEqual(1, server.Calls, "the older one is not downloaded");
+            // The hash at the end can begin with the letter of the number.
+            const string olderB = "catalog_game_v1.0_b4_dev_b3f0123456789abc.lzma", shippedB = "catalog_game_v1.0_b5_dev_b5aa.lzma";
+            foreach (string older in new[] { OlderName, olderB, "catalog_game_v0.9_b99_dev_dddd.lzma" })
+                foreach (string shipped in new[] { ShippedName, shippedB })
+                {
+                    var server = ServerNaming(older);
+                    server.Put(ServerFolder + older, CatalogFile("older"));
+                    AssertShippedOpens(Acquire(server, Fresh(root), shipped), older, older + " against " + shipped, shipped);
+                    AssertEqual(1, server.Calls, "the older one is not downloaded: " + older + " against " + shipped);
+                }
+
+            foreach (string newer in new[] { NewerName, "catalog_game_v1.0_b10_dev_cccc.lzma", "catalog_game_v1.1_b0_dev_dddd.lzma" })
+                foreach (string shipped in new[] { ShippedName, shippedB })
+                {
+                    var server = ServerNaming(newer);
+                    server.Put(ServerFolder + newer, CatalogFile("newer"));
+                    AssertNewestOpens(Acquire(server, Fresh(root), shipped), CatalogSource.Download, newer + " against " + shipped);
+                }
         }
 
         private static void Acquire_ServerNamesNone(string root)
@@ -1002,7 +1060,7 @@ namespace PFound.ContentDelivery.Core.Tests
             server.Put(ServerFolder + AssetBundleLayout.RemoteCatalogPointerFileName, Payload("# nothing published yet"));
 
             AssertShippedOpens(Acquire(server, Fresh(root)), "names no catalog", "a pointer without a name");
-            var nothing = Acquire(server, Fresh(root), shipped: false, nameInConfig: string.Empty);
+            var nothing = Acquire(server, Fresh(root), shipped: null, nameInConfig: string.Empty);
             Assert(nothing.Catalog == null && nothing.Problem.Contains("names no catalog"), "the problem says so, but it is '" + nothing.Problem + "'");
             AssertEqual(2, server.Calls, "only the pointer is asked for, a folder is not");
 
@@ -1028,7 +1086,7 @@ namespace PFound.ContentDelivery.Core.Tests
         {
             var server = new FakeTransport();
             server.Put(ServerFolder + NewerName, Payload("rubbish"));
-            string problem = Acquire(server, Fresh(root), shipped: false, nameInConfig: NewerName).Problem;
+            string problem = Acquire(server, Fresh(root), shipped: null, nameInConfig: NewerName).Problem;
             Assert(problem.Contains(AssetBundleLayout.RemoteCatalogPointerFileName), "why the name of the config was tried, but it is '" + problem + "'");
             Assert(problem.Contains(NewerName), "and why that one did not open, but it is '" + problem + "'");
         }
