@@ -406,7 +406,7 @@ sub-asset selectors for sprite-in-atlas / mesh-in-fbx). An address unknown to th
 | What happens | What follows |
 | --- | --- |
 | Many ask at the same time for one address, or for assets of one bundle | One load, one download, one opening. Each request has a reference of its own, from the moment it asks |
-| The load fails | All who wait get the error, the log says it once, and nothing is kept: the next request tries again |
+| The load fails | All who wait get the error, and nothing is kept: the next request tries again. The log says it once for each address, so for a missing bundle once for each of its assets that somebody wants |
 | Somebody unloads while it still loads | His handle ends without an asset (`Failed`, no `Error`). When nobody else waits, the asset is released as soon as it is there |
 | An address is asked for as another type than it is loaded as | `null`, no reference, and an error in the log that names both types. A base type is fine |
 | A bundle fails after some of its dependencies were opened | They are given back |
