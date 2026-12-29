@@ -34,9 +34,9 @@ namespace PFound.ContentDelivery
     public static class RemoteCatalogResolver
     {
         /// <summary>
-        /// Returns the decoded <see cref="Catalog"/> together with the branch it came from. The app opens as long as it
-        /// has a catalog inside; a warning says why that one is used instead of the newest. Without one, a failure stays
-        /// a failure and the result carries the message.
+        /// Returns the decoded <see cref="Catalog"/> together with the branch it came from. A warning says what went wrong on
+        /// the way to the newest one (<see cref="AcquiredCatalog.Problem"/>). The app opens as long as it has a catalog
+        /// inside; without one, a failure stays a failure and the result carries the message.
         /// </summary>
         public static async UniTask<CatalogResolveResult> ResolveAsync(
             RemoteContentConfig remoteConfig, ContentServiceOptions options, CancellationToken cancellationToken = default)

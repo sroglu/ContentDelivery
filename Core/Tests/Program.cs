@@ -73,7 +73,8 @@ namespace PFound.ContentDelivery.Core.Tests
                 Run("Newest catalog is the one inside of the app: nothing is downloaded", () => Acquire_EmbeddedIsNewest(temp));
                 Run("No answer, no file or a damaged file open the catalog inside of the app and say why", () => Acquire_FallsBackToEmbedded(temp));
                 Run("The same failures stay failures when the app has no catalog inside", () => Acquire_FailsWithoutEmbedded(temp));
-                Run("A damaged catalog in the cache is not used and fetched again at the next start", () => Acquire_DamagedCacheHeals(temp));
+                Run("A damaged catalog in the cache is fetched again in the same start", () => Acquire_DamagedCopyHeals(temp));
+                Run("A catalog that cannot be kept in the cache opens all the same", () => Acquire_CannotKeepTheCopy(temp));
                 Run("A pointer with a path opens the catalog inside of the app and touches no file", () => Acquire_PathInPointer(temp));
                 Run("Without a server address the catalog inside of the app opens and nobody is asked", () => Acquire_WithoutServer(temp));
                 Run("A catalog older than the app is not taken, a newer one is", () => Acquire_OlderThanApp(temp));
@@ -1018,21 +1019,48 @@ namespace PFound.ContentDelivery.Core.Tests
                 }
         }
 
-        private static void Acquire_DamagedCacheHeals(string root)
+        private static void Acquire_DamagedCopyHeals(string root)
         {
-            var cache = Fresh(root);
-            var copy = Path.Combine(cache, NewerName);
+            byte[] good = CatalogFile("newer"), half = good.AsSpan(0, good.Length / 2).ToArray();
+            foreach (string shipped in new[] { ShippedName, null })
+            {
+                // The app was closed while it wrote the catalog.
+                var cache = Fresh(root);
+                var copy = Path.Combine(cache, NewerName);
+                File.WriteAllBytes(copy, half);
+                var server = ServerNaming(NewerName);
+
+                var silent = Acquire(server, cache, shipped);
+                Assert(silent.Problem.Contains(copy) && silent.Problem.Contains("404"),
+                    "the copy is damaged and the server does not have it: both are told, but it is '" + silent.Problem + "'");
+                AssertEqual(shipped == null ? null : "shipped", silent.Catalog == null ? null : silent.Catalog.ContentHash, "what opens then");
+
+                server.Put(ServerFolder + NewerName, good);
+                var healed = Acquire(server, cache, shipped);
+                AssertNewestOpens(healed, CatalogSource.Download, "a damaged copy and a server that answers");
+                Assert(healed.Problem != null && healed.Problem.Contains(copy), "the log says that the copy was damaged, but it is '" + healed.Problem + "'");
+
+                var next = Acquire(server, cache, shipped);
+                AssertNewestOpens(next, CatalogSource.Cached, "the start after that");
+                AssertEqual(null, next.Problem, "the good copy has taken the place of the damaged one");
+            }
+        }
+
+        private static void Acquire_CannotKeepTheCopy(string root)
+        {
             var server = ServerNaming(NewerName);
             server.Put(ServerFolder + NewerName, CatalogFile("newer"));
-            byte[] good = CatalogFile("newer");
-            File.WriteAllBytes(copy, good.AsSpan(0, good.Length / 2).ToArray());
+            foreach (string shipped in new[] { ShippedName, null })
+            {
+                // A file stands where the folder has to be: as on a full disk, nothing can be written.
+                var cache = Path.Combine(Fresh(root), "taken");
+                File.WriteAllText(cache, "no folder");
 
-            AssertShippedOpens(Acquire(server, cache), NewerName, "half of a file in the cache");
-            Assert(!File.Exists(copy), "the damaged copy is gone");
-
-            var next = Acquire(server, cache);
-            AssertEqual("newer", next.Catalog.ContentHash, "the next start has the newest one");
-            AssertEqual(CatalogSource.Download, next.Source, "fetched again");
+                var opened = Acquire(server, cache, shipped);
+                AssertNewestOpens(opened, CatalogSource.Download, "the copy cannot be written");
+                Assert(opened.Problem != null && opened.Problem.Contains(Path.Combine(cache, NewerName)),
+                    "the problem says what could not be written, but it is '" + opened.Problem + "'");
+            }
         }
 
         private static void Acquire_PathInPointer(string root)
@@ -1077,6 +1105,14 @@ namespace PFound.ContentDelivery.Core.Tests
                     Assert(nothing.Catalog == null, "no server and nothing inside of the app: there is no catalog");
                     Assert(nothing.Problem.Contains("no server address"), "the problem says so, but it is '" + nothing.Problem + "'");
                 }
+
+                var cache = Fresh(root);
+                File.WriteAllBytes(Path.Combine(cache, NewerName), CatalogFile("newer"));
+                AssertNewestOpens(Acquire(server, cache, shipped: null, origin: origin, nameInConfig: NewerName), CatalogSource.Cached, "a copy of an earlier start");
+                File.WriteAllBytes(Path.Combine(cache, NewerName), new byte[0]);
+                var damaged = Acquire(server, cache, shipped: null, origin: origin, nameInConfig: NewerName);
+                Assert(damaged.Catalog == null && damaged.Problem.Contains(NewerName) && damaged.Problem.Contains("no server address"),
+                    "a damaged copy and nobody to ask: both are told, but it is '" + damaged.Problem + "'");
             }
             AssertEqual(0, server.Calls, "nobody was asked");
         }

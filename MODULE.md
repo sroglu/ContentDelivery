@@ -339,8 +339,10 @@ inside of the app first (`EmbeddedCatalogReader`) and then asks the server which
 The pointer of the server may only name a file, never a path: the app looks for that file in its cache and
 writes it there. A pointer with a path (`../save.dat`) counts as one that names no catalog.
 
-A damaged file is never kept in the cache. A damaged catalog inside of the app counts as "not there". Every
-miss inside of the app is a warning with the path.
+The copy in the cache only saves a download. A damaged copy is fetched again in the same start, and when the new
+one cannot be written (a full disk), the catalog opens all the same. Both are a warning. A damaged download is
+never kept. A damaged catalog inside of the app counts as "not there". Every miss inside of the app is a warning
+with the path.
 
 Cache path lives in `ContentDeliveryPaths` (`DefaultCacheDirectory` =
 `persistentDataPath/PFoundContent/cache`). (The old `CatalogFileName = "catalog.json"` const was removed

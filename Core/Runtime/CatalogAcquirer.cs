@@ -11,12 +11,14 @@ namespace PFound.ContentDelivery.Core
         /// <summary>Null when nothing could be opened.</summary>
         public readonly Catalog Catalog;
 
-        /// <summary>Where the catalog comes from; without one, where it should have come from.</summary>
+        /// <summary>Where the catalog comes from; without one, <see cref="CatalogSource.Download"/>: it should have come from
+        /// the server.</summary>
         public readonly CatalogSource Source;
 
         /// <summary>
         /// What went wrong on the way, null when nothing did. With a catalog it is worth a warning: the app opens with
-        /// the catalog it was built with and not with the newest one. Without a catalog it is the reason why.
+        /// the catalog it was built with and not with the newest one, or with the newest one after trouble with its copy in
+        /// the cache. Without a catalog it is the reason why.
         /// </summary>
         public readonly string Problem;
 
@@ -31,8 +33,9 @@ namespace PFound.ContentDelivery.Core
     /// <summary>
     /// Opens the newest catalog the app can get. The server names it in its pointer file
     /// (<see cref="RemoteCatalogPointerReader"/>), then it is taken from the cheapest place that has it
-    /// (<see cref="CatalogAcquisitionPlan"/>): inside of the app, the cache, the server. Whatever goes wrong on this way
-    /// (no answer, no such file, a damaged file), the catalog inside of the app opens instead, and
+    /// (<see cref="CatalogAcquisitionPlan"/>): inside of the app, the cache, the server. A copy in the cache only saves a
+    /// download: when it is damaged the server is asked, and when it cannot be written the catalog opens without one. When
+    /// the server does not help (no answer, no such file, a damaged file), the catalog inside of the app opens instead.
     /// <see cref="AcquiredCatalog.Problem"/> says what happened. Only a cancellation by the caller is thrown.
     /// Pure Core: the Unity layer reads the catalog inside of the app and writes the log.
     /// </summary>
@@ -68,39 +71,41 @@ namespace PFound.ContentDelivery.Core
                 : remote.CatalogFileName;
 
             if (string.IsNullOrEmpty(required))
-                return Instead(CatalogSource.Download, remote.IsOffline ? NoServer : pointer.Error);
+                return Instead(remote.IsOffline ? NoServer : pointer.Error);
 
-            string before = pointer.Error == null ? string.Empty : pointer.Error + "; "; // why the name of the config was tried
+            // The error of the pointer is told with every later problem: it is the reason why the name of the config was tried.
             if (embedded != null && IsOlder(required, embeddedFileName))
-                return Instead(CatalogSource.Download, before + "'" + required + "' is older than the app");
+                return Instead(Both(pointer.Error, "'" + required + "' is older than the app"));
 
-            var source = CatalogSource.Download;
+            string trouble = null; // with the copy in the cache
             try
             {
-                string cachedPath = Path.Combine(_cacheDirectory, required);
-                source = CatalogAcquisitionPlan.Decide(required, embeddedFileName, File.Exists(cachedPath));
-                switch (source)
-                {
-                    case CatalogSource.Embedded:
-                        return pointer.Error == null ? new AcquiredCatalog(embedded, source, null) : Instead(source, pointer.Error);
-                    case CatalogSource.Cached:
-                        return new AcquiredCatalog(OpenCached(cachedPath), source, null);
-                    case CatalogSource.Download when remote.IsOffline:
-                        return Instead(source, NoServer);
-                    default:
-                        string url = AssetBundleLayout.CombineUrl(remote.ResolveContentUrl(), required);
-                        return new AcquiredCatalog(await DownloadAsync(url, cachedPath, cancellationToken), source, null);
-                }
+                string copy = Path.Combine(_cacheDirectory, required);
+                var source = CatalogAcquisitionPlan.Decide(required, embeddedFileName, File.Exists(copy));
+                if (source == CatalogSource.Embedded)
+                    return pointer.Error == null ? new AcquiredCatalog(embedded, source, null) : Instead(pointer.Error);
+                if (source == CatalogSource.Cached && TryOpen(copy, out Catalog cached, out trouble))
+                    return new AcquiredCatalog(cached, source, null);
+                if (remote.IsOffline)
+                    return Instead(Both(trouble, NoServer));
+
+                byte[] bytes = await _transport.DownloadBytesAsync(
+                    AssetBundleLayout.CombineUrl(remote.ResolveContentUrl(), required), cancellationToken);
+                Catalog newest = Decode(bytes); // first, so that a damaged file is never kept
+                return new AcquiredCatalog(newest, CatalogSource.Download, Both(trouble, Keep(copy, bytes)));
             }
             catch (Exception e) when (!(e is OperationCanceledException && cancellationToken.IsCancellationRequested))
             {
-                return Instead(source, before + "'" + required + "' could not be opened (" + source + "): " + e.Message);
+                return Instead(Both(Both(pointer.Error, trouble), "'" + required + "' could not be fetched: " + e.Message));
             }
 
-            AcquiredCatalog Instead(CatalogSource missed, string problem) => embedded == null
-                ? new AcquiredCatalog(null, missed, problem)
+            AcquiredCatalog Instead(string problem) => embedded == null
+                ? new AcquiredCatalog(null, CatalogSource.Download, problem)
                 : new AcquiredCatalog(embedded, CatalogSource.Embedded, "The app opens with the catalog inside of it, '" + embeddedFileName + "'. " + problem);
         }
+
+        private static string Both(string problem, string next) =>
+            problem == null ? next : next == null ? problem : problem + "; " + next;
 
         // The server can name a catalog that is older than the app: it was set back, or nobody has published since. The
         // content of the app is made for the app, so it wins.
@@ -111,28 +116,35 @@ namespace PFound.ContentDelivery.Core
             return version.Parsed && other.Parsed && version.CompareTo(other) < 0;
         }
 
-        private Catalog OpenCached(string path)
+        private bool TryOpen(string copy, out Catalog catalog, out string trouble)
         {
-            byte[] bytes = File.ReadAllBytes(path);
             try
             {
-                return Decode(bytes);
+                catalog = Decode(File.ReadAllBytes(copy));
+                trouble = null;
+                return true;
             }
-            catch
+            catch (Exception e)
             {
-                // It would be found again at every start, and nothing would ever fetch a good one.
-                File.Delete(path);
-                throw;
+                catalog = null;
+                trouble = "The copy '" + copy + "' does not open and has to be fetched again: " + e.Message;
+                return false;
             }
         }
 
-        private async Task<Catalog> DownloadAsync(string url, string cachedPath, CancellationToken cancellationToken)
+        // Returns what went wrong. A copy that is only half written may stay: it does not open, and the next one replaces it.
+        private string Keep(string copy, byte[] bytes)
         {
-            byte[] bytes = await _transport.DownloadBytesAsync(url, cancellationToken);
-            Catalog catalog = Decode(bytes); // first, so that a damaged file is never kept
-            Directory.CreateDirectory(_cacheDirectory);
-            File.WriteAllBytes(cachedPath, bytes);
-            return catalog;
+            try
+            {
+                Directory.CreateDirectory(_cacheDirectory);
+                File.WriteAllBytes(copy, bytes);
+                return null;
+            }
+            catch (Exception e)
+            {
+                return "The copy '" + copy + "' could not be written, so the next start has to fetch it again: " + e.Message;
+            }
         }
 
         private Catalog Decode(byte[] bytes) => CatalogCodec.Decode(bytes, _jsonParser);
