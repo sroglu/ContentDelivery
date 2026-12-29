@@ -173,11 +173,11 @@ namespace PFound.ContentDelivery.Tests
         // ----- opening -----
 
         /// <summary>
-        /// An app that starts for the first time and knows the catalog of this build. Its Local bundles lie in one folder, and
-        /// another one is the server; without a value they are the folders of the build.
+        /// An app that starts and knows the catalog of this build. Its Local bundles lie in one folder, and another one is the
+        /// server; without a value they are the folders of the build. Without a cache it starts for the first time.
         /// </summary>
-        protected RemoteBundleAssetSource App(ContentBuildReport report, string inside = null, string server = null) => new RemoteBundleAssetSource(
-            CatalogJson.Parse(report.CatalogJson), new UnityWebRequestTransport(), Path.Combine(Root, "cache", Guid.NewGuid().ToString("N")),
+        protected RemoteBundleAssetSource App(ContentBuildReport report, string inside = null, string server = null, string cache = null) => new RemoteBundleAssetSource(
+            CatalogJson.Parse(report.CatalogJson), new UnityWebRequestTransport(), cache ?? Path.Combine(Root, "cache", Guid.NewGuid().ToString("N")),
             new Uri(server ?? report.PublishDirectory).AbsoluteUri, localBaseUrl: new Uri(inside ?? report.StreamingAssetsDirectory).AbsoluteUri);
 
         /// <summary>The files as an app of this build carries them, kept while the next build writes its own.</summary>

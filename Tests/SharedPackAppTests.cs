@@ -111,6 +111,35 @@ namespace PFound.ContentDelivery.Tests
                 "in the scene itself, because the bundles that it opens before are not asked for what they only lead to");
         }
 
+        // ----- many at once -----
+
+        [UnityTest]
+        public IEnumerator ManyBundlesAtOnce_ShareOneOpening(
+            [Values(BundleCompression.None, BundleCompression.Lzma)] BundleCompression compression, [Values] bool duringAPreload) => UniTask.ToCoroutine(async () =>
+        {
+            // Every icon is a bundle of its own, and all of them need the rope in the shared one.
+            string[] icons = Enumerable.Range(1, 10).Select(i => "icon" + i).ToArray();
+            foreach (string icon in icons) MakePrefab(icon, "rope");
+            var group = Group("icons", icons.Select(i => i + ".prefab").ToArray());
+            group.Packing = BundlePackingMode.PackSeparately;
+            var report = Build(compression, group);
+            Assert.AreEqual(11, report.BundleCount);
+
+            string cache = Path.Combine(Root, "cache", $"{compression}{duringAPreload}");
+            for (int start = 1; start <= 2; start++) // the second start finds every bundle in the cache
+            {
+                var source = App(report, cache: cache);
+                var preload = duringAPreload ? source.PreloadAsync(AssetPhase.Deferred) : UniTask.FromResult(new SchedulerResult());
+                var loaded = await UniTask.WhenAll(icons.Select(icon => source.LoadAsync<GameObject>(icon)));
+                await preload;
+
+                var ropes = loaded.Select(icon => icon.GetComponent<MeshRenderer>().sharedMaterial).Distinct().ToList();
+                Assert.AreEqual("rope", ropes.Single().mainTexture.name, $"start {start}: all have the same rope, with its picture");
+                foreach (string icon in icons) source.Release(icon);
+                Assert.IsEmpty(source.SnapshotBundleRows(), $"start {start}: nothing stays open");
+            }
+        });
+
         // ----- an app in the store -----
 
         // The start is in the app, the rest comes from the server. Start and seaside share the bark. Seaside and village share the
