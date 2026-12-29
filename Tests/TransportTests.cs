@@ -54,6 +54,13 @@ namespace PFound.ContentDelivery.Tests
         });
 
         [UnityTest]
+        public IEnumerator UnityWebRequest_AnEmptyFileHasNoBytes_AndIsNotNull() => UniTask.ToCoroutine(async () =>
+        {
+            string hash = PublishBytes(Array.Empty<byte>());
+            Assert.AreEqual(Array.Empty<byte>(), await new UnityWebRequestTransport().DownloadBytesAsync(OriginUrl() + "/" + hash));
+        });
+
+        [UnityTest]
         public IEnumerator Provisioner_DownloadsVerifiesCaches_ThenHitsCache() => UniTask.ToCoroutine(async () =>
         {
             var bytes = Encoding.UTF8.GetBytes("bundle-content-v1");

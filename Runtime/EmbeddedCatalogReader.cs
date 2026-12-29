@@ -3,8 +3,8 @@ using System.IO;
 using System.Text;
 using Cysharp.Threading.Tasks;
 using UnityEngine;
-using UnityEngine.Networking;
 using PFound.ContentDelivery.Core;
+using PFound.ContentDelivery.Transport;
 
 namespace PFound.ContentDelivery
 {
@@ -35,7 +35,7 @@ namespace PFound.ContentDelivery
     /// <see cref="ContentPlatform.GetEmbeddedAssetBundlePath"/>) names the catalog
     /// file, then that catalog's bytes are read and decoded via <see cref="CatalogCodec"/> (PFound binary/JSON,
     /// optionally LZMA — see the catalog-format decision). Platform-safe: on platforms whose StreamingAssets is a
-    /// jar/URL (Android) it fetches with <see cref="UnityWebRequest"/>; elsewhere it uses <see cref="File"/>.
+    /// jar/URL (Android) it fetches with <see cref="UnityWebRequestTransport"/>; elsewhere it uses <see cref="File"/>.
     /// Fail-soft — an absent, unreadable or damaged pointer/catalog is "not found" and a warning, never an exception, so
     /// a purely-remote app boots normally and a broken build still opens with what the server or the cache has.
     /// </summary>
@@ -76,15 +76,8 @@ namespace PFound.ContentDelivery
         private static string Combine(string dir, string file) =>
             dir.Contains("://") ? AssetBundleLayout.CombineUrl(dir, file) : Path.Combine(dir, file);
 
-        // Throws when the file cannot be read; so does the web request.
-        private static async UniTask<byte[]> ReadBytesAsync(string path)
-        {
-            if (!path.Contains("://")) return File.ReadAllBytes(path);
-            using (var request = UnityWebRequest.Get(path))
-            {
-                await request.SendWebRequest().ToUniTask();
-                return request.downloadHandler.data;
-            }
-        }
+        // Both throw when the file cannot be read.
+        private static async UniTask<byte[]> ReadBytesAsync(string path) =>
+            path.Contains("://") ? await new UnityWebRequestTransport().DownloadBytesAsync(path) : File.ReadAllBytes(path);
     }
 }

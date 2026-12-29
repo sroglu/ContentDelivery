@@ -1,3 +1,4 @@
+using System;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
@@ -22,7 +23,7 @@ namespace PFound.ContentDelivery.Transport
                 await request.SendWebRequest().ToUniTask(cancellationToken: cancellationToken);
                 if (request.result != UnityWebRequest.Result.Success)
                     throw new NetworkException("GET '" + url + "' failed: " + request.error);
-                return request.downloadHandler.data;
+                return request.downloadHandler.data ?? Array.Empty<byte>(); // Unity has null for an empty file
             }
         }
 

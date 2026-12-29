@@ -95,13 +95,16 @@ namespace PFound.ContentDelivery.Tests
         });
 
         [UnityTest]
-        public IEnumerator Reader_TakesAFailedWebRequestAsNotFound() => UniTask.ToCoroutine(async () =>
+        public IEnumerator Reader_TakesWhateverIsBrokenByUrlAsNotFound() => UniTask.ToCoroutine(async () =>
         {
-            LogAssert.ignoreFailingMessages = true; // for this test only: the engine may log the failed request too
+            var missing = await EmbeddedCatalogReader.ReadAsync(FolderUrl);
+            Assert.IsFalse(missing.Found);
+            StringAssert.Contains(FolderUrl + "/" + Pointer, missing.Problem);
 
-            var read = await EmbeddedCatalogReader.ReadAsync(FolderUrl);
-            Assert.IsFalse(read.Found);
-            StringAssert.Contains(FolderUrl + "/" + Pointer, read.Problem);
+            Put(Pointer, "");
+            var empty = await EmbeddedCatalogReader.ReadAsync(FolderUrl);
+            Assert.IsFalse(empty.Found);
+            StringAssert.Contains("names no catalog", empty.Problem, "the reason is the same as for a file on the disk");
         });
 
         [Test]
