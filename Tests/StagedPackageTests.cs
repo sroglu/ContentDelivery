@@ -1,0 +1,121 @@
+using System;
+using System.IO;
+using System.Linq;
+using NUnit.Framework;
+using UnityEngine;
+using PFound.ContentDelivery.Core;
+using PFound.ContentDelivery.Editor;
+using Object = UnityEngine.Object;
+
+namespace PFound.ContentDelivery.Tests
+{
+    /// <summary>
+    /// What a build leaves inside of the app: its own bundles, its catalog, the pointer, and nothing from an earlier build.
+    /// The app opens exactly that. The bundles are plain files here, the build itself is not run.
+    /// </summary>
+    public sealed class StagedPackageTests
+    {
+        private const string Pointer = AssetBundleLayout.EmbeddedCatalogPointerFileName;
+
+        private string _root, _inside, _publish;
+        private CatalogEditorConfig _config;
+
+        [SetUp]
+        public void SetUp()
+        {
+            _root = Path.Combine(Application.temporaryCachePath, "pf_cd_staged_" + Guid.NewGuid().ToString("N"));
+            _inside = Path.Combine(_root, "inside");
+            _publish = Path.Combine(_root, "publish");
+            Directory.CreateDirectory(_inside);
+            Directory.CreateDirectory(_publish);
+            _config = ScriptableObject.CreateInstance<CatalogEditorConfig>();
+
+            // An earlier build: Unity has laid a .meta beside every file.
+            foreach (string name in new[] { "bundle_of_before", "catalog_of_before.lzma", Pointer })
+            {
+                File.WriteAllText(Path.Combine(_inside, name), "before");
+                File.WriteAllText(Path.Combine(_inside, name + ".meta"), "before");
+            }
+        }
+
+        [TearDown]
+        public void TearDown()
+        {
+            Object.DestroyImmediate(_config);
+            Directory.Delete(_root, true);
+        }
+
+        private static string[] FilesIn(string folder) =>
+            Directory.GetFileSystemEntries(folder).Select(Path.GetFileName).ToArray();
+
+        // One bundle that ships and one for the server, where the pipeline puts them.
+        private void Stage(bool offline)
+        {
+            File.WriteAllText(Path.Combine(_inside, "local"), "local");
+            File.WriteAllText(Path.Combine(_publish, "remote"), "remote");
+            _config.OfflineBuild = offline;
+
+            var report = new ContentBuildReport
+            {
+                PublishDirectory = _publish,
+                Bundles = new[]
+                {
+                    new BundleReportEntry { Name = "a", Hash = "local", Local = true },
+                    new BundleReportEntry { Name = "b", Hash = "remote", Local = false },
+                },
+            };
+            var catalog = new Catalog(
+                new[]
+                {
+                    new CatalogBundle { Name = "a", Hash = "local", Local = true },
+                    new CatalogBundle { Name = "b", Hash = "remote", Local = offline },
+                },
+                Array.Empty<CatalogAsset>());
+            CatalogEditorBuildRunner.StagePackage(report, catalog, _config, _inside);
+        }
+
+        private EmbeddedCatalogResult OpenAsTheApp()
+        {
+            var read = EmbeddedCatalogReader.ReadAsync(_inside).GetAwaiter().GetResult();
+            Assert.IsTrue(read.Found, read.Problem);
+            return read;
+        }
+
+        [Test]
+        public void OnlineBuild_ShipsOnlyWhatIsLocal()
+        {
+            Stage(offline: false);
+
+            string catalog = OpenAsTheApp().FileName;
+            CollectionAssert.AreEquivalent(new[] { "local", catalog, Pointer, Pointer + ".meta" }, FilesIn(_inside));
+            CollectionAssert.AreEquivalent(
+                new[] { "remote", catalog, AssetBundleLayout.RemoteCatalogPointerFileName }, FilesIn(_publish));
+        }
+
+        [Test]
+        public void OfflineBuild_ShipsEverything()
+        {
+            Stage(offline: true);
+
+            var opened = OpenAsTheApp();
+            CollectionAssert.AreEquivalent(
+                new[] { "local", "remote", opened.FileName, Pointer, Pointer + ".meta" }, FilesIn(_inside));
+            foreach (var bundle in opened.Catalog.AllBundles)
+                Assert.IsTrue(bundle.Local && File.Exists(Path.Combine(_inside, bundle.Hash)), bundle.Name);
+        }
+
+        [Test]
+        public void MissingBundle_StopsTheBuild()
+        {
+            var report = new ContentBuildReport
+            {
+                PublishDirectory = _publish,
+                Bundles = new[] { new BundleReportEntry { Name = "a", Hash = "never written" } },
+            };
+            _config.OfflineBuild = true;
+
+            Assert.Throws<FileNotFoundException>(() => CatalogEditorBuildRunner.StagePackage(
+                report, new Catalog(Array.Empty<CatalogBundle>(), Array.Empty<CatalogAsset>()), _config, _inside));
+        }
+    }
+}

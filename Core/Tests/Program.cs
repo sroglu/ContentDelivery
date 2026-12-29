@@ -76,6 +76,7 @@ namespace PFound.ContentDelivery.Core.Tests
                 Run("A server that names no catalog is not asked for one", () => Acquire_ServerNamesNone(temp));
                 Run("Opening a catalog throws a cancellation by the caller and no other", () => Acquire_Cancellation(temp));
                 Run("Two failures on the way to a catalog are both told", () => Acquire_TellsBothReasons(temp));
+                Run("FolderSweep keeps exactly the named files and their .meta files", () => FolderSweep_KeepsOnlyNamed(temp));
             }
             finally
             {
@@ -1039,6 +1040,27 @@ namespace PFound.ContentDelivery.Core.Tests
 
             public Task DownloadToFileAsync(string url, string destinationPath, CancellationToken cancellationToken = default) =>
                 throw new NotSupportedException();
+        }
+
+        private static void FolderSweep_KeepsOnlyNamed(string root)
+        {
+            var dir = Fresh(root);
+            foreach (string name in new[]
+            {
+                "pack1", "pack1.meta", "pointer.txt",            // of this build; Unity has not seen the pointer yet
+                "old", "old.meta", "catalog_old.lzma", "gone.meta", "Other.meta",
+            })
+                File.WriteAllText(Path.Combine(dir, name), name);
+            Directory.CreateDirectory(Path.Combine(dir, "Other", "deep"));
+            File.WriteAllText(Path.Combine(dir, "Other", "deep", "pack1"), "a file of the same name somewhere else");
+
+            FolderSweep.KeepOnly(dir, new HashSet<string> { "pack1", "pointer.txt", "not written" });
+
+            var left = new List<string>();
+            foreach (string path in Directory.GetFileSystemEntries(dir)) left.Add(Path.GetFileName(path));
+            left.Sort(StringComparer.Ordinal);
+            AssertEqual("pack1, pack1.meta, pointer.txt", string.Join(", ", left), "the build and nothing else");
+            AssertEqual("pack1", File.ReadAllText(Path.Combine(dir, "pack1")), "what stays is not touched");
         }
 
         private static void SpeedMeter_DirectTransitions()

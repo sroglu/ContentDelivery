@@ -100,6 +100,7 @@ All shipped assemblies are `autoReferenced: false` — a consumer references the
 - `CatalogCodec` — decodes catalog bytes (binary or JSON); damaged bytes are always a `ContentDeliveryException`.
 - `CatalogAcquirer` (`AcquiredCatalog`) — opens the newest catalog, with the one inside of the app as the fallback (the decisions behind `RemoteCatalogResolver`); `CatalogAcquisitionPlan` / `CatalogSource` — embedded-vs-cached-vs-download decision.
 - `RemoteCatalogPointerReader` (`RemoteCatalogPointer`: the name, or `Error` = why there is none), `AssetBundleLayout`.
+- `FolderSweep` — makes a folder hold exactly the named files (and their `.meta`), for the package inside of the app.
 
 **`PFound.ContentDelivery.Editor`**
 - `AssetGroup` (`AssetEntry`, `DistributionMode`, `BundlePackingMode`) — authored content unit.
@@ -303,13 +304,14 @@ carries every metadata token, hash last:
 inside the catalog content (`CatalogBinary` v4) — both filled from the one `CatalogEditorConfig` source,
 so name ⇄ content can't diverge. The **same** `.lzma` bytes are staged into the folder inside of the app
 (embedded) and `publish/` (remote/CDN); there is **no `.json` catalog anywhere**. **Local** bundles ship
-embedded, **Remote** bundles go to `publish/` for upload. A stale-catalog sweep keeps exactly one catalog in
-the embedded folder.
+embedded, **Remote** bundles go to `publish/` for upload.
 
 **The folder inside of the app** is `Assets/StreamingAssets/PFoundContent/AssetBundles/<platform>/`. Only
 `ContentPlatform.GetEmbeddedAssetBundlePath()` says so: the build fills this folder, the catalog is read from
 it, and Local bundles come from it. Never spell the path a second time. When two places disagree, Local bundles
-are missing on a device, and the editor does not show it.
+are missing on a device, and the editor does not show it. After a build the folder holds exactly that build: its
+bundles that ship, its catalog and the pointer. Everything else in it is deleted (`FolderSweep`), so do not keep
+files of your own there.
 
 **Pointer-driven resolution** (embedded + remote): each staged catalog is named by a pointer file, so the
 runtime never predicts the hash-stamped name — `embedded-catalog-pointer.txt` (StreamingAssets) and
@@ -412,6 +414,7 @@ ContentDelivery/
 │  │  ├─ RemoteCatalogPointerReader.cs
 │  │  ├─ IDownloadTransport.cs · ContentDeliveryExceptions.cs
 │  │  ├─ IContentHasher.cs · ContentHash.cs      # Sha256ContentHasher (Core default)
+│  │  ├─ FolderSweep.cs              # a folder holds exactly the named files (the package inside of the app)
 │  │  └─ PFound.ContentDelivery.Core.asmdef
 │  └─ Tests/                         # standalone csc/mono runner (Program.cs)
 ├─ Runtime/                          # PFound.ContentDelivery — the Unity layer

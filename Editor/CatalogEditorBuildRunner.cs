@@ -67,7 +67,7 @@ namespace PFound.ContentDelivery.Editor
             }
 
             // Monotonic version stamp: each App Build gets a fresh build number, so CatalogFileName() (used by
-            // StageEmbeddedPackage + the pointer) names a strictly-newer catalog than the last one.
+            // StagePackage + the pointer) names a strictly-newer catalog than the last one.
             // Offline packages must be directly loadable from StreamingAssets, so build UNCOMPRESSED (Unity LZ4);
             // online builds keep the LZMA transfer form the runtime decompresses into its cache.
             var compression = config.OfflineBuild ? BundleCompression.None : BundleCompression.Lzma;
@@ -94,7 +94,7 @@ namespace PFound.ContentDelivery.Editor
                 appVersion: config.AppVersion(), buildNumber: config.CatalogBuildNumber,
                 platform: config.PlatformFolder(), mode: config.ModeToken());
 
-            StageEmbeddedPackage(report, catalog, config);
+            StagePackage(report, catalog, config, ContentPlatform.GetEmbeddedAssetBundlePath(config.PlatformFolder()));
 
             AssetDatabase.Refresh();
             string mode = config.Mode == BuildMode.Production ? "prod" : "dev";
@@ -122,24 +122,14 @@ namespace PFound.ContentDelivery.Editor
 
         // ----- staging -----
 
-        // Writes the runtime-consumed layout: every embedded bundle by its hash, the single binary .lzma catalog +
-        // its pointer in the embedded package, and (online) the same catalog into the publish/CDN dir.
-        private static void StageEmbeddedPackage(ContentBuildReport report, Catalog catalog, CatalogEditorConfig config)
+        /// <summary>
+        /// Makes <paramref name="embeddedDir"/> the package inside of the app: the bundles of this build that ship, the
+        /// single binary .lzma catalog, its pointer, and nothing else. Online, the same catalog also goes into the
+        /// publish/CDN dir.
+        /// </summary>
+        internal static void StagePackage(ContentBuildReport report, Catalog catalog, CatalogEditorConfig config, string embeddedDir)
         {
-            string embeddedDir = ContentPlatform.GetEmbeddedAssetBundlePath(config.PlatformFolder());
             Directory.CreateDirectory(embeddedDir);
-
-            // Offline promotes every bundle to embedded. The Local ones are there already, the pipeline has put them there.
-            if (config.OfflineBuild)
-                foreach (var entry in report.Bundles)
-                    if (!entry.Local) File.Copy(Path.Combine(report.PublishDirectory, entry.Hash), Path.Combine(embeddedDir, entry.Hash), true);
-
-            // Clear stale catalog artifacts first (old hash names / formats, or a legacy builder's catalog left in
-            // this shared folder) so the embedded package holds EXACTLY ONE catalog — the one the pointer names.
-            // Bundles are hash-named (never start with "catalog"), so they are untouched; the pointer is rewritten below.
-            foreach (var stale in Directory.GetFiles(embeddedDir))
-                if (Path.GetFileName(stale).StartsWith("catalog", System.StringComparison.OrdinalIgnoreCase))
-                    File.Delete(stale);
 
             // ONE catalog file, produced HERE — the single catalog-file producer for the whole pipeline. PFound binary
             // form, LZMA-compressed, named with its content hash last: catalog_<gameId>_v<ver>_b<build>_<dev|prod>_<hash>.lzma.
@@ -148,7 +138,20 @@ namespace PFound.ContentDelivery.Editor
             byte[] stored = CompressionCodecs.Default.Compress(CatalogBinary.Write(catalog));
             string catalogFileName = config.CatalogFileName(new XxHash3ContentHasher().Compute(stored));
 
-            // Embedded package (StreamingAssets): the catalog + a bare-name pointer the embedded reader consumes.
+            // Offline every bundle ships with the app, online only the Local ones, which the pipeline has put here already.
+            var package = new HashSet<string> { catalogFileName, AssetBundleLayout.EmbeddedCatalogPointerFileName };
+            foreach (var entry in report.Bundles)
+            {
+                if (config.OfflineBuild && !entry.Local)
+                    File.Copy(Path.Combine(report.PublishDirectory, entry.Hash), Path.Combine(embeddedDir, entry.Hash), true);
+                if (config.OfflineBuild || entry.Local) package.Add(entry.Hash);
+            }
+
+            // Bundles and catalogs are named after their content, so a build does not overwrite the files of the one before.
+            // Left here, all of them would be shipped with the app, for nobody.
+            FolderSweep.KeepOnly(embeddedDir, package);
+
+            // The catalog + a bare-name pointer the embedded reader consumes.
             File.WriteAllBytes(Path.Combine(embeddedDir, catalogFileName), stored);
             File.WriteAllText(Path.Combine(embeddedDir, AssetBundleLayout.EmbeddedCatalogPointerFileName), catalogFileName);
 
