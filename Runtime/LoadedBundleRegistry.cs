@@ -47,8 +47,13 @@ namespace PFound.ContentDelivery
         private static readonly ProfilerMarker s_loadFileMarker = new(ProfilerCategory.Loading, "ContentDelivery.LoadBundleFile");
 
         private readonly BundleProvisioner _provisioner;
+        // An open bundle belongs to Unity, and anybody can unload it: AssetBundle.UnloadAllAssetBundles does. So it can be gone
+        // before its last reference is.
         private readonly SharedLoads<string, OpenClosure, OpenBundle> _bundles =
-            new SharedLoads<string, OpenClosure, OpenBundle>((hash, open) => open.Bundle.Unload(false));
+            new SharedLoads<string, OpenClosure, OpenBundle>((hash, open) =>
+            {
+                if (open.Bundle != null) open.Bundle.Unload(false);
+            });
 
         public LoadedBundleRegistry(BundleProvisioner provisioner) { _provisioner = provisioner; }
 

@@ -30,7 +30,10 @@ namespace PFound.ContentDelivery.Core
         private readonly Action<TKey, T> _close;
         private readonly Action<TKey> _unused;
 
-        /// <param name="close">Closes a thing that nobody holds any more.</param>
+        /// <param name="close">
+        /// Closes a thing that nobody holds any more. It has to keep its errors for itself: at the end of a load nobody waits for
+        /// them.
+        /// </param>
         /// <param name="unused">
         /// Called when a thing that is there has lost its last reference. It calls <see cref="CloseUnused"/>, now or later.
         /// Null closes at once.

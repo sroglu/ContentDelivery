@@ -14,7 +14,8 @@ namespace PFound.ContentDelivery
         /// <summary>
         /// Releases any source-side resources (e.g. ref-counted bundles) backing an address once its
         /// last reference is gone. Called by <see cref="AssetManager"/> when the address ref-count hits
-        /// zero. Sources without backing resources (Resources) implement this as a no-op.
+        /// zero. Sources without backing resources (Resources) implement this as a no-op. An error goes into
+        /// the log, and the address counts as released all the same.
         /// </summary>
         void Release(AssetAddress address);
     }

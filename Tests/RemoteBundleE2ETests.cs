@@ -230,6 +230,30 @@ namespace PFound.ContentDelivery.Tests
         });
 
         [UnityTest]
+        public IEnumerator BundlesThatSomebodyElseHasUnloaded_AreGivenBackToo() => UniTask.ToCoroutine(async () =>
+        {
+            string cache = FreshCache();
+            var source = OpenSource(_catalog, new UnityWebRequestTransport(), cache);
+            AssetManager.ResetForTests();
+            AssetManager.RegisterSource(source);
+            var loader = new AssetLoader("place");
+            await loader.LoadAssetAsync<GameObject>(PrefabAddress);
+            await loader.LoadAssetAsync<GameObject>(BallAddress);
+
+            // What AssetBundle.UnloadAllAssetBundles(false) does to them, wherever it is called.
+            var ours = AssetBundle.GetAllLoadedAssetBundles().Where(bundle => bundle.name.StartsWith("e2e_")).ToArray();
+            Assert.AreEqual(2, ours.Length);
+            foreach (var bundle in ours) bundle.Unload(false);
+
+            loader.Dispose();
+            AssertClosed(source, cache, _hash, _ballHash);
+            Assert.IsNotNull(await loader.LoadAssetAsync<GameObject>(BallAddress), "the next request opens them again");
+            loader.Dispose();
+            AssertClosed(source, cache, _hash, _ballHash);
+            AssetManager.ResetForTests();
+        });
+
+        [UnityTest]
         public IEnumerator AFailingBundle_LeavesNothingOpen([Values] bool isDependency) => UniTask.ToCoroutine(async () =>
         {
             string cache = FreshCache();

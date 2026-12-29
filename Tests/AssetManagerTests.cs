@@ -216,6 +216,21 @@ namespace PFound.ContentDelivery.Tests
             Assert.AreEqual(1, AssetManager.RefCount("b"));
         }
 
+        [UnityTest]
+        public IEnumerator UnloadedWhileItLoads_AndTheSourceCannotReleaseIt_IsLogged() => UniTask.ToCoroutine(async () =>
+        {
+            var slow = SlowSource(out var gate);
+            slow.Add("a");
+            slow.ReleaseError = new System.IO.IOException("it is stuck");
+            var handle = AssetManager.LoadAssetAsync<TestAsset>("a");
+            handle.Release();
+
+            LogAssert.Expect(LogType.Error, new Regex("FakeAssetSource could not release 'a': .*it is stuck")); // nobody else hears of it
+            gate.TrySetResult();
+            Assert.AreEqual(AssetLoadingStatus.Failed, handle.Status);
+            Assert.IsNull(await ErrorOf(handle), "the load itself was fine");
+        });
+
         [Test]
         public void UnloadedWhileItLoads_WithAGraceWindow_StaysForTheWindow()
         {

@@ -17,6 +17,7 @@ namespace PFound.ContentDelivery.Tests
         public readonly List<string> Released = new List<string>();
         public UniTask Gate = UniTask.CompletedTask; // every load waits for it
         public System.Exception Error;               // and then fails with it, when there is one
+        public System.Exception ReleaseError;        // every release fails with it, when there is one
         public int LoadCalls;
 
         public async UniTask<T> LoadAsync<T>(AssetAddress address) where T : Object
@@ -28,7 +29,11 @@ namespace PFound.ContentDelivery.Tests
             return asset as T;
         }
 
-        public void Release(AssetAddress address) => Released.Add(address.Value);
+        public void Release(AssetAddress address)
+        {
+            Released.Add(address.Value);
+            if (ReleaseError != null) throw ReleaseError;
+        }
 
         public TestAsset Add(string address)
         {

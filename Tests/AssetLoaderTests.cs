@@ -1,4 +1,5 @@
 using System.Collections;
+using System.Text.RegularExpressions;
 using Cysharp.Threading.Tasks;
 using NUnit.Framework;
 using Unity.Collections;
@@ -85,6 +86,25 @@ namespace PFound.ContentDelivery.Tests
             loader.Dispose();
             Assert.IsFalse(AssetManager.IsAssetLoaded("b"), "Dispose gives back both");
             CollectionAssert.AreEqual(new[] { "a", "b" }, fake.Released);
+        }
+
+        [Test]
+        public void WhatASourceCannotRelease_IsLogged_AndDisposeGivesBackTheRest()
+        {
+            var fake = new FakeAssetSource { ReleaseError = new System.IO.IOException("it is stuck") };
+            fake.Add("a");
+            fake.Add("b");
+            AssetManager.RegisterSource(fake);
+            var loader = NewLoader();
+            loader.LoadAssetAsync<TestAsset>("a");
+            loader.LoadAssetAsync<TestAsset>("b");
+
+            LogAssert.Expect(LogType.Error, new Regex("FakeAssetSource could not release 'a': .*it is stuck"));
+            LogAssert.Expect(LogType.Error, new Regex("FakeAssetSource could not release 'b': .*it is stuck"));
+            loader.Dispose();
+            CollectionAssert.AreEqual(new[] { "a", "b" }, fake.Released, "each of them was asked for");
+            Assert.IsFalse(AssetManager.IsAssetLoaded("a"));
+            Assert.IsFalse(AssetManager.IsAssetLoaded("b"));
         }
 
         [UnityTest]

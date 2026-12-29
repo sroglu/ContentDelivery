@@ -150,9 +150,23 @@ namespace PFound.ContentDelivery
         /// <summary>Releases every reference of <paramref name="owner"/>, also on what still loads.</summary>
         internal static void UnloadAll(AssetOwner owner) => s_assets.GiveBackAll(owner);
 
-        // The source of an asset that nobody holds any more frees the backing resources (ref-counted bundle closure, etc.).
         private static SharedLoads<AssetAddress, AssetOwner, LoadedAsset> NothingLoaded() =>
-            new SharedLoads<AssetAddress, AssetOwner, LoadedAsset>((address, loaded) => loaded.Source.Release(address), OnUnused);
+            new SharedLoads<AssetAddress, AssetOwner, LoadedAsset>(Release, OnUnused);
+
+        // The source of an asset that nobody holds any more frees the backing resources (ref-counted bundle closure, etc.).
+        // When it cannot, that is said here: at the end of a load nobody else would hear of it, and in a Dispose the assets
+        // after this one would not be released any more.
+        private static void Release(AssetAddress address, LoadedAsset loaded)
+        {
+            try
+            {
+                loaded.Source.Release(address);
+            }
+            catch (System.Exception e)
+            {
+                Debug.LogError($"[ContentDelivery] {loaded.Source.GetType().Name} could not release '{address.Value}': {e}");
+            }
+        }
 
         // With a grace window the asset stays resident for a while; a re-load in the meantime revives it.
         private static void OnUnused(AssetAddress address)
