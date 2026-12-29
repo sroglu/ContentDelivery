@@ -17,7 +17,7 @@ namespace PFound.ContentDelivery.Editor
         /// <summary>A scene. Unity never packs one together with other files.</summary>
         Scene,
 
-        /// <summary>A script, a folder or a part of Unity itself. Every bundle that needs it gets its own copy.</summary>
+        /// <summary>A script, a folder or a part of Unity itself. It is packed beside a file that needs it, so there are copies.</summary>
         Unplaceable,
     }
 
@@ -31,7 +31,7 @@ namespace PFound.ContentDelivery.Editor
 
         /// <summary>
         /// For each of these files, which are all that have a place, the files it needs. A file without a place is followed to
-        /// what it needs itself, a file with a place is not.
+        /// what it needs itself, a file with a place is not. A file that has nothing in it for an app is left out.
         /// </summary>
         IReadOnlyDictionary<string, IReadOnlyCollection<string>> NeedsOf(IReadOnlyCollection<string> placed);
     }
@@ -53,6 +53,7 @@ namespace PFound.ContentDelivery.Editor
         public bool Separate;   // every entry is a bundle of its own
         public bool CollectsShared;
         public bool MediaApart;
+        public AssetPhase Phase; // decides nothing here, but the list names it
         public List<PlanEntry> Entries = new List<PlanEntry>();
     }
 
@@ -79,7 +80,7 @@ namespace PFound.ContentDelivery.Editor
         public string Name;
         public PlanGroup Group;
         public bool HoldsMedia; // the second bundle of a group with MediaApart
-        public bool Local;
+        public bool Local;      // as its group, but an offline build has all of them in the app
         public readonly List<PlannedFile> Files = new List<PlannedFile>();                    // by id
         public readonly List<BundleNeed> Needs = new List<BundleNeed>();                      // directly, by name
         public readonly HashSet<PlannedBundle> AllNeeds = new HashSet<PlannedBundle>();       // also through others
@@ -133,8 +134,11 @@ namespace PFound.ContentDelivery.Editor
     /// <item><description>A file with an address lies in the bundle of its group.</description></item>
     /// <item><description>A file without one that a single bundle needs stays with it. Unity packs it there by
     /// itself.</description></item>
-    /// <item><description>A file without one that two bundles need gets a place in the shared bundle. Without that, Unity would
-    /// pack a copy into both.</description></item>
+    /// <item><description>A file without one that two bundles need gets a place in a shared bundle. Without that, Unity would
+    /// pack a copy into both. There can be two shared bundles: a Local one for what a Local group needs, and a Remote one for
+    /// the rest. So nothing inside of the app changes when only Remote groups share something new.</description></item>
+    /// <item><description>When such a file needs a file with an address itself, it lies in the bundle of that one. In a shared
+    /// bundle it would let the two bundles need each other.</description></item>
     /// <item><description>A group with <see cref="PlanGroup.MediaApart"/> has two bundles, one of them for its pictures and
     /// sounds. For rule 2 they count as one.</description></item>
     /// </list>
@@ -142,34 +146,42 @@ namespace PFound.ContentDelivery.Editor
     /// </summary>
     public sealed class BundlePlanner
     {
-        /// <summary>The name of the shared bundle when no group collects the common files.</summary>
+        /// <summary>The name of the bundle for what only Remote groups share, when none of them collects the common files.</summary>
         public const string SharedBundle = "shared";
+
+        /// <summary>The name of the bundle for the common files that a Local group needs, when no Local group collects them.</summary>
+        public const string LocalSharedBundle = "shared_local";
 
         /// <summary>What <see cref="PlanGroup.MediaApart"/> puts behind the name of the second bundle.</summary>
         public const string MediaSuffix = "_media";
 
         private readonly IPlanFiles _files;
-        private readonly PlanGroup _shared; // its bundle takes the common files
-        private readonly List<PlannedBundle> _bundles = new List<PlannedBundle>();
+        private readonly PlanGroup _shared = new PlanGroup { Name = SharedBundle, Bundle = SharedBundle };
+        private readonly PlanGroup _localShared = new PlanGroup { Name = LocalSharedBundle, Bundle = LocalSharedBundle, Local = true };
+        private readonly List<PlanGroup> _collectors; // whose bundles take common files, first choice first
+        private readonly List<PlannedBundle> _bundles = new List<PlannedBundle>(); // all that can be, and only those with files are built
         private readonly SortedDictionary<string, PlannedFile> _placed = new SortedDictionary<string, PlannedFile>(StringComparer.Ordinal);
+        private IReadOnlyDictionary<string, IReadOnlyCollection<string>> _needs; // of every file with a place
 
         private BundlePlanner(IReadOnlyList<PlanGroup> groups, IPlanFiles files)
         {
             _files = files;
-            _shared = groups.FirstOrDefault(g => g.CollectsShared) ??
-                      new PlanGroup { Name = SharedBundle, Bundle = SharedBundle, CollectsShared = true };
+            _collectors = groups.Where(g => g.CollectsShared).Append(_shared).Append(_localShared).ToList();
 
+            foreach (var group in groups.Union(_collectors).Where(g => !g.Separate))
+            {
+                AddBundle(group, group.Bundle, false);
+                if (group.MediaApart) AddBundle(group, group.Bundle + MediaSuffix, true);
+            }
             foreach (var group in groups)
                 foreach (var entry in group.Entries)
-                {
-                    var bundle = group.Separate
-                        ? AddBundle(group, BundleBuildPipeline.PerAssetBundleName(group.Bundle, entry.Address), false)
-                        : BundleOf(group, group.MediaApart && files.KindOf(entry.File) == FileKind.Media);
                     _placed.Add(entry.File, new PlannedFile
                     {
-                        File = entry.File, NameInBundle = entry.Address, HasAddress = true, Bundle = bundle,
+                        File = entry.File, NameInBundle = entry.Address, HasAddress = true,
+                        Bundle = group.Separate
+                            ? AddBundle(group, BundleBuildPipeline.PerAssetBundleName(group.Bundle, entry.Address), false)
+                            : BundleOf(group, group.MediaApart && files.KindOf(entry.File) == FileKind.Media),
                     });
-                }
         }
 
         /// <exception cref="ContentDeliveryException">The content cannot be built like this. The message says what to do.</exception>
@@ -183,70 +195,141 @@ namespace PFound.ContentDelivery.Editor
         {
             // A file with a place is packed whole, so it can need more than what was used of it before. That is why this asks
             // again after every change. A file never loses its place, so it ends.
-            var needs = _files.NeedsOf(_placed.Keys);
-            while (PlaceCommonFiles(needs)) needs = _files.NeedsOf(_placed.Keys);
+            do
+            {
+                _needs = _files.NeedsOf(_placed.Keys);
+                StopAt("The content cannot be built", FindEmptyFiles());
+                SettleCommonFiles();
+            } while (PlaceCommonFiles());
 
             foreach (var file in _placed.Values) file.Bundle.Files.Add(file);
             var bundles = _bundles.Where(b => b.Files.Count > 0).OrderBy(b => b.Name, StringComparer.Ordinal).ToList();
             StopAt("The content cannot be built", FindDoubleNames(bundles));
-
-            Connect(bundles, needs);
             StopAt("These bundles need each other in a circle, so the app could open none of them", FindCircles(bundles));
 
-            // Whatever a bundle inside of the app needs has to be there too.
-            foreach (var bundle in bundles.Where(b => b.Group == _shared))
-                bundle.Local = _shared.Local || bundles.Any(b => b.Local && b.AllNeeds.Contains(bundle));
-
-            return new BundlePlan(bundles, needs);
+            Connect(from user in _placed.Values from file in _needs[user.File] where _placed.ContainsKey(file) select (user, _placed[file]));
+            return new BundlePlan(bundles, _needs);
         }
 
-        // Gives a place to every file that needs one after this answer. True when something changed.
-        private bool PlaceCommonFiles(IReadOnlyDictionary<string, IReadOnlyCollection<string>> needs)
+        // Gives a place to every file that would be packed twice, or that has to leave its bundle because it is a picture. The
+        // next answer decides which place. True when there is a new one.
+        private bool PlaceCommonFiles()
         {
-            var users = new Dictionary<string, HashSet<PlannedBundle>>(StringComparer.Ordinal);
-            foreach (var need in needs)
-                foreach (string file in need.Value)
+            var holders = new Dictionary<string, HashSet<PlannedBundle>>(StringComparer.Ordinal);
+            foreach (var user in _placed.Values)
+                foreach (string file in _needs[user.File])
                 {
-                    bool hasPlace = _placed.TryGetValue(file, out var place);
-                    if (hasPlace && place.HasAddress) continue;
-                    if (_files.KindOf(file) == FileKind.Unplaceable) continue;
-                    if (!users.TryGetValue(file, out var bundles)) users[file] = bundles = new HashSet<PlannedBundle>();
-                    bundles.Add(_placed[need.Key].Bundle);
-                    if (hasPlace) bundles.Add(place.Bundle); // the one that holds it already counts too
+                    if (_placed.ContainsKey(file) || _files.KindOf(file) == FileKind.Unplaceable) continue;
+                    if (!holders.TryGetValue(file, out var bundles)) holders[file] = bundles = new HashSet<PlannedBundle>();
+                    bundles.Add(user.Bundle);
                 }
 
-            // First everything is decided, then it is done: the order of the files must not matter.
-            var moves = new List<(string File, PlannedBundle Bundle)>();
-            foreach (var user in users)
-            {
-                var bundle = PlaceFor(user.Key, user.Value);
-                bool isThere = _placed.TryGetValue(user.Key, out var place)
-                    ? place.Bundle == bundle
-                    : user.Value.Count == 1 && user.Value.Contains(bundle);
-                if (!isThere) moves.Add((user.Key, bundle));
-            }
-            foreach (var move in moves)
-                _placed[move.File] = new PlannedFile { File = move.File, NameInBundle = move.File, Bundle = move.Bundle };
-            return moves.Count > 0;
+            var found = holders.Where(h => h.Value.Count > 1 || HasToLeave(h.Key, h.Value.First())).Select(h => h.Key).ToList();
+            foreach (string file in found) _placed.Add(file, new PlannedFile { File = file, NameInBundle = file });
+            return found.Count > 0;
+
+            bool HasToLeave(string file, PlannedBundle bundle) =>
+                bundle.Group.MediaApart && !bundle.HoldsMedia && _files.KindOf(file) == FileKind.Media;
         }
 
-        // The bundle for a file without an address that these bundles need.
-        private PlannedBundle PlaceFor(string file, HashSet<PlannedBundle> users)
+        // Chooses the bundle of every file without an address. That depends only on the files with one: which of them need it, and
+        // which of them it needs itself.
+        private void SettleCommonFiles()
         {
-            var one = users.First();
-            bool isCommon = users.Any(b => b != one && (b.Group != one.Group || b.Group.Separate));
-            var group = isCommon ? _shared : one.Group;
+            var users = _placed.Values.Where(f => !f.HasAddress).ToDictionary(f => f, _ => new HashSet<PlannedBundle>());
+            var links = new List<(PlannedFile From, PlannedFile To)>();
+            foreach (var file in _placed.Values.Where(f => f.HasAddress))
+                foreach (var needed in Follow(file).Keys)
+                    if (needed.HasAddress) links.Add((file, needed));
+                    else users[needed].Add(file.Bundle);
+            Connect(links);
 
             // What a picture needs itself (a sprite atlas its sprites) goes with it, or the two bundles would need each other.
-            bool isMedia = group.MediaApart &&
-                           (_files.KindOf(file) == FileKind.Media || users.Any(b => b.Group == group && b.HoldsMedia));
-            if (isMedia) return BundleOf(group, true);
-            return isCommon ? BundleOf(group, false) : one;
+            var needs = users.Keys.ToDictionary(f => f, f => Follow(f).Keys.ToList());
+            var media = new HashSet<PlannedFile>(users.Keys.Where(f => _files.KindOf(f.File) == FileKind.Media));
+            media.UnionWith(media.ToList().SelectMany(f => needs[f]));
+
+            var row = MakeRow();
+            foreach (var file in users.Keys)
+                file.Bundle = Choose(users[file], needs[file].Where(f => f.HasAddress).Select(f => f.Bundle).ToList(), media.Contains(file), row);
         }
 
-        private PlannedBundle BundleOf(PlanGroup group, bool holdsMedia) =>
-            _bundles.Find(b => b.Group == group && b.HoldsMedia == holdsMedia) ??
-            AddBundle(group, holdsMedia ? group.Bundle + MediaSuffix : group.Bundle, holdsMedia);
+        // Every file with a place that this one needs, also through others, with the one that led there. An address ends the way.
+        private Dictionary<PlannedFile, PlannedFile> Follow(PlannedFile file)
+        {
+            var found = new Dictionary<PlannedFile, PlannedFile>();
+            var next = new Queue<PlannedFile>();
+            next.Enqueue(file);
+            while (next.Count > 0)
+            {
+                var from = next.Dequeue();
+                foreach (string id in _needs[from.File])
+                {
+                    if (!_placed.TryGetValue(id, out var needed) || found.ContainsKey(needed)) continue;
+                    found.Add(needed, from);
+                    if (!needed.HasAddress) next.Enqueue(needed);
+                }
+            }
+            return found;
+        }
+
+        // Puts the bundles into a row in which each one stands behind those it needs, and gives their places. A common file goes
+        // somewhere between the bundles it needs and those that need it. So all needs go in one direction, and the common files
+        // never close a circle that the groups do not have themselves.
+        private Dictionary<PlannedBundle, int> MakeRow()
+        {
+            var row = new Dictionary<PlannedBundle, int>();
+            var seen = new HashSet<PlannedBundle>();
+            var byName = _bundles.OrderBy(b => b.Group.CollectsShared ? 0 : 1).ThenBy(b => b.Name, StringComparer.Ordinal).ToList();
+
+            // First what the app can open without a server. There the bundle for the Remote groups comes behind it, so what only
+            // these need never has to lie in a Local one.
+            Add(BundleOf(_localShared, false));
+            foreach (var bundle in byName.Where(IsWhole)) Add(bundle);
+            Add(BundleOf(_shared, false));
+            foreach (var bundle in byName) Add(bundle);
+            return row;
+
+            bool IsWhole(PlannedBundle bundle) => bundle.Local && bundle.AllNeeds.All(n => n.Local);
+
+            void Add(PlannedBundle bundle)
+            {
+                if (!seen.Add(bundle)) return;
+                foreach (var need in bundle.Needs) Add(need.Bundle);
+                if (bundle.Group.MediaApart && !bundle.HoldsMedia) // its pictures stand right before it, if they can
+                {
+                    var media = BundleOf(bundle.Group, true);
+                    if (!media.AllNeeds.Contains(bundle) && IsWhole(media) == IsWhole(bundle)) Add(media);
+                }
+                row.Add(bundle, row.Count);
+            }
+        }
+
+        // The bundle for a file without an address: which bundles need it, which ones it needs, and whether it goes with the pictures.
+        private PlannedBundle Choose(HashSet<PlannedBundle> users, List<PlannedBundle> needed, bool isMedia, Dictionary<PlannedBundle, int> row)
+        {
+            int from = needed.Select(b => row[b]).DefaultIfEmpty(0).Max();
+            var first = users.OrderBy(b => row[b]).First(); // it needs none of the other users
+
+            if (users.All(b => b == first || (b.Group == first.Group && !b.Group.Separate)))
+            {
+                var own = isMedia && first.Group.MediaApart ? BundleOf(first.Group, true) : first;
+                return from <= row[own] && row[own] < row[first] ? own : first;
+            }
+
+            // The pictures of a user can need the file too.
+            int to = users.Min(b => b.Group.MediaApart ? Math.Min(row[BundleOf(b.Group, false)], row[BundleOf(b.Group, true)]) : row[b]);
+            bool isLocal = users.Any(b => b.Local);
+            foreach (var group in _collectors.Where(g => g.Local == isLocal))
+            {
+                var main = BundleOf(group, false);
+                var home = isMedia && group.MediaApart && row[BundleOf(group, true)] < row[main] ? BundleOf(group, true) : main;
+                if (from <= row[home] && row[main] <= to) return home;
+            }
+            return needed.OrderByDescending(b => row[b]).First();
+        }
+
+        private PlannedBundle BundleOf(PlanGroup group, bool holdsMedia) => _bundles.Find(b => b.Group == group && b.HoldsMedia == holdsMedia);
 
         private PlannedBundle AddBundle(PlanGroup group, string name, bool holdsMedia)
         {
@@ -256,20 +339,19 @@ namespace PFound.ContentDelivery.Editor
         }
 
         // Which bundle needs which, directly and in all, each with the first pair of files by path.
-        private void Connect(List<PlannedBundle> bundles, IReadOnlyDictionary<string, IReadOnlyCollection<string>> needs)
+        private void Connect(IEnumerable<(PlannedFile From, PlannedFile To)> links)
         {
-            foreach (var bundle in bundles)
+            foreach (var bundle in _bundles)
             {
-                foreach (var from in bundle.Files.OrderBy(f => _files.NameOf(f.File), StringComparer.Ordinal))
-                    foreach (string to in needs[from.File].OrderBy(_files.NameOf, StringComparer.Ordinal))
-                    {
-                        if (!_placed.TryGetValue(to, out var needed) || needed.Bundle == bundle) continue;
-                        if (bundle.Needs.All(n => n.Bundle != needed.Bundle))
-                            bundle.Needs.Add(new BundleNeed { Bundle = needed.Bundle, FromFile = from.File, ToFile = to });
-                    }
-                bundle.Needs.Sort((a, b) => string.CompareOrdinal(a.Bundle.Name, b.Bundle.Name));
+                bundle.Needs.Clear();
+                bundle.AllNeeds.Clear();
             }
-            foreach (var bundle in bundles) Collect(bundle, bundle.AllNeeds);
+            foreach (var (from, to) in links.Where(l => l.From.Bundle != l.To.Bundle)
+                .OrderBy(l => _files.NameOf(l.From.File), StringComparer.Ordinal).ThenBy(l => _files.NameOf(l.To.File), StringComparer.Ordinal))
+                if (from.Bundle.Needs.All(n => n.Bundle != to.Bundle))
+                    from.Bundle.Needs.Add(new BundleNeed { Bundle = to.Bundle, FromFile = from.File, ToFile = to.File });
+            foreach (var bundle in _bundles) bundle.Needs.Sort((a, b) => string.CompareOrdinal(a.Bundle.Name, b.Bundle.Name));
+            foreach (var bundle in _bundles) Collect(bundle, bundle.AllNeeds);
         }
 
         private static void Collect(PlannedBundle bundle, HashSet<PlannedBundle> all)
@@ -343,12 +425,41 @@ namespace PFound.ContentDelivery.Editor
 
         private static string Title(PlanGroup group) => $"Group '{group.Name}'";
 
-        // On many disks "Forest" and "forest" are the same file.
-        private IEnumerable<string> FindDoubleNames(List<PlannedBundle> bundles) =>
-            bundles.GroupBy(b => b.Name, StringComparer.OrdinalIgnoreCase).Where(same => same.Count() > 1).Select(same =>
-                $"Two bundles would have the name '{same.Key}': " +
-                string.Join(" and ", same.Select(b => b.Group == _shared ? "the one for the common files" : $"one of {Title(b.Group)}")) +
-                ". Give a group another bundle name.");
+        private IEnumerable<string> FindEmptyFiles() => _placed.Values.Where(f => !_needs.ContainsKey(f.File)).Select(f =>
+            $"{Title(f.Bundle.Group)}: {_files.NameOf(f.File)} has nothing in it that an app can load. Delete the entry.");
+
+        // The name of a bundle is the name of a file. On many disks "Forest" and "forest" are the same file, and no name can be a
+        // file and a folder at once.
+        private IEnumerable<string> FindDoubleNames(List<PlannedBundle> bundles)
+        {
+            var byName = new Dictionary<string, PlannedBundle>(StringComparer.OrdinalIgnoreCase);
+            foreach (var bundle in bundles)
+                if (byName.TryGetValue(bundle.Name, out var same))
+                    yield return $"Two bundles would have the name '{same.Name}': {Who(same)} and {Who(bundle)}. {WhatToDo(same, bundle)}";
+                else
+                    byName.Add(bundle.Name, bundle);
+
+            foreach (var bundle in bundles)
+                for (int slash = bundle.Name.IndexOf('/'); slash >= 0; slash = bundle.Name.IndexOf('/', slash + 1))
+                    if (byName.TryGetValue(bundle.Name.Substring(0, slash), out var file))
+                        yield return $"'{file.Name}' would be a file and a folder at once: {Who(file)} has this name, and " +
+                                     $"{Who(bundle)} is '{bundle.Name}'. {WhatToDo(file, bundle)}";
+
+            string Who(PlannedBundle bundle) =>
+                IsMade(bundle) ? "the bundle for the common files" :
+                bundle.Group.Separate ? $"the bundle of '{bundle.Files[0].NameInBundle}' in {Title(bundle.Group)}" : $"the bundle of {Title(bundle.Group)}";
+
+            string WhatToDo(PlannedBundle one, PlannedBundle other)
+            {
+                if (one.Group == other.Group) return "Give one of the two another address.";
+                if (!IsMade(one) && !IsMade(other)) return "Give one of the two groups another bundle name.";
+                var (made, group) = IsMade(one) ? (one, other.Group) : (other, one.Group);
+                return "Give the group another bundle name" +
+                       (group.Local == made.Local && !group.Separate ? ", or let it collect the common files (CollectsShared)." : ".");
+            }
+
+            bool IsMade(PlannedBundle bundle) => bundle.Group == _shared || bundle.Group == _localShared;
+        }
 
         private IEnumerable<string> FindCircles(List<PlannedBundle> bundles)
         {
@@ -356,14 +467,18 @@ namespace PFound.ContentDelivery.Editor
             if (circle.Count == 0) yield break;
             foreach (var (from, need) in circle)
                 yield return $"'{from.Name}' needs '{need.Bundle.Name}': " +
-                             $"{_files.NameOf(need.FromFile)} needs {_files.NameOf(need.ToFile)}";
+                             $"{_files.NameOf(need.FromFile)} needs {_files.NameOf(need.ToFile)}{Between(need)}";
+            yield return "Put the two files of one of these lines into one bundle: the same group, with PackTogether and without MediaApart.";
+        }
 
-            // A common file belongs to nobody, so there it is the other file that has to move.
-            var common = circle.FirstOrDefault(c => c.From.Group == _shared && c.Need.Bundle.Group != _shared);
-            yield return common.Need == null
-                ? "Put the two files of one of these lines into one bundle: the same group, with PackTogether and without MediaApart."
-                : $"Move {_files.NameOf(common.Need.ToFile)} from {Title(common.Need.Bundle.Group)} to a group that collects the " +
-                  "common files (CollectsShared).";
+        // The common files that lead from the one to the other, as words for a message.
+        private string Between(BundleNeed need)
+        {
+            var from = _placed[need.FromFile];
+            var before = Follow(from);
+            var names = new List<string>();
+            for (var file = before[_placed[need.ToFile]]; file != from; file = before[file]) names.Insert(0, _files.NameOf(file.File));
+            return names.Count == 0 ? "" : $" through {string.Join(", ", names)}";
         }
 
         private static void StopAt(string what, IEnumerable<string> found)

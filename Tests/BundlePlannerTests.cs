@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using System.Linq;
 using NUnit.Framework;
 using PFound.ContentDelivery.Core;
@@ -65,25 +66,40 @@ namespace PFound.ContentDelivery.Tests
                 PlanOf(files, Group("forest", "tree.prefab"), Group("seaside", "boat.prefab", "oar.prefab"), house));
         }
 
+        // The bark is needed in the app, because the tree is there. Only groups from the server share the sail.
+        private static NamedFiles BarkAndSail() =>
+            Files().With("boat.prefab", "bark.mat", "sail.mat").With("hut.prefab", "sail.mat");
+
         [Test]
-        public void SharedBundle_IsLocalWhenALocalBundleNeedsIt()
+        public void WhatALocalGroupNeeds_HasASharedBundleOfItsOwn_InTheApp()
         {
             var forest = Group("forest", "tree.prefab");
-            var village = Group("village", "hut.prefab");
-            var house = Group("house");
-            house.CollectsShared = house.MediaApart = true;
-            string LocalOnes() => string.Join(", ", BundlePlanner
-                .Make(new[] { forest, Group("seaside", "boat.prefab"), village, house }, Files())
-                .Bundles.Where(b => b.Local).Select(b => b.Name));
-
-            Assert.AreEqual("", LocalOnes());
-            village.Local = true;
-            Assert.AreEqual("village", LocalOnes(), "it needs nothing of the others");
             forest.Local = true;
-            Assert.AreEqual("forest, house, house_media, village", LocalOnes(), "the pictures are needed through the material");
-            forest.Local = village.Local = false;
+            var plan = BundlePlanner.Make(new[] { forest, Group("seaside", "boat.prefab"), Group("village", "hut.prefab") }, BarkAndSail());
+            Assert.AreEqual(
+                "forest: tree.prefab='tree' -> shared_local | seaside: boat.prefab='boat' -> shared, shared_local | shared: sail.mat | " +
+                "shared_local: bark.mat, bark.png | village: hut.prefab='hut' -> shared", Text(plan));
+            CollectionAssert.AreEqual(new[] { "forest", "shared_local" }, plan.Bundles.Where(b => b.Local).Select(b => b.Name));
+        }
+
+        [Test]
+        public void GroupThatCollects_TakesOnlyWhatFitsItsDistribution_AndKeepsThat()
+        {
+            var forest = Group("forest", "tree.prefab");
+            var house = Group("house", "door.prefab");
+            forest.Local = house.CollectsShared = true;
+            PlanGroup[] all = { forest, Group("seaside", "boat.prefab"), Group("village", "hut.prefab"), house };
+            Assert.AreEqual(
+                "forest: tree.prefab='tree' -> shared_local | house: door.prefab='door', sail.mat | " +
+                "seaside: boat.prefab='boat' -> house, shared_local | shared_local: bark.mat, bark.png | village: hut.prefab='hut' -> house",
+                PlanOf(BarkAndSail(), all));
+            Assert.IsFalse(BundlePlanner.Make(all, BarkAndSail()).Bundles.Single(b => b.Name == "house").Local);
+
             house.Local = true;
-            Assert.AreEqual("house, house_media", LocalOnes());
+            Assert.AreEqual(
+                "forest: tree.prefab='tree' -> house | house: bark.mat, bark.png, door.prefab='door' | " +
+                "seaside: boat.prefab='boat' -> house, shared | shared: sail.mat | village: hut.prefab='hut' -> shared",
+                PlanOf(BarkAndSail(), all));
         }
 
         [Test]
@@ -96,8 +112,8 @@ namespace PFound.ContentDelivery.Tests
 
             // The picture of the bark is common, so it is nobody's own. The picture of the leaf has no address but is apart all the same.
             Assert.AreEqual(
-                "forest: tree.prefab='tree' -> forest_media, shared | forest_media: leaf.png, postcard.png='postcard', song.wav='song' | " +
-                "seaside: boat.prefab='boat' -> shared | shared: bark.mat, bark.png", Text(plan));
+                "forest: tree.prefab='tree' -> forest_media, shared_local | forest_media: leaf.png, postcard.png='postcard', song.wav='song' | " +
+                "seaside: boat.prefab='boat' -> shared_local | shared_local: bark.mat, bark.png", Text(plan));
             var media = plan.Bundles[1];
             Assert.IsTrue(media.HoldsMedia && media.Local && media.Group.Pack == "camping", "the same content pack and distribution");
         }
@@ -171,33 +187,50 @@ namespace PFound.ContentDelivery.Tests
         }
 
         [Test]
-        public void CircleThroughACommonFile_TellsWhichFileHasToMove_AndItsAdviceWorks()
+        public void CommonFileThatNeedsOneWithAnAddress_LiesBesideThatOne()
         {
-            // The bark is common, and its picture has an address in the forest.
+            // The bark is common, and its picture has an address in the forest. In a shared bundle the bark would need the forest,
+            // and the forest needs the bark.
+            Assert.AreEqual("forest: bark.mat, bark.png='bark', tree.prefab='tree' | seaside: boat.prefab='boat' -> forest",
+                PlanOf(Files(), Group("forest", "tree.prefab", "bark.png"), Group("seaside", "boat.prefab")));
+
+            // Whoever needs the bark needs its picture too, so nobody opens a bundle more than without this.
+            Assert.AreEqual("forest: tree.prefab='tree' -> pictures | pictures: bark.mat, bark.png='bark' | seaside: boat.prefab='boat' -> pictures",
+                PlanOf(Files(), Group("forest", "tree.prefab"), Group("seaside", "boat.prefab"), Group("pictures", "bark.png")));
+
+            // An atlas with an address needs the drawings that are in it, and so does a prefab of another group.
+            var files = new NamedFiles().With("tree.prefab", "red.png").With("icons.atlas", "red.png", "blue.png").With("red.png", "icons.atlas");
+            Assert.AreEqual("forest: tree.prefab='tree' -> ui | ui: icons.atlas='icons', red.png",
+                PlanOf(files, Group("forest", "tree.prefab"), Group("ui", "icons.atlas")));
+        }
+
+        [Test]
+        public void CircleThroughACommonFile_NamesThatFileToo_AndItsAdviceWorks()
+        {
+            // The kit belongs to both, and one of its pictures has an address here and the other one there.
+            var files = new NamedFiles().With("tree.prefab", "kit.mat").With("boat.prefab", "kit.mat").With("kit.mat", "leaf.png", "sail.png");
             Assert.AreEqual(
                 "These bundles need each other in a circle, so the app could open none of them:\n" +
-                "- 'forest' needs 'shared': Assets/tree.prefab needs Assets/bark.mat\n" +
-                "- 'shared' needs 'forest': Assets/bark.mat needs Assets/bark.png\n" +
-                "- Move Assets/bark.png from Group 'forest' to a group that collects the common files (CollectsShared).",
-                StopOf(Files(), Group("forest", "tree.prefab", "bark.png"), Group("seaside", "boat.prefab")));
+                "- 'forest' needs 'seaside': Assets/tree.prefab needs Assets/sail.png through Assets/kit.mat\n" +
+                "- 'seaside' needs 'forest': Assets/boat.prefab needs Assets/leaf.png through Assets/kit.mat\n" +
+                "- Put the two files of one of these lines into one bundle: the same group, with PackTogether and without MediaApart.",
+                StopOf(files, Group("forest", "tree.prefab", "leaf.png"), Group("seaside", "boat.prefab", "sail.png")));
 
-            var house = Group("house", "bark.png");
-            house.CollectsShared = true;
-            Assert.AreEqual("forest: tree.prefab='tree' -> house | house: bark.mat, bark.png='bark' | seaside: boat.prefab='boat' -> house",
-                PlanOf(Files(), Group("forest", "tree.prefab"), Group("seaside", "boat.prefab"), house));
+            Assert.AreEqual("forest: kit.mat, leaf.png='leaf', sail.png='sail', tree.prefab='tree' | seaside: boat.prefab='boat' -> forest",
+                PlanOf(files, Group("forest", "tree.prefab", "leaf.png", "sail.png"), Group("seaside", "boat.prefab")));
         }
 
         [Test]
         public void CircleInsideOfOneGroup_IsNamed_AndItsAdviceWorks()
         {
             var files = new NamedFiles().With("tree.prefab", "icons.atlas").With("icons.atlas", "drawings.psb");
-            var forest = Group("forest", "tree.prefab", "drawings.psb");
+            var forest = Group("forest", "tree.prefab", "icons.atlas", "drawings.psb");
             forest.MediaApart = true;
             StringAssert.Contains("'forest_media' needs 'forest': Assets/icons.atlas needs Assets/drawings.psb", StopOf(files, forest));
             StringAssert.Contains("without MediaApart", StopOf(files, forest));
 
             forest.MediaApart = false;
-            Assert.AreEqual("forest: drawings.psb='drawings', tree.prefab='tree'", PlanOf(files, forest));
+            Assert.AreEqual("forest: drawings.psb='drawings', icons.atlas='icons', tree.prefab='tree'", PlanOf(files, forest));
         }
 
         [Test]
@@ -262,15 +295,170 @@ namespace PFound.ContentDelivery.Tests
         }
 
         [Test]
+        public void EntryWithNothingForAnApp_StopsTheBuild()
+        {
+            Assert.AreEqual(
+                "The content cannot be built:\n- Group 'forest': Assets/notes.empty has nothing in it that an app can load. Delete the entry.",
+                StopOf(Files(), Group("forest", "tree.prefab", "notes.empty")));
+        }
+
+        [Test]
         public void TwoBundlesWithOneName_StopTheBuild_OnlyWhenBothAreMade()
         {
-            StringAssert.Contains("Two bundles would have the name 'Forest': one of Group 'Forest' and one of Group 'forest'.",
+            StringAssert.EndsWith(
+                "Two bundles would have the name 'Forest': the bundle of Group 'Forest' and the bundle of Group 'forest'. " +
+                "Give one of the two groups another bundle name.",
                 StopOf(Files(), Group("Forest", "tree.prefab"), Group("forest", "boat.prefab", "lamp.prefab")));
 
-            // A group may have the name of the shared bundle as long as nothing is shared.
-            Assert.AreEqual("shared: tree.prefab='tree'", PlanOf(Files(), Group("shared", "tree.prefab")));
-            StringAssert.Contains("Two bundles would have the name 'shared': one of Group 'shared' and the one for the common files.",
-                StopOf(Files(), Group("shared", "tree.prefab"), Group("seaside", "boat.prefab")));
+            // A group may have the name of the shared bundle as long as nothing is shared, or when it is the shared bundle.
+            var shared = Group("shared", "tree.prefab");
+            Assert.AreEqual("shared: tree.prefab='tree'", PlanOf(Files(), shared));
+            StringAssert.EndsWith(
+                "Two bundles would have the name 'shared': the bundle of Group 'shared' and the bundle for the common files. " +
+                "Give the group another bundle name, or let it collect the common files (CollectsShared).",
+                StopOf(Files(), shared, Group("seaside", "boat.prefab")));
+            shared.CollectsShared = true;
+            Assert.AreEqual("seaside: boat.prefab='boat' -> shared | shared: bark.mat, bark.png, tree.prefab='tree'",
+                PlanOf(Files(), shared, Group("seaside", "boat.prefab")));
+
+            // A Local group takes nothing that only groups from the server share, so this would not help it.
+            var local = Group("shared", "lamp.prefab");
+            local.Local = true;
+            StringAssert.EndsWith("Give the group another bundle name.", StopOf(Files(), local, Group("forest", "tree.prefab"), Group("seaside", "boat.prefab")));
+        }
+
+        [Test]
+        public void BundleWhoseNameIsTheFolderOfAnother_StopsTheBuild()
+        {
+            var separate = Group("shared", "tree.prefab", "boat.prefab");
+            separate.Separate = true;
+            StringAssert.Contains(
+                "'shared' would be a file and a folder at once: the bundle for the common files has this name, and the bundle of 'tree' in " +
+                "Group 'shared' is 'shared/tree'. Give the group another bundle name.\n", StopOf(Files(), separate) + "\n");
+
+            var screens = Group("ui", "panel.prefab", "knob.prefab");
+            screens.Separate = true;
+            screens.Entries[0] = new PlanEntry { File = "panel.prefab", Address = "panel" };
+            screens.Entries[1] = new PlanEntry { File = "knob.prefab", Address = "panel/knob" };
+            StringAssert.EndsWith(
+                "'ui/panel' would be a file and a folder at once: the bundle of 'panel' in Group 'ui' has this name, and the bundle of " +
+                "'panel/knob' in Group 'ui' is 'ui/panel/knob'. Give one of the two another address.", StopOf(Files(), screens));
+        }
+
+        /// <summary>
+        /// The rules together, on contents that nobody has thought of: files that need each other at random, in groups with switches
+        /// at random. What the plan promises is looked up here in another way than the planner goes.
+        /// </summary>
+        [Test]
+        public void RandomContents_KeepWhatThePlanPromises()
+        {
+            int planned = 0, stopped = 0;
+            for (int seed = 0; seed < 3000; seed++)
+            {
+                var content = new RandomContent(new System.Random(seed));
+                BundlePlan plan;
+                try { plan = BundlePlanner.Make(content.Groups, content.Files); }
+                catch (ContentDeliveryException e)
+                {
+                    StringAssert.StartsWith("These bundles need each other in a circle", e.Message, content.ToString());
+                    Assert.IsTrue(content.HasCircle(), $"the groups have no circle, the plan has made it\n{content}\n{e.Message}");
+                    stopped++;
+                    continue;
+                }
+                planned++;
+                string about = $"seed {seed}\n{content}\n{Text(plan)}";
+                Assert.IsFalse(plan.Bundles.Any(b => b.AllNeeds.Contains(b)), "a circle " + about);
+
+                var bundleOf = plan.Bundles.SelectMany(b => b.Files).ToDictionary(f => f.File, f => f.Bundle);
+                var packedInto = content.Files.NeedsOf(bundleOf.Keys)
+                    .SelectMany(user => user.Value.Where(f => !bundleOf.ContainsKey(f)).Select(f => (File: f, Bundle: bundleOf[user.Key])));
+                foreach (var file in packedInto.GroupBy(p => p.File))
+                    Assert.AreEqual(1, file.Select(p => p.Bundle).Distinct().Count(), $"{file.Key} is packed twice {about}");
+
+                // Only what the groups themselves need from each other can make the app depend on the server.
+                if (!content.HasLocalGroupThatNeedsARemoteOne())
+                    Assert.IsFalse(plan.Bundles.Any(b => b.Local && b.AllNeeds.Any(n => !n.Local)), "Local needs Remote " + about);
+
+                content.Groups.Reverse();
+                foreach (var group in content.Groups) group.Entries.Reverse();
+                Assert.AreEqual(Text(plan), PlanOf(content.Files, content.Groups.ToArray()), "another order " + about);
+            }
+            Assert.Greater(planned, 500);
+            Assert.Greater(stopped, 100);
+        }
+
+        private sealed class RandomContent
+        {
+            public readonly NamedFiles Files = new NamedFiles();
+            public readonly List<PlanGroup> Groups = new List<PlanGroup>();
+            private readonly Dictionary<string, List<string>> _needs = new Dictionary<string, List<string>>();
+
+            public RandomContent(System.Random random)
+            {
+                for (int i = random.Next(1, 6); i > 0; i--)
+                    Groups.Add(new PlanGroup
+                    {
+                        Name = "g" + i, Bundle = "g" + i, Local = random.Next(3) == 0, Separate = random.Next(5) == 0, MediaApart = random.Next(3) == 0,
+                    });
+                foreach (var group in Groups) group.MediaApart &= !group.Separate;
+                var collector = Groups[random.Next(Groups.Count)];
+                collector.CollectsShared = !collector.Separate && random.Next(2) == 0;
+
+                string[] endings = { ".prefab", ".mat", ".png", ".atlas", ".fbx" };
+                for (int i = random.Next(2, 9); i > 0; i--)
+                {
+                    string file = "own" + i + endings[random.Next(endings.Length)];
+                    _needs[file] = new List<string>();
+                    Groups[random.Next(Groups.Count)].Entries.Add(new PlanEntry { File = file, Address = "own" + i });
+                }
+                for (int i = random.Next(1, 9); i > 0; i--) _needs["common" + i + endings[random.Next(endings.Length)]] = new List<string>();
+                foreach (var (file, needs) in _needs.Select(n => (n.Key, n.Value)))
+                {
+                    needs.AddRange(_needs.Keys.Where(f => f != file && random.Next(_needs.Count) < 2));
+                    Files.With(file, needs.ToArray());
+                }
+            }
+
+            private PlanGroup GroupOf(string file) => Groups.Find(g => g.Entries.Exists(e => e.File == file));
+
+            private string BundleOf(string file)
+            {
+                var group = GroupOf(file);
+                return group.Separate ? group.Name + "/" + file : group.MediaApart && Files.KindOf(file) == FileKind.Media ? group.Name + "_media" : group.Name;
+            }
+
+            // From one file with an address to another, through files without one.
+            private IEnumerable<(string From, string To)> Links()
+            {
+                foreach (string from in _needs.Keys.Where(f => GroupOf(f) != null))
+                {
+                    var seen = new HashSet<string>();
+                    var next = new Stack<string>(_needs[from]);
+                    while (next.Count > 0)
+                    {
+                        string to = next.Pop();
+                        if (!seen.Add(to)) continue;
+                        if (GroupOf(to) != null) yield return (from, to);
+                        else foreach (string file in _needs[to]) next.Push(file);
+                    }
+                }
+            }
+
+            public bool HasLocalGroupThatNeedsARemoteOne() => Links().Any(l => GroupOf(l.From).Local && !GroupOf(l.To).Local);
+
+            // Takes away the bundles that need nothing any more, until there are none. What stays is a circle.
+            public bool HasCircle()
+            {
+                var links = Links().Select(l => (From: BundleOf(l.From), To: BundleOf(l.To))).Where(l => l.From != l.To).ToList();
+                while (links.RemoveAll(l => links.All(other => other.From != l.To)) > 0) { }
+                return links.Count > 0;
+            }
+
+            public override string ToString() =>
+                string.Join("\n", Groups.Select(g => $"{g.Name}{(g.Local ? " Local" : "")}{(g.Separate ? " Separate" : "")}" +
+                                                     $"{(g.MediaApart ? " MediaApart" : "")}{(g.CollectsShared ? " CollectsShared" : "")}: " +
+                                                     string.Join(", ", g.Entries.Select(e => e.File)))) + "\n" +
+                string.Join("\n", _needs.Select(n => $"{n.Key} needs {string.Join(", ", n.Value)}"));
         }
     }
 }

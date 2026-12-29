@@ -14,8 +14,8 @@ namespace PFound.ContentDelivery.Editor
     /// of the app (<see cref="ContentPlatform.GetEmbeddedAssetBundlePath"/>) that the runtime reads: the build-embedded
     /// bundles, the catalog under the config's file name, and the embedded-catalog pointer file
     /// (<see cref="AssetBundleLayout.EmbeddedCatalogPointerFileName"/>).
-    /// The <see cref="CatalogEditorConfig.OfflineBuild"/> switch forces every bundle Local (uncompressed so
-    /// it is directly <c>LoadFromFile</c>-able) and rewrites the catalog to zero remote entries. Editor-only.
+    /// The <see cref="CatalogEditorConfig.OfflineBuild"/> switch makes every bundle Local (so it is directly
+    /// <c>LoadFromFile</c>-able), and the catalog has zero remote entries. Editor-only.
     /// Upload is delegated to an app-provided <see cref="ICdnUploader"/> (the config's index selects which).
     /// </summary>
     public static class CatalogEditorBuildRunner
@@ -67,13 +67,9 @@ namespace PFound.ContentDelivery.Editor
                 return default;
             }
 
-            // Offline packages must be directly loadable from StreamingAssets, so build UNCOMPRESSED (Unity LZ4);
-            // online builds keep the LZMA transfer form the runtime decompresses into its cache.
-            var compression = config.OfflineBuild ? BundleCompression.None : BundleCompression.Lzma;
-
             BuildTarget target = config.BuildPlatform.ToBuildTarget();
             var report = KeepThrough(ref config, () =>
-                BundleBuildPipeline.Build(groups, OutputDirectory, target, hasher: null, compression: compression));
+                BundleBuildPipeline.Build(groups, OutputDirectory, target, hasher: null, isOffline: config.OfflineBuild));
 
             Catalog parsed = CatalogJson.Parse(report.CatalogJson);
 

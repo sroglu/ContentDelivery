@@ -51,7 +51,8 @@ namespace PFound.ContentDelivery.Editor
 
         /// <summary>
         /// Says where every file of these groups would lie, without packing them, so a game can check its groups in a test.
-        /// Stops at the same mistakes as a build.
+        /// Stops at the same mistakes as a build. Like a build it saves all open changes of assets, and Unity can unload the
+        /// groups meanwhile: load them again before they are used once more.
         /// </summary>
         /// <exception cref="ContentDeliveryException">The groups cannot be built. The message says what to do.</exception>
         public static ContentLayout Plan(IReadOnlyList<AssetGroup> groups, BuildTarget target)
@@ -61,12 +62,15 @@ namespace PFound.ContentDelivery.Editor
             var pipeline = new UnityPipeline(target);
             var files = new ProjectFiles(pipeline);
             BundlePlan plan = BundlePlanner.Make(ProjectFiles.Read(groups), files);
-            return new ContentLayout(plan, files, files.PiecesOf(pipeline.Ask(files.ToBuilds(plan), withLayout: true), isWritten: false));
+            return LayoutOf(plan, files, pipeline.Ask(files.ToBuilds(plan), withLayout: true));
         }
 
         /// <summary>Plans for the active editor build target.</summary>
         public static ContentLayout Plan(IReadOnlyList<AssetGroup> groups) =>
             Plan(groups, EditorUserBuildSettings.activeBuildTarget);
+
+        private static ContentLayout LayoutOf(BundlePlan plan, ProjectFiles files, UnityPipeline.Findings run) =>
+            new ContentLayout(plan, files, files.PiecesOf(run), files.LackingOf(run));
 
         /// <param name="hasher">
         /// Content hasher for bundle naming; null = xxHash3 (the runtime default). The runtime verifies with the
@@ -79,9 +83,13 @@ namespace PFound.ContentDelivery.Editor
         /// bundles are always <c>None</c>: nobody downloads them, and <see cref="ContentCatalogService"/> opens them
         /// where they lie.
         /// </param>
+        /// <param name="isOffline">
+        /// For an app without a server: every bundle is Local, whatever its group says. Each file lies in the same bundle as in
+        /// a build for a server.
+        /// </param>
         public static ContentBuildReport Build(
             IReadOnlyList<AssetGroup> groups, string outputDirectory, BuildTarget target,
-            Core.IContentHasher hasher = null, Core.BundleCompression compression = Core.BundleCompression.Lzma)
+            Core.IContentHasher hasher = null, Core.BundleCompression compression = Core.BundleCompression.Lzma, bool isOffline = false)
         {
             if (groups == null) throw new System.ArgumentNullException(nameof(groups));
             if (string.IsNullOrEmpty(outputDirectory)) throw new System.ArgumentException("Output directory required.", nameof(outputDirectory));
@@ -93,8 +101,11 @@ namespace PFound.ContentDelivery.Editor
             var pipeline = new UnityPipeline(target);
             var files = new ProjectFiles(pipeline);
             BundlePlan plan = BundlePlanner.Make(planGroups, files);
+            if (isOffline) foreach (var bundle in plan.Bundles) bundle.Local = true;
 
+            // Empty, because a file of an earlier build can have the name of a folder in this one.
             string staging = Path.Combine(outputDirectory, "staging");
+            if (Directory.Exists(staging)) Directory.Delete(staging, true);
             Directory.CreateDirectory(staging);
 
             // For our-LZMA we want raw (Uncompressed) bundles so the LZMA pass has uncompressed bytes to work on;
@@ -102,7 +113,10 @@ namespace PFound.ContentDelivery.Editor
             var compressionOf = plan.Bundles.ToDictionary(b => b.Name, b => b.Local ? Core.BundleCompression.None : compression);
             var written = pipeline.Write(files.ToBuilds(plan), staging,
                 name => compressionOf[name] == Core.BundleCompression.Lzma ? BuildCompression.Uncompressed : BuildCompression.LZ4);
-            var layout = new ContentLayout(plan, files, files.PiecesOf(written, isWritten: true));
+            var layout = LayoutOf(plan, files, written);
+            foreach (var bundle in layout.Bundles.Where(b => b.RemoteNeeds.Count > 0))
+                Debug.LogWarning($"[ContentDelivery] '{bundle.Name}' lies in the app and does not open without the server, because it " +
+                                 $"needs {string.Join(", ", bundle.RemoteNeeds)}. The list says which files are the reason.");
 
             // Stored object per bundle = the bytes we content-address, transfer and cache: the raw bundle, or its
             // LZMA. Hash the STORED bytes (that is what the runtime downloads + verifies).

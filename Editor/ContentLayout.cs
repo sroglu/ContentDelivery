@@ -31,10 +31,13 @@ namespace PFound.ContentDelivery.Editor
         public string Name;
         public string Group;                    // the bundle name of the group it belongs to
         public bool Local;
+        public AssetPhase Phase;                // a preload of this phase or of a later one loads it, when it is Remote
+        public string PhaseOf;                  // the bundle that is the reason for the phase: itself, or one that needs it
         public string Hash;                     // the name of its file; empty in a plan
         public long StoredSize;                 // the bytes of its file; 0 in a plan
         public IReadOnlyList<LayoutNeed> Needs; // directly, by name
         public IReadOnlyList<string> AllNeeds;  // every bundle that has to be open before it, by name
+        public IReadOnlyList<string> RemoteNeeds; // for a Local bundle those of them that are Remote: without a server it does not open
         public IReadOnlyList<LayoutFile> Files; // largest first
     }
 
@@ -55,6 +58,13 @@ namespace PFound.ContentDelivery.Editor
         public long Size;
     }
 
+    /// <summary>Something that a file needs and that is in no bundle where the file could find it.</summary>
+    public struct LackingPiece
+    {
+        public string File;                     // id of the file that needs it
+        public string Name;                     // the path of what it needs, or what Unity calls it
+    }
+
     /// <summary>
     /// Where every file of a build lies, and which bundle needs which. A test of a game asks it
     /// (<c>Assert.IsFalse(layout.Needs("Forest", "Seaside"))</c>), a person reads it as text (<see cref="ToText"/>).
@@ -70,11 +80,18 @@ namespace PFound.ContentDelivery.Editor
         public IReadOnlyList<LayoutCopies> Copies { get; }
 
         /// <exception cref="ContentDeliveryException">
-        /// A file that can be shared was packed into two bundles all the same. This looks at what was packed and not at the
-        /// plan, so it also finds a mistake of the plan.
+        /// Something that a file needs was packed nowhere, or a file that can be shared was packed into two bundles all the
+        /// same. This looks at what was packed and not at the plan, so it also finds a mistake of the plan.
         /// </exception>
-        public ContentLayout(BundlePlan plan, IPlanFiles files, IReadOnlyCollection<PackedPiece> packed)
+        public ContentLayout(
+            BundlePlan plan, IPlanFiles files, IReadOnlyCollection<PackedPiece> packed, IReadOnlyCollection<LackingPiece> lacking)
         {
+            if (lacking.Count > 0)
+                throw new ContentDeliveryException(
+                    "These files need something that is in no bundle, so an app would show them broken:\n" +
+                    string.Join("\n", lacking.Select(l => $"- {files.NameOf(l.File)} needs {l.Name}").Distinct().OrderBy(l => l, StringComparer.Ordinal)) +
+                    "\nThis is a mistake of ContentDelivery and not of the groups. Do not ship this content before it is repaired.");
+
             var repeated = packed.GroupBy(p => p.Name, StringComparer.Ordinal)
                 .Select(pieces => (
                     First: pieces.First(),
@@ -87,7 +104,7 @@ namespace PFound.ContentDelivery.Editor
             if (avoidable.Count > 0)
                 throw new ContentDeliveryException(
                     $"These files were packed into more than one bundle:\n{string.Join("\n", avoidable)}\n" +
-                    "Give each of them an address in the group that collects the common files (CollectsShared).");
+                    "Give each of them an address in one of the groups.");
 
             Copies = repeated
                 .Select(thing => new LayoutCopies
@@ -100,21 +117,37 @@ namespace PFound.ContentDelivery.Editor
 
             var pieceOf = packed.ToLookup(p => p.Bundle, StringComparer.Ordinal);
             Bundles = plan.Bundles
-                .Select(bundle => new LayoutBundle
+                .Select(bundle =>
                 {
-                    Name = bundle.Name,
-                    Group = bundle.Group.Bundle,
-                    Local = bundle.Local,
-                    Hash = "",
-                    Needs = bundle.Needs
-                        .Select(n => new LayoutNeed
-                        {
-                            Bundle = n.Bundle.Name, FromFile = files.NameOf(n.FromFile), ToFile = files.NameOf(n.ToFile),
-                        }).ToList(),
-                    AllNeeds = bundle.AllNeeds.Select(b => b.Name).OrderBy(n => n, StringComparer.Ordinal).ToList(),
-                    Files = FilesOf(bundle, pieceOf[bundle.Name], plan, files),
+                    var first = FirstToAsk(plan, bundle);
+                    return new LayoutBundle
+                    {
+                        Name = bundle.Name,
+                        Group = bundle.Group.Bundle,
+                        Local = bundle.Local,
+                        Phase = first.Group.Phase,
+                        PhaseOf = first.Name,
+                        Hash = "",
+                        Needs = bundle.Needs
+                            .Select(n => new LayoutNeed
+                            {
+                                Bundle = n.Bundle.Name, FromFile = files.NameOf(n.FromFile), ToFile = files.NameOf(n.ToFile),
+                            }).ToList(),
+                        AllNeeds = NamesOf(bundle.AllNeeds),
+                        RemoteNeeds = NamesOf(bundle.AllNeeds.Where(n => bundle.Local && !n.Local)),
+                        Files = FilesOf(bundle, pieceOf[bundle.Name], plan, files),
+                    };
                 }).ToList();
         }
+
+        private static List<string> NamesOf(IEnumerable<PlannedBundle> bundles) =>
+            bundles.Select(b => b.Name).OrderBy(n => n, StringComparer.Ordinal).ToList();
+
+        // A preload goes by the phase of what has an address, and takes everything along that this needs. So a bundle can come
+        // with an earlier phase than its own, and the shared one has none of its own.
+        private static PlannedBundle FirstToAsk(BundlePlan plan, PlannedBundle bundle) => plan.Bundles
+            .Where(b => (b == bundle || b.AllNeeds.Contains(bundle)) && b.Files.Any(f => f.HasAddress))
+            .OrderBy(b => b.Group.Phase).ThenBy(b => b == bundle ? 0 : 1).First();
 
         private static List<LayoutFile> FilesOf(
             PlannedBundle bundle, IEnumerable<PackedPiece> pieces, BundlePlan plan, IPlanFiles files)
@@ -152,8 +185,9 @@ namespace PFound.ContentDelivery.Editor
         }
 
         /// <summary>
-        /// Whether the first one can only be opened after the other one, also when a third one is the reason. Both are the name
-        /// of a bundle or of a group. A group stands for all of its bundles (MediaApart and PackSeparately make more than one).
+        /// Whether the first one can only be opened after the other one, also when a third one is the reason. Both are the name of
+        /// a bundle, or the bundle name of a group. That stands for all bundles of the group (MediaApart and PackSeparately make
+        /// more than one).
         /// </summary>
         /// <exception cref="ArgumentException">Nothing has this name. A "no" would hide a wrong name in a test.</exception>
         public bool Needs(string bundleOrGroup, string other)
@@ -168,7 +202,8 @@ namespace PFound.ContentDelivery.Editor
             if (found.Count == 0) found = Bundles.Where(b => b.Name == bundleOrGroup).ToList();
             if (found.Count == 0)
                 throw new ArgumentException(
-                    $"No bundle and no group has the name '{bundleOrGroup}'. The bundles are: {string.Join(", ", Bundles.Select(b => b.Name))}.");
+                    $"No bundle has the name '{bundleOrGroup}', and no group has it as its bundle name. " +
+                    $"The bundles are: {string.Join(", ", Bundles.Select(b => b.Name))}.");
             return found;
         }
 
@@ -186,9 +221,9 @@ namespace PFound.ContentDelivery.Editor
                 : $"Bundles: {Bundles.Count}. This is only a plan, so there are no sizes.\n");
             text.Append(
                 "\nA file with an address (= '...') is in the bundle of its group. A file without one is in the only bundle that needs\n" +
-                "it, or in the shared bundle when more than one does. \"needs\" names the first pair of files that is the reason; one of\n" +
-                "them can need the other through a third file. The size of a bundle is that of its file, the sizes of what is in it are\n" +
-                "from before the packing.\n");
+                "it, or in a shared bundle when more than one does. When it needs a file with an address itself, it is in the bundle of\n" +
+                "that one. \"needs\" names the first pair of files that is the reason; one of them can need the other through a third\n" +
+                "file. The size of a bundle is that of its file, the sizes of what is in it are from before the packing.\n");
 
             foreach (var bundle in Bundles)
             {
@@ -196,6 +231,10 @@ namespace PFound.ContentDelivery.Editor
                 if (_isPacked) text.Append($", {Size(bundle.StoredSize)}, file {bundle.Hash}");
                 text.Append('\n');
 
+                if (!bundle.Local)
+                    text.Append($"  loaded from phase {bundle.Phase} on{(bundle.PhaseOf == bundle.Name ? "" : $", because {bundle.PhaseOf} needs it")}\n");
+                if (bundle.RemoteNeeds.Count > 0)
+                    text.Append($"  does not open without the server, because it needs {string.Join(", ", bundle.RemoteNeeds)}\n");
                 foreach (var need in bundle.Needs)
                     text.Append($"  needs {need.Bundle}: {need.FromFile} needs {need.ToFile}\n");
                 var through = bundle.AllNeeds.Except(bundle.Needs.Select(n => n.Bundle)).ToList();

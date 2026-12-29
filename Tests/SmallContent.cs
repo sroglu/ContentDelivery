@@ -1,0 +1,224 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Text;
+using NUnit.Framework;
+using UnityEditor;
+using UnityEngine;
+using PFound.ContentDelivery.Core;
+using PFound.ContentDelivery.Editor;
+using PFound.ContentDelivery.Transport;
+using Object = UnityEngine.Object;
+
+namespace PFound.ContentDelivery.Tests
+{
+    /// <summary>
+    /// For tests with real builds: makes small files, builds them, opens the finished bundles as an app does, and takes
+    /// everything away in the end.
+    /// </summary>
+    public abstract class SmallContent
+    {
+        protected const string Folder = "Assets/__pf_cd_small";
+
+        private string[] _insideBefore; // what the project had in StreamingAssets, where the build puts Local bundles
+
+        /// <summary>A folder outside of the project, for what is built and for what an app stores.</summary>
+        protected string Root { get; private set; }
+
+        [OneTimeSetUp]
+        public void MakeFolder()
+        {
+            Root = Path.Combine(Application.temporaryCachePath, "pf_cd_small_" + Guid.NewGuid().ToString("N"));
+            _insideBefore = InsideTheApp();
+            if (!AssetDatabase.IsValidFolder(Folder)) AssetDatabase.CreateFolder("Assets", Path.GetFileName(Folder));
+        }
+
+        [OneTimeTearDown]
+        public void Cleanup()
+        {
+            AssetDatabase.DeleteAsset(Folder);
+            if (Directory.Exists(Root)) Directory.Delete(Root, true);
+            foreach (string path in InsideTheApp().Except(_insideBefore)) FileUtil.DeleteFileOrDirectory(path);
+            AssetDatabase.Refresh();
+        }
+
+        private static string[] InsideTheApp() => Directory.GetFileSystemEntries(Application.dataPath, "StreamingAssets*")
+            .Concat(Directory.Exists(Application.streamingAssetsPath)
+                ? Directory.GetFileSystemEntries(Application.streamingAssetsPath, "*", SearchOption.AllDirectories)
+                : Array.Empty<string>()).ToArray();
+
+        // ----- making files -----
+
+        protected static T Load<T>(string file) where T : Object
+        {
+            var asset = AssetDatabase.LoadAssetAtPath<T>($"{Folder}/{file}");
+            Assert.IsTrue(asset, file);
+            return asset;
+        }
+
+        protected static void MakePicture(string name)
+        {
+            var random = new System.Random(name.Length);
+            var picture = new Texture2D(64, 64, TextureFormat.RGBA32, false);
+            picture.SetPixels32(Enumerable.Range(0, 64 * 64)
+                .Select(_ => new Color32((byte)random.Next(256), (byte)random.Next(256), (byte)random.Next(256), 255)).ToArray());
+            File.WriteAllBytes($"{Folder}/{name}.png", picture.EncodeToPNG());
+            Object.DestroyImmediate(picture);
+            AssetDatabase.ImportAsset($"{Folder}/{name}.png");
+        }
+
+        protected static void MakeSprite(string name)
+        {
+            MakePicture(name);
+            var importer = (TextureImporter)AssetImporter.GetAtPath($"{Folder}/{name}.png");
+            importer.textureType = TextureImporterType.Sprite;
+            importer.spriteImportMode = SpriteImportMode.Single;
+            importer.SaveAndReimport();
+        }
+
+        protected static void MakeSound(string name)
+        {
+            const int rate = 8000;
+            using (var file = new BinaryWriter(File.Create($"{Folder}/{name}.wav")))
+            {
+                file.Write(Encoding.ASCII.GetBytes("RIFF"));
+                file.Write(36 + rate * 2);
+                file.Write(Encoding.ASCII.GetBytes("WAVEfmt "));
+                file.Write(16);
+                file.Write((short)1); // PCM
+                file.Write((short)1); // one channel
+                file.Write(rate);
+                file.Write(rate * 2);
+                file.Write((short)2);
+                file.Write((short)16);
+                file.Write(Encoding.ASCII.GetBytes("data"));
+                file.Write(rate * 2);
+                for (int i = 0; i < rate; i++) file.Write((short)(8000 * Math.Sin(i * 0.3)));
+            }
+            AssetDatabase.ImportAsset($"{Folder}/{name}.wav");
+        }
+
+        protected static void MakeShader(string name)
+        {
+            File.WriteAllText($"{Folder}/{name}.shader",
+                $"Shader \"Hidden/PFoundTests/{name}\" {{ Properties {{ _MainTex (\"Picture\", 2D) = \"white\" {{}} }} " +
+                "SubShader { Pass { SetTexture [_MainTex] { combine texture } } } }");
+            AssetDatabase.ImportAsset($"{Folder}/{name}.shader");
+        }
+
+        protected static void MakeMaterial(string name, Shader shader, Texture picture = null) =>
+            AssetDatabase.CreateAsset(new Material(shader) { mainTexture = picture }, $"{Folder}/{name}.mat");
+
+        protected static void MakePrefab(string name, Action<GameObject> fill)
+        {
+            var made = new GameObject(name);
+            fill(made);
+            PrefabUtility.SaveAsPrefabAsset(made, $"{Folder}/{name}.prefab");
+            Object.DestroyImmediate(made);
+        }
+
+        protected static void MakePrefab(string name, params string[] materials) =>
+            MakePrefab(name, o => o.AddComponent<MeshRenderer>().sharedMaterials = materials.Select(m => Load<Material>(m + ".mat")).ToArray());
+
+        protected static GameObject Child(GameObject parent)
+        {
+            var child = new GameObject("picture");
+            child.transform.SetParent(parent.transform);
+            return child;
+        }
+
+        // A clip that holds on to a file, whatever that is.
+        protected static AnimationClip MakeClip(string name, Object held)
+        {
+            var clip = new AnimationClip { legacy = true };
+            clip.SetCurve("", typeof(Transform), "localPosition.x", AnimationCurve.Linear(0, 0, 1, name.Length));
+            AnimationUtility.SetAnimationEvents(clip, new[] { new AnimationEvent { functionName = name, objectReferenceParameter = held } });
+            AssetDatabase.CreateAsset(clip, $"{Folder}/{name}.anim");
+            return clip;
+        }
+
+        // ----- building -----
+
+        // A build can unload the groups, so every build gets new ones. The address is the name without the ending.
+        protected static AssetGroup Group(string name, params string[] files)
+        {
+            var group = ScriptableObject.CreateInstance<AssetGroup>();
+            group.name = group.BundleName = name;
+            group.Entries = files.Select(f => new AssetEntry { Asset = Load<Object>(f), Address = Path.GetFileNameWithoutExtension(f) }).ToList();
+            return group;
+        }
+
+        protected static AssetGroup LocalGroup(string name, params string[] files)
+        {
+            var group = Group(name, files);
+            group.Distribution = DistributionMode.Local;
+            return group;
+        }
+
+        protected ContentBuildReport Build(BundleCompression compression, params AssetGroup[] groups) => BundleBuildPipeline.Build(
+            groups, Path.Combine(Root, "output"), EditorUserBuildSettings.activeBuildTarget, null, compression);
+
+        protected static string StopOf(params AssetGroup[] groups) =>
+            Assert.Throws<ContentDeliveryException>(() => BundleBuildPipeline.Plan(groups)).Message;
+
+        protected static LayoutBundle Bundle(ContentLayout layout, string name) => layout.Bundles.Single(b => b.Name == name);
+
+        // The files of the project in a bundle, by name.
+        protected static string FilesIn(ContentLayout layout, string bundle) => string.Join(", ", Bundle(layout, bundle).Files
+            .Where(f => f.CanBeShared).Select(f => Path.GetFileName(f.Path)).OrderBy(f => f, StringComparer.Ordinal));
+
+        protected static string Names(ContentLayout layout) => string.Join(", ", layout.Bundles.Select(b => b.Name));
+
+        // ----- opening -----
+
+        /// <summary>
+        /// An app that starts for the first time and knows the catalog of this build. Its Local bundles lie in one folder, and
+        /// another one is the server; without a value they are the folders of the build.
+        /// </summary>
+        protected RemoteBundleAssetSource App(ContentBuildReport report, string inside = null, string server = null) => new RemoteBundleAssetSource(
+            CatalogJson.Parse(report.CatalogJson), new UnityWebRequestTransport(), Path.Combine(Root, "cache", Guid.NewGuid().ToString("N")),
+            new Uri(server ?? report.PublishDirectory).AbsoluteUri, localBaseUrl: new Uri(inside ?? report.StreamingAssetsDirectory).AbsoluteUri);
+
+        /// <summary>The files as an app of this build carries them, kept while the next build writes its own.</summary>
+        protected string Installed(ContentBuildReport report)
+        {
+            string app = Path.Combine(Root, "app", Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(app);
+            foreach (var bundle in report.Bundles.Where(b => b.Local))
+                File.Copy(Path.Combine(report.StreamingAssetsDirectory, bundle.Hash), Path.Combine(app, bundle.Hash));
+            return app;
+        }
+    }
+
+    /// <summary>Takes folders of the project away while a test builds into their place, and puts them back as they were.</summary>
+    internal sealed class PutAside : IDisposable
+    {
+        private readonly string[] _paths;
+
+        public PutAside(params string[] folders)
+        {
+            _paths = folders.Concat(folders.Select(f => f + ".meta")).ToArray();
+            foreach (string path in _paths)
+            {
+                if (IsThere(Aside(path))) PutBack(path); // a run before was cut off, and this is what it had put aside
+                if (IsThere(path)) FileUtil.MoveFileOrDirectory(path, Aside(path));
+            }
+        }
+
+        public void Dispose()
+        {
+            foreach (string path in _paths) PutBack(path);
+        }
+
+        private static void PutBack(string path)
+        {
+            if (IsThere(path)) FileUtil.DeleteFileOrDirectory(path);
+            if (IsThere(Aside(path))) FileUtil.MoveFileOrDirectory(Aside(path), path);
+        }
+
+        private static string Aside(string path) => path + "_aside~"; // Unity imports nothing with this ending
+
+        private static bool IsThere(string path) => File.Exists(path) || Directory.Exists(path);
+    }
+}

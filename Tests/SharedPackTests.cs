@@ -1,9 +1,8 @@
 using System;
 using System.Collections;
-using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Text;
+using System.Reflection;
 using Cysharp.Threading.Tasks;
 using NUnit.Framework;
 using UnityEditor;
@@ -13,7 +12,6 @@ using UnityEngine.TestTools;
 using UnityEngine.U2D;
 using PFound.ContentDelivery.Core;
 using PFound.ContentDelivery.Editor;
-using PFound.ContentDelivery.Transport;
 using BuildCompression = UnityEngine.BuildCompression;
 using Object = UnityEngine.Object;
 
@@ -23,13 +21,8 @@ namespace PFound.ContentDelivery.Tests
     /// Real builds of a few small files that need each other: in which bundle each one lies, and that an app gets all of it back
     /// out of the finished bundles. The rules themselves are tested in <see cref="BundlePlannerTests"/>.
     /// </summary>
-    public sealed class SharedPackTests
+    public sealed class SharedPackTests : SmallContent
     {
-        private const string Folder = "Assets/__pf_cd_shared";
-
-        private string _root;
-        private string[] _insideBefore; // what the project had in StreamingAssets, where the build puts Local bundles
-
         // tree.prefab                  boat.prefab (with knob.prefab in it)          lake.unity, hill.unity
         //   own.mat -> own.png           common.mat -> common.png, Painted.shader      common.mat
         //   common.mat -> ...            icon.png                                      ground.mat
@@ -39,28 +32,16 @@ namespace PFound.ContentDelivery.Tests
         [OneTimeSetUp]
         public void MakeFiles()
         {
-            _root = Path.Combine(Application.temporaryCachePath, "pf_cd_shared_" + Guid.NewGuid().ToString("N"));
-            _insideBefore = InsideTheApp();
-            if (!AssetDatabase.IsValidFolder(Folder)) AssetDatabase.CreateFolder("Assets", Path.GetFileName(Folder));
-
-            foreach (string name in new[] { "common", "own", "icon" }) MakePicture(name);
-            var importer = (TextureImporter)AssetImporter.GetAtPath(Folder + "/icon.png");
-            importer.textureType = TextureImporterType.Sprite;
-            importer.spriteImportMode = SpriteImportMode.Single;
-            importer.SaveAndReimport();
+            foreach (string name in new[] { "common", "own" }) MakePicture(name);
+            MakeSprite("icon");
             MakeSound("song");
-            File.WriteAllText(Folder + "/Painted.shader",
-                "Shader \"Hidden/PFoundTests/Painted\" { Properties { _MainTex (\"Picture\", 2D) = \"white\" {} } " +
-                "SubShader { Pass { SetTexture [_MainTex] { combine texture } } } }");
-            AssetDatabase.ImportAsset(Folder + "/Painted.shader");
-
-            foreach (string name in new[] { "common", "own", "ground" })
-                AssetDatabase.CreateAsset(new Material(Load<Shader>("Painted.shader")), $"{Folder}/{name}.mat");
+            MakeShader("Painted");
+            MakeMaterial("common", Load<Shader>("Painted.shader"), Load<Texture2D>("common.png"));
+            MakeMaterial("own", Load<Shader>("Painted.shader"), Load<Texture2D>("own.png"));
+            MakeMaterial("ground", Load<Shader>("Painted.shader"));
             AssetDatabase.CreateAsset(new SpriteAtlas(), Folder + "/icons.spriteatlas");
-            Load<Material>("common.mat").mainTexture = Load<Texture2D>("common.png");
-            Load<Material>("own.mat").mainTexture = Load<Texture2D>("own.png");
 
-            MakePrefab("knob", o => o.AddComponent<MeshRenderer>().sharedMaterial = Load<Material>("common.mat"));
+            MakePrefab("knob", "common");
             MakePrefab("tree", o =>
             {
                 o.AddComponent<MeshRenderer>().sharedMaterials = new[] { Load<Material>("common.mat"), Load<Material>("own.mat") };
@@ -85,124 +66,30 @@ namespace PFound.ContentDelivery.Tests
             AssetDatabase.SaveAssets();
         }
 
-        [OneTimeTearDown]
-        public void Cleanup()
+        private static AssetGroup[] Forest_Seaside_Camp() => new[]
         {
-            AssetDatabase.DeleteAsset(Folder);
-            if (Directory.Exists(_root)) Directory.Delete(_root, true);
-            foreach (string path in InsideTheApp().Except(_insideBefore)) FileUtil.DeleteFileOrDirectory(path);
-            AssetDatabase.Refresh();
-        }
-
-        private static string[] InsideTheApp() => Directory.GetFileSystemEntries(Application.dataPath, "StreamingAssets*")
-            .Concat(Directory.Exists(Application.streamingAssetsPath)
-                ? Directory.GetFileSystemEntries(Application.streamingAssetsPath, "*", SearchOption.AllDirectories)
-                : Array.Empty<string>()).ToArray();
-
-        // ----- making files -----
-
-        private static T Load<T>(string file) where T : Object
-        {
-            var asset = AssetDatabase.LoadAssetAtPath<T>($"{Folder}/{file}");
-            Assert.IsTrue(asset, file);
-            return asset;
-        }
-
-        private static void MakePicture(string name)
-        {
-            var random = new System.Random(name.Length);
-            var picture = new Texture2D(64, 64, TextureFormat.RGBA32, false);
-            picture.SetPixels32(Enumerable.Range(0, 64 * 64)
-                .Select(_ => new Color32((byte)random.Next(256), (byte)random.Next(256), (byte)random.Next(256), 255)).ToArray());
-            File.WriteAllBytes($"{Folder}/{name}.png", picture.EncodeToPNG());
-            Object.DestroyImmediate(picture);
-            AssetDatabase.ImportAsset($"{Folder}/{name}.png");
-        }
-
-        private static void MakeSound(string name)
-        {
-            const int rate = 8000;
-            using (var file = new BinaryWriter(File.Create($"{Folder}/{name}.wav")))
-            {
-                file.Write(Encoding.ASCII.GetBytes("RIFF"));
-                file.Write(36 + rate * 2);
-                file.Write(Encoding.ASCII.GetBytes("WAVEfmt "));
-                file.Write(16);
-                file.Write((short)1); // PCM
-                file.Write((short)1); // one channel
-                file.Write(rate);
-                file.Write(rate * 2);
-                file.Write((short)2);
-                file.Write((short)16);
-                file.Write(Encoding.ASCII.GetBytes("data"));
-                file.Write(rate * 2);
-                for (int i = 0; i < rate; i++) file.Write((short)(8000 * Math.Sin(i * 0.3)));
-            }
-            AssetDatabase.ImportAsset($"{Folder}/{name}.wav");
-        }
-
-        private static void MakePrefab(string name, Action<GameObject> fill)
-        {
-            var made = new GameObject(name);
-            fill(made);
-            PrefabUtility.SaveAsPrefabAsset(made, $"{Folder}/{name}.prefab");
-            Object.DestroyImmediate(made);
-        }
-
-        private static GameObject Child(GameObject parent)
-        {
-            var child = new GameObject("picture");
-            child.transform.SetParent(parent.transform);
-            return child;
-        }
-
-        // A clip that holds on to a file, whatever that is.
-        private static void MakeClip(string name, Object held)
-        {
-            var clip = new AnimationClip { legacy = true };
-            clip.SetCurve("", typeof(Transform), "localPosition.x", AnimationCurve.Linear(0, 0, 1, name.Length));
-            AnimationUtility.SetAnimationEvents(clip, new[] { new AnimationEvent { functionName = name, objectReferenceParameter = held } });
-            AssetDatabase.CreateAsset(clip, $"{Folder}/{name}.anim");
-        }
-
-        // ----- building -----
-
-        // A build can unload the groups, so every build gets new ones. The address is the name without the ending.
-        private static AssetGroup Group(string name, params string[] files)
-        {
-            var group = ScriptableObject.CreateInstance<AssetGroup>();
-            group.name = group.BundleName = name;
-            group.Entries = files.Select(f => new AssetEntry { Asset = Load<Object>(f), Address = Path.GetFileNameWithoutExtension(f) }).ToList();
-            return group;
-        }
-
-        private static AssetGroup[] Forest_Seaside_Camp()
-        {
-            var forest = Group("forest", "tree.prefab");
-            forest.Distribution = DistributionMode.Local;
-            return new[] { forest, Group("seaside", "boat.prefab"), Group("camp", "lake.unity", "hill.unity") };
-        }
-
-        private ContentBuildReport Build(BundleCompression compression, params AssetGroup[] groups) => BundleBuildPipeline.Build(
-            groups, Path.Combine(_root, "output"), EditorUserBuildSettings.activeBuildTarget, null, compression);
-
-        private static string StopOf(params AssetGroup[] groups) =>
-            Assert.Throws<ContentDeliveryException>(() => BundleBuildPipeline.Plan(groups)).Message;
-
-        private static LayoutBundle Bundle(ContentLayout layout, string name) => layout.Bundles.Single(b => b.Name == name);
-
-        // The files of the project in a bundle, by name.
-        private static string FilesIn(ContentLayout layout, string bundle) => string.Join(", ", Bundle(layout, bundle).Files
-            .Where(f => f.CanBeShared).Select(f => Path.GetFileName(f.Path)).OrderBy(f => f, StringComparer.Ordinal));
-
-        private static string Names(ContentLayout layout) => string.Join(", ", layout.Bundles.Select(b => b.Name));
+            LocalGroup("forest", "tree.prefab"), Group("seaside", "boat.prefab"), Group("camp", "lake.unity", "hill.unity"),
+        };
 
         // The tests have no reference to the package of the pipeline, so what they need of it is called by its name.
         private static Type Pipeline(string name) =>
             Type.GetType($"UnityEditor.Build.Pipeline.{name}, Unity.ScriptableBuildPipeline.Editor", throwOnError: true);
 
-        private static void EmptyBuildCache() =>
-            Pipeline("Utilities.BuildCache").GetMethod("PurgeCache").Invoke(null, new object[] { false });
+        // The cache of the project stays as it is: in a game it is large, and the next build would take long without it. Unity
+        // works on the cache in the background after a build, so this waits for that before the folder is moved.
+        private static T WithEmptyBuildCache<T>(Func<T> build)
+        {
+            var wait = Type.GetType("ThreadingManager, Unity.ScriptableBuildPipeline.Editor", throwOnError: true)
+                .GetMethod("WaitForOutstandingTasks", BindingFlags.Static | BindingFlags.NonPublic);
+            wait.Invoke(null, null);
+            using (new PutAside("Library/BuildCache"))
+            {
+                Pipeline("Utilities.BuildCache").GetMethod("PurgeCache").Invoke(null, new object[] { false }); // forgets what was read of it
+                T made = build();
+                wait.Invoke(null, null);
+                return made;
+            }
+        }
 
         // The build as it was before there was a plan: the files of one group straight into Unity's pipeline.
         private string HashOfDirectBuild(BuildCompression compression, string bundle, params string[] files)
@@ -213,7 +100,7 @@ namespace PFound.ContentDelivery.Tests
                 assetNames = files.Select(f => $"{Folder}/{f}").ToArray(),
                 addressableNames = files.Select(Path.GetFileNameWithoutExtension).ToArray(),
             };
-            string folder = Path.Combine(_root, "direct");
+            string folder = Path.Combine(Root, "direct");
             var target = EditorUserBuildSettings.activeBuildTarget;
             object parameters = Activator.CreateInstance(
                 Pipeline("BundleBuildParameters"), target, BuildPipeline.GetBuildTargetGroup(target), folder);
@@ -236,8 +123,8 @@ namespace PFound.ContentDelivery.Tests
         {
             var layout = Build(BundleCompression.None, Forest_Seaside_Camp()).Layout;
 
-            Assert.AreEqual("camp, forest, seaside, shared", Names(layout));
-            Assert.AreEqual("Painted.shader, common.mat, common.png, icon.png", FilesIn(layout, "shared"));
+            Assert.AreEqual("camp, forest, seaside, shared_local", Names(layout));
+            Assert.AreEqual("Painted.shader, common.mat, common.png, icon.png", FilesIn(layout, "shared_local"));
             Assert.AreEqual("own.mat, own.png, song.wav, tree.prefab", FilesIn(layout, "forest"));
             Assert.AreEqual("boat.prefab", FilesIn(layout, "seaside"), "the prefab inside of it is baked in");
             Assert.AreEqual("ground.mat, hill.unity, lake.unity", FilesIn(layout, "camp"), "both scenes need the ground");
@@ -266,14 +153,10 @@ namespace PFound.ContentDelivery.Tests
         {
             // The forest is in the app, so what it shares is there too, and both are light. The seaside comes from the server.
             var report = Build(BundleCompression.Lzma, Forest_Seaside_Camp());
-            Assert.AreEqual("camp Lzma, forest None, seaside Lzma, shared None",
+            Assert.AreEqual("camp Lzma, forest None, seaside Lzma, shared_local None",
                 string.Join(", ", report.Bundles.Select(b => $"{b.Name} {b.Compression}")));
-            var shared = report.Bundles.Single(b => b.Name == "shared");
-            Assert.IsTrue(shared.Local);
 
-            var source = new RemoteBundleAssetSource(
-                CatalogJson.Parse(report.CatalogJson), new UnityWebRequestTransport(), Path.Combine(_root, "cache"),
-                new Uri(report.PublishDirectory).AbsoluteUri, localBaseUrl: new Uri(report.StreamingAssetsDirectory).AbsoluteUri);
+            var source = App(report);
             var tree = await source.LoadAsync<GameObject>("tree");
             var boat = await source.LoadAsync<GameObject>("boat");
             try
@@ -297,7 +180,8 @@ namespace PFound.ContentDelivery.Tests
                 source.Release("boat");
             }
 
-            var inPlace = AssetBundle.LoadFromFile(Path.Combine(report.StreamingAssetsDirectory, shared.Hash));
+            string shared = report.Bundles.Single(b => b.Name == "shared_local").Hash;
+            var inPlace = AssetBundle.LoadFromFile(Path.Combine(report.StreamingAssetsDirectory, shared));
             Assert.IsTrue(inPlace, "the app opens a Local bundle where it lies, without a copy");
             inPlace.Unload(true);
         });
@@ -308,6 +192,8 @@ namespace PFound.ContentDelivery.Tests
             var forest = Group("forest", "tree.prefab", "own.png", "icons.spriteatlas");
             forest.MediaApart = true;
             forest.Pack = "outside";
+            forest.Phase = AssetPhase.Early;
+            forest.Entries[1].Labels.Add("postcard");
             var report = Build(BundleCompression.None, forest, Group("seaside", "boat.prefab"));
 
             Assert.AreEqual("forest, forest_media, seaside, shared", Names(report.Layout));
@@ -316,8 +202,10 @@ namespace PFound.ContentDelivery.Tests
             Assert.AreEqual("Painted.shader, common.mat, common.png, icon.png", FilesIn(report.Layout, "shared"), "common pictures are not its own");
 
             var catalog = CatalogJson.Parse(report.CatalogJson);
-            CollectionAssert.AreEquivalent(new[] { "tree in forest", "own in forest_media", "icons in forest_media", "boat in seaside" },
-                catalog.AllAssets.Select(a => $"{a.Address} in {a.Bundle}"), "a file without an address has no line");
+            CollectionAssert.AreEquivalent(
+                new[] { "tree in forest, 100", "own in forest_media, 100 postcard", "icons in forest_media, 100", "boat in seaside, 200" },
+                catalog.AllAssets.Select(a => $"{a.Address} in {a.Bundle}, {string.Join(" ", a.Labels.Prepend(a.Phase.ToString()))}"),
+                "a file without an address has no line, and the others have the phase and the labels of their group");
             CollectionAssert.AreEqual(new[] { "forest", "forest_media" }, catalog.AllPacks.Single(p => p.Name == "outside").Bundles);
         }
 
@@ -325,7 +213,7 @@ namespace PFound.ContentDelivery.Tests
         public void Scenes_FindTheirCommonFiles()
         {
             var report = Build(BundleCompression.None, Forest_Seaside_Camp());
-            CollectionAssert.AreEqual(new[] { "shared" }, Bundle(report.Layout, "camp").AllNeeds);
+            CollectionAssert.AreEqual(new[] { "shared_local" }, Bundle(report.Layout, "camp").AllNeeds);
             foreach (var scene in Bundle(report.Layout, "camp").Files.Where(f => f.Path.EndsWith(".unity")))
                 Assert.Greater(scene.Size, 0, "the objects of a scene count as the scene");
 
@@ -338,10 +226,9 @@ namespace PFound.ContentDelivery.Tests
         public void SameContent_GivesTheSameNames_FromAnEmptyCacheAndInAnyOrder()
         {
             var first = Build(BundleCompression.Lzma, Forest_Seaside_Camp());
-            EmptyBuildCache();
             var turned = Forest_Seaside_Camp().Reverse().ToArray();
             turned[0].Entries.Reverse();
-            var second = Build(BundleCompression.Lzma, turned);
+            var second = WithEmptyBuildCache(() => Build(BundleCompression.Lzma, turned));
 
             CollectionAssert.AreEqual(first.Bundles.Select(b => $"{b.Name} {b.Hash}"), second.Bundles.Select(b => $"{b.Name} {b.Hash}"));
             Assert.AreEqual(first.CatalogVersion, second.CatalogVersion);
@@ -367,7 +254,7 @@ namespace PFound.ContentDelivery.Tests
             try
             {
                 var after = Build(BundleCompression.None, Forest_Seaside_Camp());
-                Assert.AreEqual("shared", after.Layout.BundleOf(elsewhere + "/common.mat"));
+                Assert.AreEqual("shared_local", after.Layout.BundleOf(elsewhere + "/common.mat"));
                 Assert.AreEqual(before.CatalogJson, after.CatalogJson);
             }
             finally
@@ -404,13 +291,13 @@ namespace PFound.ContentDelivery.Tests
         {
             var report = Build(BundleCompression.None, Forest_Seaside_Camp());
             string platform = ContentPlatform.EditorPlatformFolder(EditorUserBuildSettings.activeBuildTarget);
-            Assert.AreEqual(Path.Combine(_root, "output", $"content-{platform}.txt"), report.LayoutTextFile);
+            Assert.AreEqual(Path.Combine(Root, "output", $"content-{platform}.txt"), report.LayoutTextFile);
             string text = File.ReadAllText(report.LayoutTextFile);
             Assert.AreEqual(report.Layout.ToText(), text);
 
             Assert.IsFalse(report.Layout.Needs("forest", "seaside"));
-            Assert.IsTrue(report.Layout.Needs("forest", "shared"));
-            Assert.AreEqual("shared", report.Layout.BundleOf(Folder + "/common.png"));
+            Assert.IsTrue(report.Layout.Needs("forest", "shared_local"));
+            Assert.AreEqual("shared_local", report.Layout.BundleOf(Folder + "/common.png"));
 
             var catalog = CatalogJson.Parse(report.CatalogJson);
             foreach (var entry in report.Bundles)
@@ -423,7 +310,7 @@ namespace PFound.ContentDelivery.Tests
                 StringAssert.Contains($"file {entry.Hash}\n", text);
                 CollectionAssert.IsOrdered(bundle.Files.Select(f => -f.Size).ToArray(), "largest first");
             }
-            StringAssert.Contains($"  needs shared: {Folder}/boat.prefab needs {Folder}/common.mat\n", text);
+            StringAssert.Contains($"  needs shared_local: {Folder}/boat.prefab needs {Folder}/common.mat\n", text);
             StringAssert.Contains($"KB  {Folder}/tree.prefab = 'tree'\n", text);
             StringAssert.Contains($"KB  {Folder}/common.mat, needed by camp, forest, seaside\n", text);
 
@@ -475,8 +362,7 @@ namespace PFound.ContentDelivery.Tests
             var report = Build(BundleCompression.None, Group("one", "flag1.mat"), Group("two", "flag2.mat"));
             Assert.AreEqual("shared", report.Layout.BundleOf(path));
 
-            var source = new RemoteBundleAssetSource(CatalogJson.Parse(report.CatalogJson), new UnityWebRequestTransport(),
-                Path.Combine(_root, "cache"), new Uri(report.PublishDirectory).AbsoluteUri);
+            var source = App(report);
             var flag = await source.LoadAsync<Material>("flag1");
             try { Assert.AreEqual(shaderName, flag.shader.name); }
             finally { source.Release("flag1"); }
@@ -515,6 +401,31 @@ namespace PFound.ContentDelivery.Tests
             Assert.IsEmpty(manifest.Sets[0].Groups.SelectMany(g => g.Validate()));
             StringAssert.Contains(doubleAddress, string.Join("\n", manifest.Validate().Select(i => i.Message)));
             Object.DestroyImmediate(manifest);
+        }
+
+        [Test]
+        public void NamesThatTheDiskCannotHold_StopTheBuild()
+        {
+            // "shared/knob" would lie in a folder where the bundle for the common files is a file.
+            var separate = Group("shared", "knob.prefab", "ground.mat");
+            separate.Packing = BundlePackingMode.PackSeparately;
+            StringAssert.Contains("'shared' would be a file and a folder at once: the bundle for the common files has this name, and " +
+                                  "the bundle of 'ground' in Group 'shared' is 'shared/ground'. Give the group another bundle name.", StopOf(separate));
+        }
+
+        [Test]
+        public void AnotherWayOfPacking_WorksInTheFolderOfTheLastBuild()
+        {
+            AssetGroup Village(BundlePackingMode packing)
+            {
+                var village = Group("village", "own.mat", "ground.mat");
+                village.Packing = packing;
+                return village;
+            }
+            // A file 'village', then a folder with this name, then the file again.
+            Assert.AreEqual("village", Names(Build(BundleCompression.None, Village(BundlePackingMode.PackTogether)).Layout));
+            Assert.AreEqual("shared, village/ground, village/own", Names(Build(BundleCompression.None, Village(BundlePackingMode.PackSeparately)).Layout));
+            Assert.AreEqual("village", Names(Build(BundleCompression.None, Village(BundlePackingMode.PackTogether)).Layout));
         }
 
         [Test]

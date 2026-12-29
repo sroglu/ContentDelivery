@@ -43,6 +43,7 @@ namespace PFound.ContentDelivery.Editor
             Separate = group.Packing == BundlePackingMode.PackSeparately,
             CollectsShared = group.CollectsShared,
             MediaApart = group.MediaApart,
+            Phase = group.Phase,
             Entries = group.Entries.Select(e => new PlanEntry { File = IdOf(e.Asset), Address = e.Address }).ToList(),
         };
 
@@ -91,7 +92,8 @@ namespace PFound.ContentDelivery.Editor
                 assetBundleName = file, assetNames = new[] { NameOf(file) }, addressableNames = new[] { file },
             });
             var found = _pipeline.Ask(builds, withLayout: false).Dependencies;
-            foreach (var asset in found.AssetInfo) needs[asset.Key.ToString()] = FilesOf(asset.Value.referencedObjects);
+            foreach (var asset in found.AssetInfo.Where(a => a.Value.includedObjects.Count > 0))
+                needs[asset.Key.ToString()] = FilesOf(asset.Value.referencedObjects);
             foreach (var scene in found.SceneInfo) needs[scene.Key.ToString()] = FilesOf(scene.Value.referencedObjects);
             return needs;
         }
@@ -109,37 +111,39 @@ namespace PFound.ContentDelivery.Editor
         }).ToList();
 
         /// <summary>What lies in the bundles: after a build what was written, after a plan what would be.</summary>
-        public List<PackedPiece> PiecesOf(UnityPipeline.Findings run, bool isWritten)
+        public List<PackedPiece> PiecesOf(UnityPipeline.Findings run)
         {
             // Unity makes one part for a bundle, or one for every scene in it. What it makes for such a part itself is the scene.
             var sceneOf = run.Dependencies.SceneInfo.Keys.ToDictionary(scene => run.Layout.AssetToFiles[scene][0], scene => scene.ToString());
             var pieces = new List<PackedPiece>();
             foreach (var part in run.Layout.FileToBundle)
-            {
-                bool isScene = sceneOf.TryGetValue(part.Key, out string scene);
-                if (isWritten)
-                    foreach (var o in run.Results.WriteResults[part.Key].serializedObjects)
-                        Add(o.serializedObject, (long)(o.header.size + o.rawData.size));
-                else
-                    foreach (var o in run.Layout.FileToObjects[part.Key]) Add(o, 0);
-
-                void Add(ObjectIdentifier o, long size)
+                foreach (var file in run.ContentOf(part.Key).GroupBy(o => o.Object.guid)) // one question for a file with thousands of objects
                 {
-                    bool isMadeHere = o.guid.Empty() && o.filePath.StartsWith("temp:", StringComparison.Ordinal);
-                    if (isMadeHere && !isScene) return; // the table of contents of the bundle
-                    string file = isMadeHere ? scene : o.guid.Empty() ? "" : o.guid.ToString();
-                    bool isPlaceable = file.Length > 0 && KindOf(file) != FileKind.Unplaceable;
-                    pieces.Add(new PackedPiece
-                    {
-                        Bundle = part.Value,
-                        File = isPlaceable ? file : "",
-                        Name = file.Length > 0 && File.Exists(NameOf(file)) ? NameOf(file) : NameInUnity(o),
-                        Size = size,
-                    });
+                    string id = file.Key.ToString();
+                    if (HasFile(file.Key)) Add(KindOf(id) == FileKind.Unplaceable ? "" : id, NameOf(id), file.Sum(o => o.Size));
+                    else
+                        foreach (var (thing, size) in file)
+                            if (!IsMadeByUnity(thing)) Add("", NameInUnity(thing), size);
+                            else if (sceneOf.TryGetValue(part.Key, out string scene)) Add(scene, NameOf(scene), size);
+                            // In a bundle of files it is the table of contents.
+
+                    void Add(string placeable, string name, long size) =>
+                        pieces.Add(new PackedPiece { Bundle = part.Value, File = placeable, Name = name, Size = size });
                 }
-            }
             return pieces;
         }
+
+        /// <summary>What Unity has left out of the bundles although a file needs it. There should be nothing.</summary>
+        public List<LackingPiece> LackingOf(UnityPipeline.Findings run) => run.Lacking().Select(l => new LackingPiece
+        {
+            File = l.File.ToString(),
+            Name = HasFile(l.Object.guid) ? NameOf(l.Object.guid.ToString()) : NameInUnity(l.Object),
+        }).ToList();
+
+        private bool HasFile(GUID guid) => !guid.Empty() && File.Exists(NameOf(guid.ToString()));
+
+        private static bool IsMadeByUnity(ObjectIdentifier thing) =>
+            thing.guid.Empty() && thing.filePath.StartsWith("temp:", StringComparison.Ordinal);
 
         private static string NameInUnity(ObjectIdentifier part)
         {

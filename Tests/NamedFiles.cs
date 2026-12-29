@@ -18,11 +18,12 @@ namespace PFound.ContentDelivery.Tests
             .With("bark.mat", "bark.png")
             .With("leaf.mat", "leaf.png");
 
-        /// <summary>A group whose files have their name as address.</summary>
+        /// <summary>A group whose files have their name as address. The rest is as in a new <see cref="AssetGroup"/>.</summary>
         public static PlanGroup Group(string name, params string[] files) => new PlanGroup
         {
             Name = name,
             Bundle = name,
+            Phase = AssetPhase.Standard,
             Entries = files.Select(f => new PlanEntry { File = f, Address = Path.GetFileNameWithoutExtension(f) }).ToList(),
         };
 
@@ -56,7 +57,7 @@ namespace PFound.ContentDelivery.Tests
         public IReadOnlyDictionary<string, IReadOnlyCollection<string>> NeedsOf(IReadOnlyCollection<string> placed)
         {
             var all = new Dictionary<string, IReadOnlyCollection<string>>();
-            foreach (string file in placed)
+            foreach (string file in placed.Where(f => !f.EndsWith(".empty")))
             {
                 var found = new HashSet<string>();
                 Follow(_needs, file, found);
