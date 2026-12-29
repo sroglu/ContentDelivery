@@ -262,7 +262,9 @@ anywhere under `Assets` — the pipeline finds them via `AssetDatabase`):
   (`Development`/`Production` — Production drops `ExcludeInProduction` groups), `GameId`, the shared
   `Environments` + `ActiveEnvironment`, the `UploadAfterBuild` gate, and catalog versioning:
   `BuildNumberOverride` (empty = auto-increment last+1; a number forces the next build #, clamped to
-  ≥ last). `CatalogFileName()` = `catalog_<gameId>_v<appVersion>_b<build>.json`; `ToRemoteConfig()`
+  ≥ last), `ReuseLastBuildNumber` (build again under the last number; the override is ignored) and a button
+  that sets the number back to 0. `CatalogFileName()` =
+  `catalog_<gameId>_v<appVersion>_b<build>_<dev|prod>.lzma`, the build adds the hash; `ToRemoteConfig()`
   produces the runtime `RemoteContentConfig` so build and runtime never drift. (Set-selection — the old
   `Scope`/`GroupsToBuild` — moved OUT to `ContentBuildManifest`.)
 - **`ContentBuildManifest`** — the "what" of a build: the curated, set-based build **entry point**.
@@ -272,6 +274,11 @@ anywhere under `Assets` — the pipeline finds them via `AssetDatabase`):
   the shared runner applies the Production `ExcludeInProd` filter (§`config.Mode`) and stamps the
   dev/prod posture into the catalog content as `buildMode`. Generic — a plain `string Id` set key, no
   game vocabulary (a game project maps its own ids onto `ContentSet.Id` in its own layer).
+
+The inspectors of these assets validate all the time and show what is wrong in red. Two of the errors are about
+apps that build without a complaint and then miss content: a **group whose asset was deleted** but is still
+named in a set, and a **missing or damaged catalog inside of the app** for the platform (in the manifest always,
+in the config while `OfflineBuild` is on).
 
 **Authoring-inspector convention (Odin selector is broken on this Unity):** the Odin enum/dropdown
 selector window throws `MissingMethodException` when clicked on this Unity version. So EVERY dropdown in

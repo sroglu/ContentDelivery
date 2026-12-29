@@ -86,12 +86,20 @@ namespace PFound.ContentDelivery.Editor
         }
 
         /// <summary>
-        /// Inspector self-validation: (1) buildability — every entry in the resolved scope has an Asset and a
-        /// unique, non-empty Address; (2) orphan — a project AssetGroup covered by no set and not AlwaysIncluded
-        /// never builds; (3) drift — the resolved scope's addresses vs the last embedded catalog for this platform.
+        /// Inspector self-validation: (0) deleted groups; (1) buildability — every entry in the resolved scope has an
+        /// Asset and a unique, non-empty Address; (2) orphan — a project AssetGroup covered by no set and not
+        /// AlwaysIncluded never builds; (3) the last build — there is a catalog inside of the app for this platform, and it
+        /// holds the resolved scope. An inspector calls this several times in every repaint, so nothing in here logs.
         /// </summary>
         public IEnumerable<AuthoringIssue> Validate()
         {
+            // 0) ResolveGroups leaves a group out when its asset is gone. The build succeeds then, and its content is missing.
+            foreach (var set in Sets)
+                if (set.Groups.Any(g => !g))
+                    yield return AuthoringIssue.Error($"ContentSet '{set.Id}' names a group that does not exist any more — its asset was deleted.");
+            if (AlwaysIncluded.Any(g => !g))
+                yield return AuthoringIssue.Error("AlwaysIncluded names a group that does not exist any more — its asset was deleted.");
+
             // Guard the one precondition that would make ResolveGroups throw (unknown SingleSet id) EXPLICITLY —
             // don't try/catch our own throw. If it holds, ResolveGroups can't throw, so no defensive wrapping.
             if (Selection == BuildSelectionMode.SingleSet &&
@@ -119,34 +127,40 @@ namespace PFound.ContentDelivery.Editor
                 if (!covered.Contains(g))
                     yield return AuthoringIssue.Warning($"AssetGroup '{g.name}' is in no set and not AlwaysIncluded — it will never build.");
 
-            // 3) Drift vs last embedded build (informational): selected addresses AND build mode vs the last catalog.
+            // 3) The last build.
             string platform = Config ? Config.PlatformFolder() : ContentPlatform.ActivePlatformFolder();
-            var lastBuilt = ReadEmbeddedCatalog(platform);
-            if (lastBuilt.Found)
-            {
-                var built = lastBuilt.Catalog.AllAssets.Select(a => a.Address).Where(a => !string.IsNullOrEmpty(a)).ToHashSet(StringComparer.Ordinal);
-                var selectedAddrs = resolved.SelectMany(g => g.Entries).Select(e => e.Address).Where(a => !string.IsNullOrEmpty(a)).ToHashSet(StringComparer.Ordinal);
-                foreach (var a in selectedAddrs) if (!built.Contains(a)) yield return AuthoringIssue.Error($"Selected but not in the last build: '{a}' — rebuild.");
-                foreach (var a in built) if (!selectedAddrs.Contains(a)) yield return AuthoringIssue.Warning($"Last build has extra content beyond the selected scope: '{a}' (harmless, wider than expected).");
-
-                // Build-mode drift: the mode token is parsed from the last built catalog's FILE NAME (metadata lives
-                // in the name, not the catalog content).
-                string lastMode = CatalogNameVersion.Parse(lastBuilt.FileName).Mode;
-                if (Config && !string.IsNullOrEmpty(lastMode))
-                {
-                    string cur = Config.Mode == BuildMode.Production ? "prod" : "dev";
-                    if (!string.Equals(lastMode, cur, StringComparison.OrdinalIgnoreCase))
-                        yield return AuthoringIssue.Warning($"Last embedded build was '{lastMode}' but Config.Mode is now '{cur}' — rebuild to match.");
-                }
-            }
+            foreach (var issue in CompareWithLastBuild(resolved, platform, ContentPlatform.GetEmbeddedAssetBundlePath(platform)))
+                yield return issue;
         }
 
-        // Reads the last embedded catalog (+ its file name) for a platform, or NotFound if none built. Editor-only
-        // desktop StreamingAssets file read — sync-over-async is acceptable at this boundary.
-        static EmbeddedCatalogResult ReadEmbeddedCatalog(string platform)
+        /// <summary>
+        /// The selected addresses AND the build mode vs the catalog in <paramref name="embeddedDir"/>. No catalog there, or a
+        /// damaged one, means that an app built now has nothing to open without a network.
+        /// </summary>
+        internal IEnumerable<AuthoringIssue> CompareWithLastBuild(IReadOnlyList<AssetGroup> resolved, string platform, string embeddedDir)
         {
-            if (!ContentPlatform.HasEmbeddedBundles(platform)) return EmbeddedCatalogResult.NotFound;
-            return EmbeddedCatalogReader.TryReadEmbeddedCatalogAsync(platform).GetAwaiter().GetResult();
+            // In the editor StreamingAssets is a folder on the disk, so the read is over when the call returns.
+            var lastBuilt = EmbeddedCatalogReader.ReadAsync(embeddedDir).GetAwaiter().GetResult();
+            if (!lastBuilt.Found)
+            {
+                yield return AuthoringIssue.Error($"Embedded catalog not found for platform '{platform}' — content build incomplete. {lastBuilt.Problem}");
+                yield break;
+            }
+
+            var built = lastBuilt.Catalog.AllAssets.Select(a => a.Address).Where(a => !string.IsNullOrEmpty(a)).ToHashSet(StringComparer.Ordinal);
+            var selectedAddrs = resolved.SelectMany(g => g.Entries).Select(e => e.Address).Where(a => !string.IsNullOrEmpty(a)).ToHashSet(StringComparer.Ordinal);
+            foreach (var a in selectedAddrs) if (!built.Contains(a)) yield return AuthoringIssue.Error($"Selected but not in the last build: '{a}' — rebuild.");
+            foreach (var a in built) if (!selectedAddrs.Contains(a)) yield return AuthoringIssue.Warning($"Last build has extra content beyond the selected scope: '{a}' (harmless, wider than expected).");
+
+            // Build-mode drift: the mode token is parsed from the last built catalog's FILE NAME (metadata lives
+            // in the name, not the catalog content).
+            string lastMode = CatalogNameVersion.Parse(lastBuilt.FileName).Mode;
+            if (Config && !string.IsNullOrEmpty(lastMode))
+            {
+                string cur = Config.Mode == BuildMode.Production ? "prod" : "dev";
+                if (!string.Equals(lastMode, cur, StringComparison.OrdinalIgnoreCase))
+                    yield return AuthoringIssue.Warning($"Last embedded build was '{lastMode}' but Config.Mode is now '{cur}' — rebuild to match.");
+            }
         }
 
         // Plain-popup drawers (avoid Odin's broken selector window on this Unity version — see the module convention).

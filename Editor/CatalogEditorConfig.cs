@@ -71,27 +71,55 @@ namespace PFound.ContentDelivery.Editor
         string AppVersionDisplay => AppVersion();
         [FoldoutGroup("Catalog Version"), ShowInInspector, ReadOnly, LabelText("Last Built #")]
         int LastBuiltDisplay => CatalogBuildNumber;
-        [FoldoutGroup("Catalog Version"), LabelText("Build # override")]
+        [FoldoutGroup("Catalog Version"), LabelText("Build # override"), DisableIf(nameof(ReuseLastBuildNumber))]
         [Tooltip("Empty = auto-increment (last built + 1). Enter a number to force the NEXT build number; it is " +
-                 "clamped to ≥ the last built # so it never regresses (min = last build).")]
+                 "clamped to ≥ the last built # so it never regresses (min = last build). Ignored while 'Reuse last build #' is on.")]
         public string BuildNumberOverride = "";
+        [FoldoutGroup("Catalog Version"), LabelText("Reuse last build # (no increment)")]
+        [Tooltip("Build again under the SAME number as the last build, whatever 'Build # override' says. Never built = 0.")]
+        public bool ReuseLastBuildNumber = false;
+        [FoldoutGroup("Catalog Version"), GUIColor(0.9f, 0.5f, 0.4f)]
+        [Button("Reset build number -> 0")]
+        void ResetBuildNumber()
+        {
+            if (!EditorUtility.DisplayDialog("Reset build number",
+                    $"Set the last built number from {_catalogBuildNumber} back to 0?\n\n" +
+                    "An app that ships a higher number of the same app version takes the next catalogs for old ones and does not load them.",
+                    "Reset", "Cancel")) return;
+            BuildNumberOverride = "";
+            CommitBuildNumber(0);
+        }
         [FoldoutGroup("Catalog Version"), ShowInInspector, ReadOnly, DisplayAsString, LabelText("Next Catalog (preview)")]
         string NextCatalogPreview => CatalogNameVersion.Compose(GameId, AppVersion(), ResolveNextBuildNumber(), ModeToken());
         // Current Catalog = the catalog the runtime actually resolves — read from the LIVE embedded pointer (the real
         // file on disk), NOT reconstructed from this config. Reflects the version+build+mode actually in use (§1.4e).
-        [FoldoutGroup("Catalog Version"), ShowInInspector, ReadOnly, DisplayAsString, LabelText("Current Catalog (live pointer)")]
+        [FoldoutGroup("Catalog Version")]
+        [InfoBox("@NoEmbeddedCatalogError", InfoMessageType.Error, "@ShowNoEmbeddedCatalogError")]
+        [ShowInInspector, ReadOnly, DisplayAsString, LabelText("Current Catalog (live pointer)")]
         [Tooltip("What the runtime resolves now, from the embedded catalog pointer. 'none / not built' until an App Build stages one.")]
-        string CurrentCatalogDisplay
+        string CurrentCatalogDisplay => LiveEmbeddedCatalogFile(EmbeddedFolder()) ?? "none / not built";
+
+        string EmbeddedFolder() => ContentPlatform.GetEmbeddedAssetBundlePath(PlatformFolder());
+
+        /// <summary>
+        /// The file name of the catalog that ships in <paramref name="embeddedDir"/>, or null when there is none: no
+        /// pointer, or one that names a file that is not there. Read from the disk, so it tells what an app would open and
+        /// not what this config intends.
+        /// </summary>
+        internal static string LiveEmbeddedCatalogFile(string embeddedDir)
         {
-            get
-            {
-                string dir = ContentPlatform.GetEmbeddedAssetBundlePath(PlatformFolder());
-                string pointer = System.IO.Path.Combine(dir, AssetBundleLayout.EmbeddedCatalogPointerFileName);
-                if (!System.IO.File.Exists(pointer)) return "none / not built";
-                string file = System.IO.File.ReadAllText(pointer).Trim();
-                return string.IsNullOrEmpty(file) ? "none / not built" : file;
-            }
+            string pointer = Path.Combine(embeddedDir, AssetBundleLayout.EmbeddedCatalogPointerFileName);
+            if (!File.Exists(pointer)) return null;
+            string file = File.ReadAllText(pointer).Trim();
+            return File.Exists(Path.Combine(embeddedDir, file)) ? file : null;
         }
+
+        // An offline app has nothing but the catalog inside of it. Without one the player build still succeeds, and the app
+        // starts without any content. So it is said in red here, before anybody builds.
+        bool ShowNoEmbeddedCatalogError => OfflineBuild && LiveEmbeddedCatalogFile(EmbeddedFolder()) == null;
+
+        string NoEmbeddedCatalogError =>
+            $"No catalog inside of the app for {PlatformFolder()} — an app built now starts without any content. Build the content for this platform first.";
 
         // Per-platform embedded build table (Platform → ✓/✗ + size + catalog + build mode). dir stat + pointer read;
         // the mode is parsed from the catalog FILE NAME (all metadata lives in the name). LOCAL build state — NOT the CDN.
@@ -106,11 +134,10 @@ namespace PFound.ContentDelivery.Editor
                 {
                     string dir = ContentPlatform.GetEmbeddedAssetBundlePath(p);
                     if (!ContentPlatform.HasEmbeddedBundles(p)) { d[p] = "✗ none"; continue; }
-                    string pointer = System.IO.Path.Combine(dir, AssetBundleLayout.EmbeddedCatalogPointerFileName);
-                    string cat = System.IO.File.Exists(pointer) ? System.IO.File.ReadAllText(pointer).Trim() : null;
+                    string cat = LiveEmbeddedCatalogFile(dir);
                     string mode = cat != null ? CatalogNameVersion.Parse(cat).Mode : null;   // mode from the FILE NAME, not content
                     d[p] = $"✓ ({FormatSize(DirFilesSize(dir))})"
-                         + (cat != null ? $"  {cat}" : "  (no catalog pointer)")
+                         + (cat != null ? $"  {cat}" : "  (no catalog)")
                          + (mode != null ? $"  [{mode}]" : "");
                 }
                 return d;
@@ -148,20 +175,13 @@ namespace PFound.ContentDelivery.Editor
         {
             // Prefer reveal-SELECTING the live embedded catalog for the active platform (highlights the real file the
             // runtime resolves); fall back to the raw build-output dir. RevealInFinder is cross-platform (Finder/Explorer).
-            string dir = ContentPlatform.GetEmbeddedAssetBundlePath(PlatformFolder());
-            string pointer = System.IO.Path.Combine(dir, AssetBundleLayout.EmbeddedCatalogPointerFileName);
-            if (System.IO.File.Exists(pointer))
-            {
-                string catalog = System.IO.Path.Combine(dir, System.IO.File.ReadAllText(pointer).Trim());
-                EditorUtility.RevealInFinder(System.IO.File.Exists(catalog) ? catalog : dir);
-                return;
-            }
-            EditorUtility.RevealInFinder(CatalogEditorBuildRunner.OutputDirectory);
+            string catalog = LiveEmbeddedCatalogFile(EmbeddedFolder());
+            EditorUtility.RevealInFinder(catalog != null ? Path.Combine(EmbeddedFolder(), catalog) : CatalogEditorBuildRunner.OutputDirectory);
         }
 
         // Enable the reveal button only when there is something to open: an embedded package or the raw build output.
         bool HasBuildToReveal =>
-            ContentPlatform.HasEmbeddedBundles(PlatformFolder()) || System.IO.Directory.Exists(CatalogEditorBuildRunner.OutputDirectory);
+            LiveEmbeddedCatalogFile(EmbeddedFolder()) != null || Directory.Exists(CatalogEditorBuildRunner.OutputDirectory);
 
         [FoldoutGroup("Build Readiness (LOCAL only — not the CDN)"), GUIColor(0.9f, 0.5f, 0.4f)]
         [Button("Clear Build (embedded, this platform)")]
@@ -258,12 +278,14 @@ namespace PFound.ContentDelivery.Editor
         public string AppVersion() => PlayerSettings.bundleVersion;
 
         /// <summary>
-        /// The build number the NEXT App Build will use: the explicit <see cref="BuildNumberOverride"/> when set
-        /// (clamped to ≥ the last built number so it never regresses), else auto-increment (last + 1) when empty or
-        /// unparseable. Pure — does not mutate state (call <see cref="CommitBuildNumber"/> to persist).
+        /// The build number the NEXT App Build will use: the last built one again while <see cref="ReuseLastBuildNumber"/>
+        /// is on; else the explicit <see cref="BuildNumberOverride"/> when set (clamped to ≥ the last built number so it
+        /// never regresses); else auto-increment (last + 1) when empty or unparseable. Pure — does not mutate state (call
+        /// <see cref="CommitBuildNumber"/> to persist).
         /// </summary>
         public int ResolveNextBuildNumber()
         {
+            if (ReuseLastBuildNumber) return _catalogBuildNumber;
             if (!string.IsNullOrWhiteSpace(BuildNumberOverride) && int.TryParse(BuildNumberOverride.Trim(), out int n))
                 return Mathf.Max(n, _catalogBuildNumber);   // min = last built; a below-last entry is raised, never regresses
             return _catalogBuildNumber + 1;                 // empty / unparseable → auto-increment
@@ -319,14 +341,17 @@ namespace PFound.ContentDelivery.Editor
             if (string.IsNullOrWhiteSpace(GameId))
                 yield return AuthoringIssue.Warning("Game Id is empty — set a game id (it names the catalog).");
 
-            // Build-number override (applies to offline + online): flag a non-number or a below-last entry.
-            if (!string.IsNullOrWhiteSpace(BuildNumberOverride))
+            // Build-number override (applies to offline + online): flag a non-number or a below-last entry. Nobody reads it
+            // while the last number is used again.
+            if (!ReuseLastBuildNumber && !string.IsNullOrWhiteSpace(BuildNumberOverride))
             {
                 if (!int.TryParse(BuildNumberOverride.Trim(), out int n))
                     yield return AuthoringIssue.Warning($"Build # override '{BuildNumberOverride}' is not a number — the next build will auto-increment (last + 1).");
                 else if (n < _catalogBuildNumber)
                     yield return AuthoringIssue.Warning($"Build # override {n} is below the last built #{_catalogBuildNumber} — it will be raised to {_catalogBuildNumber} (min = last build).");
             }
+
+            if (ShowNoEmbeddedCatalogError) yield return AuthoringIssue.Error(NoEmbeddedCatalogError);
 
             if (OfflineBuild) yield break; // env/upload ignored offline
 
