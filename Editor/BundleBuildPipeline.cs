@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using UnityEditor;
 using UnityEditor.Build.Content;
 using UnityEditor.Build.Pipeline;
@@ -100,6 +101,7 @@ namespace PFound.ContentDelivery.Editor
                 {
                     Name = name,
                     Hash = hasher.Compute(stored),                 // the transferred/cached-blob hash
+                    SizeBytes = stored.Length,
                     UncompressedHash = hasher.Compute(raw),        // names the 1× decompressed cache file at runtime
                     DirectDependencies = results.BundleInfos[name].Dependencies,
                     Local = bundleLocal.TryGetValue(name, out bool local) && local,
@@ -109,9 +111,7 @@ namespace PFound.ContentDelivery.Editor
 
             // Content-derived catalog version: a digest of all bundle hashes, so the version changes iff any
             // bundle content changes (deterministic, no timestamp). The runtime compares it to decide a re-pull.
-            var versionInput = new System.Text.StringBuilder();
-            for (int i = 0; i < built.Count; i++) versionInput.Append(built[i].Hash).Append(';');
-            string version = hasher.Compute(System.Text.Encoding.UTF8.GetBytes(versionInput.ToString()));
+            string version = Catalog.ComputeContentHash(built.Select(bundle => bundle.Hash), hasher);
 
             var packs = new List<CatalogBuilder.PackRecord>(packMembers.Count);
             foreach (var kv in packMembers)

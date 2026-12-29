@@ -29,6 +29,7 @@ namespace PFound.ContentDelivery.Editor
             public string[] DirectDependencies;
             public bool Local;   // DistributionMode.Local → ships in StreamingAssets rather than the CDN
             public BundleCompression Compression;
+            public long SizeBytes; // of the stored object, what a download brings
         }
 
         /// <summary>A named pack: the bundles that ship/update as one unit (their deps are resolved at runtime).</summary>
@@ -54,6 +55,7 @@ namespace PFound.ContentDelivery.Editor
                     Dependencies = b.DirectDependencies ?? System.Array.Empty<string>(),
                     Local = b.Local,
                     Compression = b.Compression,
+                    SizeBytes = b.SizeBytes,
                 });
             }
 

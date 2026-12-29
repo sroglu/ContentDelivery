@@ -78,7 +78,8 @@ namespace PFound.ContentDelivery.Editor
             // Offline forces every bundle Local (the offline catalog has zero remote entries); otherwise the
             // pipeline's catalog passes through.
             Catalog parsed = CatalogJson.Parse(report.CatalogJson);
-            if (config.OfflineBuild) parsed = ForceAllLocal(parsed);
+            if (config.OfflineBuild)
+                foreach (var bundle in parsed.AllBundles) bundle.Local = true;
 
             // The number is a part of the catalog's name, so it is settled before anything is named. Normally it is one more
             // than the last, and an app takes this catalog for the newer one. With ReuseLastBuildNumber it stays the same, and
@@ -185,19 +186,6 @@ namespace PFound.ContentDelivery.Editor
                     Path.Combine(report.PublishDirectory, AssetBundleLayout.RemoteCatalogPointerFileName),
                     $"{AssetBundleLayout.CatalogFileNameKey}={catalogFileName}");
             }
-        }
-
-        // Rewrites every bundle as Local — the offline catalog has zero remote entries.
-        private static Catalog ForceAllLocal(Catalog catalog)
-        {
-            var bundles = new List<CatalogBundle>();
-            foreach (var b in catalog.AllBundles)
-                bundles.Add(new CatalogBundle
-                {
-                    Name = b.Name, Hash = b.Hash, UncompressedHash = b.UncompressedHash,
-                    Dependencies = b.Dependencies, Local = true, Compression = b.Compression,
-                });
-            return new Catalog(bundles, new List<CatalogAsset>(catalog.AllAssets), catalog.ContentHash, new List<CatalogPack>(catalog.AllPacks));
         }
 
         // ----- group gathering -----

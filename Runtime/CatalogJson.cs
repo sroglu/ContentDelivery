@@ -11,7 +11,7 @@ namespace PFound.ContentDelivery
     /// pure-C# <see cref="Catalog"/>. The on-disk shape is owned here; <c>Core</c> stays Unity- and
     /// format-free. Shape:
     /// <code>
-    /// { "bundles":[{"name","hash","dependencies":[]}],
+    /// { "bundles":[{"name","hash","dependencies":[],"sizeBytes"}],
     ///   "assets":[{"address","bundle","assetName","phase","labels":[]}],
     ///   "packs":[{"name","bundles":[]}] }
     /// </code>
@@ -19,7 +19,7 @@ namespace PFound.ContentDelivery
     public static class CatalogJson
     {
         [Serializable]
-        private struct BundleDto { public string name; public string hash; public string uncompressedHash; public string[] dependencies; public bool local; public int compression; }
+        private struct BundleDto { public string name; public string hash; public string uncompressedHash; public string[] dependencies; public bool local; public int compression; public long sizeBytes; }
 
         [Serializable]
         private struct AssetDto { public string address; public string bundle; public string assetName; public int phase; public string[] labels; }
@@ -54,6 +54,7 @@ namespace PFound.ContentDelivery
                     Dependencies = b.dependencies ?? Array.Empty<string>(),
                     Local = b.local,
                     Compression = (BundleCompression)b.compression,
+                    SizeBytes = b.sizeBytes, // 0 when the document does not say it
                 };
             }
 
@@ -129,6 +130,7 @@ namespace PFound.ContentDelivery
                     dependencies = b.Dependencies ?? Array.Empty<string>(),
                     local = b.Local,
                     compression = (int)b.Compression,
+                    sizeBytes = b.SizeBytes,
                 };
             }
             for (int i = 0; i < assets.Count; i++)

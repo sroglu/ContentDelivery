@@ -62,6 +62,8 @@ namespace PFound.ContentDelivery.Core.Tests
                 Run("DeferredUnloadQueue flush releases everything at once", () => DeferredQueue_Flush());
                 Run("CatalogBinary round-trips bundles, assets, deps, flags + version", () => CatalogBinary_RoundTrips());
                 Run("CatalogBinary rejects non-catalog bytes", () => CatalogBinary_RejectsBadMagic());
+                Run("CatalogBinary says how large each bundle is, and reads files that do not say it", () => CatalogBinary_Sizes());
+                Run("The hash of a catalog changes with every bundle and with their order", () => Catalog_ContentHash());
                 Run("Scheduler asks the transport on its caller's thread only, several at a time, also for retries", () => Scheduler_StaysOnCallersThread(temp));
                 Run("EnsureBundle checks and unpacks beside the caller's thread", () => Ensure_ChecksBesideTheCaller(temp));
                 Run("EnsureBundle of one bundle by many at once fetches it once and fails nobody", () => Ensure_SameBundleAtOnce(temp));
@@ -564,6 +566,40 @@ namespace PFound.ContentDelivery.Core.Tests
         {
             AssertThrows<ContentDeliveryException>(
                 () => CatalogBinary.Read(new byte[] { 1, 2, 3, 4, 5, 6, 7, 8 }), "non-catalog bytes rejected");
+        }
+
+        private static void CatalogBinary_Sizes()
+        {
+            var bundles = new[]
+            {
+                new CatalogBundle { Name = "large", Hash = "hl", SizeBytes = 5L << 30 }, // more than an int can count
+                new CatalogBundle { Name = "small", Hash = "hs", SizeBytes = 12 },
+            };
+            byte[] file = CatalogBinary.Write(new Catalog(bundles, Array.Empty<CatalogAsset>(), "v"));
+            AssertEqual("large=5368709120 small=12", SizesOf(CatalogBinary.Read(file)), "each bundle has its size");
+
+            // An earlier build ends before the sizes. What comes before them must stay as it is: an app with an earlier module
+            // reads new catalogs too, and does not look any further.
+            byte[] earlier = file.AsSpan(0, file.Length - bundles.Length * sizeof(long)).ToArray();
+            AssertEqual("large=0 small=0", SizesOf(CatalogBinary.Read(earlier)), "the sizes are not known");
+            AssertEqual(4, (int)file[4], "the format version that the earlier reader asks for");
+        }
+
+        private static string SizesOf(Catalog catalog)
+        {
+            var all = new List<string>();
+            foreach (var bundle in catalog.AllBundles) all.Add(bundle.Name + "=" + bundle.SizeBytes);
+            return string.Join(" ", all);
+        }
+
+        private static void Catalog_ContentHash()
+        {
+            var hasher = new Sha256ContentHasher();
+            // This is how the build has always made it. With any other input no published catalog would open any more.
+            AssertEqual(hasher.Compute(Payload("aa;bb;")), Catalog.ComputeContentHash(new[] { "aa", "bb" }, hasher), "the hash of two bundles");
+            var all = new HashSet<string>();
+            foreach (var hashes in new[] { new string[0], new[] { "aa" }, new[] { "aa", "bb" }, new[] { "bb", "aa" }, new[] { "aab", "b" }, new[] { "aa", "bb", "aa" } })
+                Assert(all.Add(Catalog.ComputeContentHash(hashes, hasher)), "another content has another hash: " + string.Join(" ", hashes));
         }
 
         private sealed class CapturingProgress : System.IProgress<SchedulerProgress>

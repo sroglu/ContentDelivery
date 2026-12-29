@@ -117,7 +117,7 @@ namespace PFound.ContentDelivery.Tests
         }
 
         [Test]
-        public void FolderOfABuild_IsTheOneTheAppReads()
+        public void ABuild_GoesWhereTheAppReads_AndSaysHowLargeAndHowGenuineItIs()
         {
             const string path = "Assets/__pf_cd_staged_text.txt";
             var group = ScriptableObject.CreateInstance<AssetGroup>();
@@ -132,6 +132,11 @@ namespace PFound.ContentDelivery.Tests
                 var report = BundleBuildPipeline.Build(new[] { group }, Path.Combine(_root, "build"));
                 Assert.AreEqual(ContentPlatform.GetEmbeddedAssetBundlePath(), report.StreamingAssetsDirectory);
                 CollectionAssert.AreEqual(new[] { report.Bundles.Single().Hash }, FilesIn(report.PublishDirectory));
+
+                var catalog = CatalogJson.Parse(report.CatalogJson);
+                var bundle = catalog.AllBundles.Single();
+                Assert.AreEqual(new FileInfo(Path.Combine(report.PublishDirectory, bundle.Hash)).Length, bundle.SizeBytes, "what a download of it brings");
+                Assert.AreEqual(Catalog.ComputeContentHash(new[] { bundle.Hash }, new XxHash3ContentHasher()), catalog.ContentHash, "what the app compares");
             }
             finally
             {

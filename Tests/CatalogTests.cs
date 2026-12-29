@@ -75,6 +75,27 @@ namespace PFound.ContentDelivery.Tests
         }
 
         [Test]
+        public void CatalogJson_SaysHowLargeEachBundleIs_AndReadsDocumentsThatDoNot()
+        {
+            var bundles = new List<CatalogBundle>
+            {
+                new CatalogBundle { Name = "large", Hash = "h", SizeBytes = 5L << 30 }, // more than an int can count
+                new CatalogBundle { Name = "unknown", Hash = "h" },
+            };
+            var catalog = CatalogJson.Parse(CatalogJson.ToJson(bundles, new List<CatalogAsset>()));
+            Assert.AreEqual(5L << 30, SizeOf(catalog, "large"));
+            Assert.AreEqual(0, SizeOf(catalog, "unknown"));
+
+            Assert.AreEqual(0, SizeOf(CatalogJson.Parse(@"{""bundles"":[{""name"":""a"",""hash"":""h""}],""assets"":[]}"), "a"), "a document of an earlier build");
+        }
+
+        private static long SizeOf(Catalog catalog, string name)
+        {
+            Assert.IsTrue(catalog.TryGetBundle(name, out var bundle));
+            return bundle.SizeBytes;
+        }
+
+        [Test]
         public void CatalogBuilder_WriterRoundTripsThroughReader()
         {
             var addresses = new List<CatalogBuilder.AddressRecord>

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Text;
 
 namespace PFound.ContentDelivery.Core
 {
@@ -20,6 +21,8 @@ namespace PFound.ContentDelivery.Core
         public string[] Dependencies = Array.Empty<string>(); // names of bundles that must load first
         public bool Local;                               // ships in the build (StreamingAssets) vs pulled from the CDN
         public BundleCompression Compression;            // transfer compression applied to the stored object
+        public long SizeBytes;                           // length of the STORED object, the bytes a download brings;
+                                                         // 0 = not known, a catalog of an earlier build does not say it
     }
 
     /// <summary>
@@ -59,6 +62,7 @@ namespace PFound.ContentDelivery.Core
         /// catalog's hash to the cached one; if it changed, content is re-pulled (a single whole-catalog swap — no
         /// shard/diff). Null/empty when unset. Renamed from <c>Version</c>: it is a content hash, NOT the app version
         /// (see <see cref="AppVersion"/>), which used to collide on the word "version".
+        /// Made by <see cref="ComputeContentHash"/>.
         /// </summary>
         public string ContentHash { get; }
 
@@ -89,11 +93,22 @@ namespace PFound.ContentDelivery.Core
             if (packs != null) foreach (var p in packs) _packs[p.Name] = p; // packs are optional
         }
 
+        /// <summary>
+        /// The <see cref="ContentHash"/> of a catalog with these bundles, given by their <see cref="CatalogBundle.Hash"/> in
+        /// the order of the catalog. The build writes it into the catalog, and whoever downloads one compares it.
+        /// </summary>
+        public static string ComputeContentHash(IEnumerable<string> bundleHashes, IContentHasher hasher)
+        {
+            var all = new StringBuilder();
+            foreach (string hash in bundleHashes) all.Append(hash).Append(';');
+            return hasher.Compute(Encoding.UTF8.GetBytes(all.ToString()));
+        }
+
         public bool TryResolveAsset(string address, out CatalogAsset asset) => _assets.TryGetValue(address, out asset);
         public bool TryGetBundle(string name, out CatalogBundle bundle) => _bundles.TryGetValue(name, out bundle);
         public bool TryGetPack(string name, out CatalogPack pack) => _packs.TryGetValue(name, out pack);
 
-        /// <summary>All bundles / assets / packs (unordered) — for serialization and tooling.</summary>
+        /// <summary>All bundles / assets / packs, in the order they were given — for serialization and tooling.</summary>
         public IReadOnlyCollection<CatalogBundle> AllBundles => _bundles.Values;
         public IReadOnlyCollection<CatalogAsset> AllAssets => _assets.Values;
         public IReadOnlyCollection<CatalogPack> AllPacks => _packs.Values;
