@@ -8,9 +8,9 @@ namespace PFound.ContentDelivery
 {
     /// <summary>
     /// Process-wide asset resolution: an ordered source chain (the runtime catalog) plus ref-counted
-    /// caching by address. The remote bundle source registers ahead of the <see cref="ResourcesAssetSource"/>
-    /// fallback. Instantiated copies hold a reference on their source asset until destroyed, so the
-    /// backing bundle stays resident exactly as long as something it produced is alive. Main-thread only.
+    /// caching by address. This is the one place that decides which source is asked first, by the
+    /// <see cref="AssetSourcePlace"/> of each. Instantiated copies hold a reference on their source asset until destroyed, so
+    /// the backing bundle stays resident exactly as long as something it produced is alive. Main-thread only.
     /// </summary>
     public static class AssetManager
     {
@@ -31,7 +31,10 @@ namespace PFound.ContentDelivery
             public InstanceRef(AssetAddress address, AssetLoaderId loader) { Address = address; Loader = loader; }
         }
 
-        private static readonly List<IAssetSource> s_sources = new List<IAssetSource> { new ResourcesAssetSource() };
+        private static readonly RankedList<IAssetSource> s_sources = new RankedList<IAssetSource>
+        {
+            { new ResourcesAssetSource(), (int)AssetSourcePlace.Fallback },
+        };
         private static readonly Dictionary<AssetAddress, Entry> s_entries = new Dictionary<AssetAddress, Entry>();
         private static readonly Dictionary<int, InstanceRef> s_instances = new Dictionary<int, InstanceRef>();
 
@@ -48,10 +51,16 @@ namespace PFound.ContentDelivery
         // load span; the remote source and bundle registry nest their own markers beneath it.
         private static readonly ProfilerMarker s_resolveMarker = new(ProfilerCategory.Loading, "ContentDelivery.Resolve");
 
-        /// <summary>Registers a higher-priority source (tried before the defaults).</summary>
-        public static void RegisterSource(IAssetSource source)
+        /// <summary>
+        /// Registers a source for the content of the app (<see cref="AssetSourcePlace.Content"/>), before the ones that are
+        /// there already. In the editor the open project stands before all of them, as long as the fast path is on.
+        /// </summary>
+        public static void RegisterSource(IAssetSource source) => RegisterSource(source, AssetSourcePlace.Content);
+
+        /// <summary>Registers a source for <paramref name="place"/> in the line.</summary>
+        public static void RegisterSource(IAssetSource source, AssetSourcePlace place)
         {
-            if (source != null) s_sources.Insert(0, source);
+            if (source != null) s_sources.Add(source, (int)place);
         }
 
         /// <summary>Removes a previously-registered source (e.g. the editor fast-path source when toggled off).
@@ -188,7 +197,7 @@ namespace PFound.ContentDelivery
             s_entries.Clear();
             s_instances.Clear();
             s_sources.Clear();
-            s_sources.Add(new ResourcesAssetSource());
+            RegisterSource(new ResourcesAssetSource(), AssetSourcePlace.Fallback);
             s_deferredUnloads.Clear();
         }
 
@@ -241,8 +250,9 @@ namespace PFound.ContentDelivery
             IAssetSource resolvedBy = null;
             for (int i = 0; i < s_sources.Count; i++)
             {
-                asset = await s_sources[i].LoadAsync<T>(address);
-                if (asset != null) { resolvedBy = s_sources[i]; break; }
+                var source = s_sources[i]; // during the wait another source can be registered and move this one
+                asset = await source.LoadAsync<T>(address);
+                if (asset != null) { resolvedBy = source; break; }
             }
 
             // Do NOT cache a failed/missing resolve: a miss must stay retryable and report

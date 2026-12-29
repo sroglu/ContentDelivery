@@ -7,7 +7,7 @@ namespace PFound.ContentDelivery.Editor
 {
     /// <summary>
     /// An <see cref="IAssetSource"/> that resolves an address straight to the live project asset via
-    /// <see cref="AssetDatabase"/> — no bundle build, no download, no cache. Registered ahead of
+    /// <see cref="AssetDatabase"/> — no bundle build, no download, no cache. It stands ahead of
     /// <see cref="RemoteBundleAssetSource"/> in the Editor (see <see cref="EditorFastPathMode"/>) so day-to-day
     /// iteration always loads project truth, never a stale built bundle (the play-mode stale-bundle trap). An
     /// address the map doesn't know returns null so the chain falls through to the real bundle path. Editor-only.

@@ -90,25 +90,44 @@ namespace PFound.ContentDelivery.Tests
         [UnityTest]
         public IEnumerator Toggle_FastPathWins_DisabledFallsThroughToBundlePath() => UniTask.ToCoroutine(async () =>
         {
-            // Stand-in for the real bundle source: resolves the same address to the "stale" asset.
-            var bundlePath = new FakeAssetSource();
-            bundlePath.Map[Address] = _stale;
-            AssetManager.RegisterSource(bundlePath);
+            bool original = EditorFastPathMode.Enabled;
+            try
+            {
+                // The order of a real start: the fast path registers when Play is pressed, the app its content after that.
+                EditorFastPathMode.Enabled = true;
+                AssetManager.RegisterSource(StaleBundles());
 
-            // Fast-path ON: registered ahead of the bundle source → project truth wins.
-            var fastPath = new EditorAssetSource(EditorAddressMap.Build(new[] { _group }));
-            AssetManager.RegisterSource(fastPath);
+                var hot = await AssetManager.LoadAssetAsync<Material>(Address);
+                Assert.AreEqual("Red", hot.name, "the open project wins, no matter who registers later");
 
-            var hot = await AssetManager.LoadAssetAsync<Material>(Address);
-            Assert.AreEqual("Red", hot.name, "fast-path serves the live project asset");
+                // Toggle OFF: drops the fast-path source; with the cached entry gone too, the chain falls to the bundle path.
+                EditorFastPathMode.Enabled = false;
+                AssetManager.UnloadAsset(Address);
 
-            // Toggle OFF: drop the fast-path source (and the cached entry) → the chain falls to the bundle path.
-            AssetManager.UnregisterSource(fastPath);
-            AssetManager.UnloadAsset(Address);
-
-            var cold = await AssetManager.LoadAssetAsync<Material>(Address);
-            Assert.AreEqual("Stale", cold.name, "with the fast-path off, the bundle path resolves the address");
+                var cold = await AssetManager.LoadAssetAsync<Material>(Address);
+                Assert.AreEqual("Stale", cold.name, "with the fast-path off, the bundle path resolves the address");
+            }
+            finally { EditorFastPathMode.Enabled = original; }
         });
+
+        [UnityTest]
+        public IEnumerator Override_StandsBeforeTheOpenProject() => UniTask.ToCoroutine(async () =>
+        {
+            // A tool that swaps an asset says so with its place; it does not depend on being the last to register.
+            AssetManager.RegisterSource(StaleBundles(), AssetSourcePlace.Override);
+            AssetManager.RegisterSource(new EditorAssetSource(EditorAddressMap.Build(new[] { _group })), AssetSourcePlace.Project);
+
+            var swapped = await AssetManager.LoadAssetAsync<Material>(Address);
+            Assert.AreEqual("Stale", swapped.name);
+        });
+
+        // Stand-in for the real bundle source: resolves the same address to the "stale" asset.
+        private FakeAssetSource StaleBundles()
+        {
+            var bundles = new FakeAssetSource();
+            bundles.Map[Address] = _stale;
+            return bundles;
+        }
 
         [Test]
         public void Enabled_Persists_AndRestores()

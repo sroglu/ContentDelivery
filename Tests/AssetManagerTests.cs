@@ -84,6 +84,25 @@ namespace PFound.ContentDelivery.Tests
         });
 
         [UnityTest]
+        public IEnumerator SourceRegisteredDuringALoad_IsNotAskedToRelease() => UniTask.ToCoroutine(async () =>
+        {
+            var gate = new UniTaskCompletionSource();
+            var slow = new FakeAssetSource { Gate = gate.Task };
+            slow.Add("a");
+            AssetManager.RegisterSource(slow);
+            var handle = AssetManager.LoadAssetAsync<TestAsset>("a");
+
+            var later = new FakeAssetSource();
+            AssetManager.RegisterSource(later); // stands before the slow one now
+            gate.TrySetResult();
+            Assert.IsNotNull(await handle);
+
+            AssetManager.UnloadAsset("a");
+            CollectionAssert.Contains(slow.Released, "a", "the source that gave the asset lets it go");
+            CollectionAssert.IsEmpty(later.Released);
+        });
+
+        [UnityTest]
         public IEnumerator PerLoader_RefCounts_AreIndependent() => UniTask.ToCoroutine(async () =>
         {
             var fake = new FakeAssetSource();

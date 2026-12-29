@@ -76,6 +76,7 @@ namespace PFound.ContentDelivery.Core.Tests
                 Run("A server that names no catalog is not asked for one", () => Acquire_ServerNamesNone(temp));
                 Run("Opening a catalog throws a cancellation by the caller and no other", () => Acquire_Cancellation(temp));
                 Run("Two failures on the way to a catalog are both told", () => Acquire_TellsBothReasons(temp));
+                Run("RankedList puts a later item before its equals, never before a lower rank", () => RankedList_Order());
                 Run("FolderSweep keeps exactly the named files and their .meta files", () => FolderSweep_KeepsOnlyNamed(temp));
             }
             finally
@@ -1040,6 +1041,28 @@ namespace PFound.ContentDelivery.Core.Tests
 
             public Task DownloadToFileAsync(string url, string destinationPath, CancellationToken cancellationToken = default) =>
                 throw new NotSupportedException();
+        }
+
+        private static void RankedList_Order()
+        {
+            var line = new RankedList<string>();
+            line.Add("last", 9);
+            line.Add("project", 1);
+            line.Add("server", 5);
+            line.Add("newer server", 5);
+            line.Add("first", 0);
+            AssertEqual("first, project, newer server, server, last", string.Join(", ", line), "by rank, a later one before its equals");
+
+            Assert(line.Remove("project"), "it was there");
+            Assert(!line.Remove("project"), "and is not any more");
+            line.Add("project again", 1);
+            AssertEqual("first, project again, newer server, server, last", string.Join(", ", line), "an item that comes back goes to its rank");
+            AssertEqual("project again", line[1], "readable by index");
+            AssertEqual(5, line.Count, "none is lost");
+
+            line.Clear();
+            line.Add("only", 3);
+            AssertEqual("only", string.Join(", ", line), "empty after a clear");
         }
 
         private static void FolderSweep_KeepsOnlyNamed(string root)

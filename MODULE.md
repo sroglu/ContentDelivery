@@ -63,7 +63,7 @@ All shipped assemblies are `autoReferenced: false` — a consumer references the
 
 **`PFound.ContentDelivery` (Runtime)**
 - `AssetManager` — static, process-wide async resolution + a ref-counted asset cache over the source chain.
-- `IAssetSource` — the resolve seam; `ResourcesAssetSource` is the built-in fallback.
+- `IAssetSource` — the resolve seam; `ResourcesAssetSource` is the built-in fallback. `AssetSourcePlace` — where a source stands in the chain (§4).
 - `RemoteBundleAssetSource` — the primary source: resolves through the catalog, provisions and loads bundles, phased preload.
 - `ContentCatalogService` — app-owned singleton for *synchronous* catalog-driven load/instantiate. **Dormant synchronous featureset-parity capability**: all runtime loading is async (`AssetManager` / `RemoteBundleAssetSource`); no production code uses the sync service.
 - `RemoteCatalogResolver` (+ `CatalogResolveResult`) — the shared, fail-soft catalog resolution: the newest catalog the app can get, and the one inside of the app when that fails (see §2; does NOT init the sync service). Both the async runtime and the sync service route through it.
@@ -123,7 +123,8 @@ AsyncAssetLoadHandle<T> LoadAssetAsync<T>(UnmanagedAssetAddress[, AssetLoaderId]
 UniTask<T>              InstantiateAsync<T>(AssetAddress[, AssetLoaderId]);
 void UnloadAsset(AssetAddress[, AssetLoaderId]);
 void Destroy(Object instance);
-void RegisterSource(IAssetSource);      // inserts at the FRONT (index 0) — highest priority
+void RegisterSource(IAssetSource);      // as content: in the editor after the open project (§4)
+void RegisterSource(IAssetSource, AssetSourcePlace);   // Override / Project / Content / Fallback
 bool UnregisterSource(IAssetSource);
 bool IsAssetLoaded(AssetAddress);
 int  RefCountFor(AssetAddress, AssetLoaderId);
@@ -349,7 +350,7 @@ Call from your bootstrap flow (a startup MonoBehaviour `Awake` / an async init s
 
 ```csharp
 // Remote bundles + CDN, catalog from StreamingAssets by default.
-// Registers a RemoteBundleAssetSource at the FRONT of the source chain.
+// Registers a RemoteBundleAssetSource as the content of the app (§4).
 RemoteBundleAssetSource source = await ContentDeliveryBootstrap.InitializeAsync(
     remoteBaseUrl: "https://cdn.example.com/game");
 
@@ -370,16 +371,19 @@ The `IContentHasher` you pass must match the hasher the catalog was **built** wi
 
 ### 4. The IAssetSource chain (resolution order)
 
-`AssetManager` resolves an address by walking an ordered `List<IAssetSource>` and taking the first
+`AssetManager` resolves an address by asking its sources one after the other and taking the first
 non-null result; a `null` from a source lets the next one try, and a miss is never cached (stays
-retryable). `RegisterSource` inserts at index 0 (front), so the **most recently registered source has
-the highest priority**:
+retryable). `AssetManager` alone decides the order, by the **place** a source is registered for
+(`AssetSourcePlace`), not by the time:
 
 ```
-[ EditorAssetSource ]      ← editor fast-path only, front-most when on (§5)
-[ RemoteBundleAssetSource ]← primary; registered by ContentDeliveryBootstrap.InitializeAsync
-[ ResourcesAssetSource ]   ← built-in fallback, always last (Resources.LoadAsync by address)
+Override  ← tools and tests that swap or slow down single assets; nobody in an app
+Project   ← EditorAssetSource, the open project, while the editor fast-path is on (§5)
+Content   ← RemoteBundleAssetSource (ContentDeliveryBootstrap), and every source registered without a place
+Fallback  ← ResourcesAssetSource, built in (Resources.LoadAsync by address)
 ```
+
+Of two sources in the same place the one registered later is asked first.
 
 `RemoteBundleAssetSource` resolves through the `Catalog`, provisions the owning bundle **and its full
 dependency closure** (`GetBundleClosure`, dependencies-first) via `BundleProvisioner`
@@ -396,9 +400,10 @@ assertion. Load the `GameObject` and take the component from the instance.
 
 `EditorFastPathMode` (`[InitializeOnLoad]`, toggle at `PFound/Content Delivery/Editor Fast-Path
 (project assets)`, `Enabled` persisted in `EditorPrefs`, default **on**) registers an
-`EditorAssetSource` (built from `EditorAddressMap.Build()`) at the front of the chain, so Play mode
-loads live project assets instead of yesterday's built bundles. It re-syncs on domain load, on
-entering Play, and on toggle. Turn it **off** to validate the true built-bundle path before shipping.
+`EditorAssetSource` (built from `EditorAddressMap.Build()`) for the place `Project`, so Play mode
+loads live project assets instead of yesterday's built bundles, also when the app registers its content
+later. It re-syncs on domain load, on entering Play, and on toggle. Turn it **off** to validate the true
+built-bundle path before shipping.
 
 ## File Structure
 
@@ -422,11 +427,12 @@ ContentDelivery/
 │  │  ├─ IDownloadTransport.cs · ContentDeliveryExceptions.cs
 │  │  ├─ IContentHasher.cs · ContentHash.cs      # Sha256ContentHasher (Core default)
 │  │  ├─ FolderSweep.cs              # a folder holds exactly the named files (the package inside of the app)
+│  │  ├─ RankedList.cs               # a list in the order of a rank (the source chain)
 │  │  └─ PFound.ContentDelivery.Core.asmdef
 │  └─ Tests/                         # standalone csc/mono runner (Program.cs)
 ├─ Runtime/                          # PFound.ContentDelivery — the Unity layer
 │  ├─ AssetManager.cs · AssetLoader.cs · AssetLoaderId.cs
-│  ├─ AsyncAssetLoadHandle.cs · IAssetSource.cs (+ ResourcesAssetSource)
+│  ├─ AsyncAssetLoadHandle.cs · IAssetSource.cs (+ ResourcesAssetSource) · AssetSourcePlace.cs
 │  ├─ RemoteBundleAssetSource.cs · LoadedBundleRegistry.cs · IBundleMemorySource.cs
 │  ├─ ContentSceneLoader.cs          # scene-from-bundle load (SceneBundleTicket, LoadedContentScene)
 │  ├─ SpriteAtlasBinder.cs           # late-bind bundle-packed SpriteAtlases (atlasRequested)

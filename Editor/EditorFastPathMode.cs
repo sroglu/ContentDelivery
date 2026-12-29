@@ -4,8 +4,9 @@ namespace PFound.ContentDelivery.Editor
 {
     /// <summary>
     /// Toggle + bootstrap for the editor fast-path. When ON (the default), an <see cref="EditorAssetSource"/> is
-    /// registered ahead of the bundle source so loads resolve to live project assets — fast iteration, and the fix
-    /// for the stale-bundle play-mode trap (Play loading yesterday's built bundles while the project moved on).
+    /// registered for <see cref="AssetSourcePlace.Project"/>, ahead of every bundle source, so loads resolve to live
+    /// project assets — fast iteration, and the fix for the stale-bundle play-mode trap (Play loading yesterday's built
+    /// bundles while the project moved on).
     /// Turn it OFF to validate the true built-bundle path before shipping. The mode is persisted in
     /// <see cref="EditorPrefs"/>; the source is (re)synced on domain load, on entering Play, and when toggled.
     /// </summary>
@@ -63,7 +64,7 @@ namespace PFound.ContentDelivery.Editor
             if (!Enabled) return;
 
             s_registered = new EditorAssetSource(EditorAddressMap.Build());
-            AssetManager.RegisterSource(s_registered);
+            AssetManager.RegisterSource(s_registered, AssetSourcePlace.Project);
         }
     }
 }

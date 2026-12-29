@@ -15,13 +15,15 @@ namespace PFound.ContentDelivery.Tests
     {
         public readonly Dictionary<string, Object> Map = new Dictionary<string, Object>();
         public readonly List<string> Released = new List<string>();
+        public UniTask Gate = UniTask.CompletedTask; // every load waits for it
         public int LoadCalls;
 
-        public UniTask<T> LoadAsync<T>(AssetAddress address) where T : Object
+        public async UniTask<T> LoadAsync<T>(AssetAddress address) where T : Object
         {
             LoadCalls++;
+            await Gate;
             Map.TryGetValue(address.Value, out var asset);
-            return UniTask.FromResult(asset as T);
+            return asset as T;
         }
 
         public void Release(AssetAddress address) => Released.Add(address.Value);
