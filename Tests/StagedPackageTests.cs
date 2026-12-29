@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using System.Linq;
 using NUnit.Framework;
+using UnityEditor;
 using UnityEngine;
 using PFound.ContentDelivery.Core;
 using PFound.ContentDelivery.Editor;
@@ -116,6 +117,24 @@ namespace PFound.ContentDelivery.Tests
 
             Assert.Throws<FileNotFoundException>(() => CatalogEditorBuildRunner.StagePackage(
                 report, new Catalog(Array.Empty<CatalogBundle>(), Array.Empty<CatalogAsset>()), _config, _inside));
+        }
+
+        [Test]
+        public void ConfigUnloadedByTheBundleBuild_IsTakenFromItsFileAgain()
+        {
+            const string path = "Assets/__pf_cd_staged_config.asset";
+            AssetDatabase.CreateAsset(_config, path);
+            try
+            {
+                _config.OfflineBuild = true; // as a script does it, Unity does not know that the config has changed
+                var config = _config;
+                CatalogEditorBuildRunner.KeepThrough(ref config, () => { Resources.UnloadAsset(_config); return 0; });
+
+                Assert.IsTrue(!_config, "the step has unloaded it, so this is the case");
+                Assert.IsTrue(config, "it is there again");
+                Assert.IsTrue(config.OfflineBuild, "and says what the build started with");
+            }
+            finally { AssetDatabase.DeleteAsset(path); }
         }
     }
 }

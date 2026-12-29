@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.IO;
 using UnityEditor;
@@ -72,13 +73,9 @@ namespace PFound.ContentDelivery.Editor
             // online builds keep the LZMA transfer form the runtime decompresses into its cache.
             var compression = config.OfflineBuild ? BundleCompression.None : BundleCompression.Lzma;
 
-            // The bundle build can unload every asset that only a local variable holds, the config too (seen in batch mode).
-            // It would be a destroyed object afterwards, so it is taken from its file again. Saved before, the file says
-            // what this build started with.
-            string configPath = AssetDatabase.GetAssetPath(config);
-            AssetDatabase.SaveAssetIfDirty(config);
-            var report = BundleBuildPipeline.Build(groups, OutputDirectory, config.BuildPlatform.ToBuildTarget(), hasher: null, compression: compression);
-            if (!config) config = AssetDatabase.LoadAssetAtPath<CatalogEditorConfig>(configPath);
+            BuildTarget target = config.BuildPlatform.ToBuildTarget();
+            var report = KeepThrough(ref config, () =>
+                BundleBuildPipeline.Build(groups, OutputDirectory, target, hasher: null, compression: compression));
 
             // Offline forces every bundle Local (the offline catalog has zero remote entries); otherwise the
             // pipeline's catalog passes through.
@@ -100,6 +97,22 @@ namespace PFound.ContentDelivery.Editor
             string mode = config.Mode == BuildMode.Production ? "prod" : "dev";
             Debug.Log($"[ContentDelivery] Built {report.BundleCount} bundle(s) [{groups.Count} group(s), {mode}, {(config.OfflineBuild ? "OFFLINE" : "online")}] → embedded {config.PlatformFolder()}.");
             return report;
+        }
+
+        /// <summary>
+        /// Runs <paramref name="step"/> and hands <paramref name="config"/> back as it was before. A bundle build can unload
+        /// every asset that only a local variable holds, the config too (seen in batch mode), and leaves a destroyed object.
+        /// So the config is taken from its file again. The file is written first, because a script may have changed the
+        /// config in memory only: an offline build would go on as an online one.
+        /// </summary>
+        internal static T KeepThrough<T>(ref CatalogEditorConfig config, Func<T> step)
+        {
+            string path = AssetDatabase.GetAssetPath(config);
+            EditorUtility.SetDirty(config);
+            AssetDatabase.SaveAssetIfDirty(config);
+            T result = step();
+            if (!config) config = AssetDatabase.LoadAssetAtPath<CatalogEditorConfig>(path);
+            return result;
         }
 
         /// <summary>Publishes the online (remote) portion of a prior build via an app-provided uploader.</summary>
