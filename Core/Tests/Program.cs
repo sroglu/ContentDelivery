@@ -598,8 +598,12 @@ namespace PFound.ContentDelivery.Core.Tests
 
         // ---- harness -----------------------------------------------------------------------------
 
+        // What never ends is a failure too. Without a limit the run would stand still and say nothing.
+        private static readonly TimeSpan s_longestWait = TimeSpan.FromSeconds(60);
+
         private static T Wait<T>(Task<T> task)
         {
+            if (Task.WaitAny(new Task[] { task }, s_longestWait) < 0) throw new TimeoutException("it does not end");
             try { return task.GetAwaiter().GetResult(); }
             catch (AggregateException e) when (e.InnerException != null) { throw e.InnerException; }
         }
@@ -912,7 +916,8 @@ namespace PFound.ContentDelivery.Core.Tests
                 try
                 {
                     Task<T> task = start();
-                    while (!task.IsCompleted)
+                    var clock = System.Diagnostics.Stopwatch.StartNew();
+                    while (!task.IsCompleted && clock.Elapsed < s_longestWait)
                         if (loop._waiting.TryTake(out var next, 5)) next.Call(next.State);
                     return Program.Wait(task);
                 }
