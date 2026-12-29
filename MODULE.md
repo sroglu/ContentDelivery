@@ -336,6 +336,9 @@ inside of the app first (`EmbeddedCatalogReader`) and then asks the server which
 | No answer, no such file or a damaged file | The one inside of the app, with a warning that says what happened |
 | One of these, and the app has no catalog inside | Nothing: the result is a failure with the reason |
 
+The pointer of the server may only name a file, never a path: the app looks for that file in its cache and
+writes it there. A pointer with a path (`../save.dat`) counts as one that names no catalog.
+
 A damaged file is never kept in the cache. A damaged catalog inside of the app counts as "not there". Every
 miss inside of the app is a warning with the path.
 

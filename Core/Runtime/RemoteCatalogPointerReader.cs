@@ -14,8 +14,8 @@ namespace PFound.ContentDelivery.Core
         /// <summary>The catalog file name (with extension) the pointer advertises; null when unresolved.</summary>
         public readonly string CatalogFileName;
 
-        /// <summary>Why the server names no catalog (no answer, no such file, nothing in it). Null when it names one, and
-        /// when there was no server to ask.</summary>
+        /// <summary>Why the server names no catalog (no answer, no such file, nothing in it, a path instead of a name). Null
+        /// when it names one, and when there was no server to ask.</summary>
         public readonly string Error;
 
         public RemoteCatalogPointer(bool resolved, string catalogFileName, string error = null)
@@ -57,10 +57,9 @@ namespace PFound.ContentDelivery.Core
 
             try
             {
-                byte[] bytes = await _transport.DownloadBytesAsync(url, cancellationToken);
-                return TryParseCatalogFileName(Encoding.UTF8.GetString(bytes), out string name)
-                    ? new RemoteCatalogPointer(true, name)
-                    : new RemoteCatalogPointer(false, null, "'" + url + "' names no catalog");
+                string named = ReadEntry(Encoding.UTF8.GetString(await _transport.DownloadBytesAsync(url, cancellationToken)));
+                if (IsFileName(named)) return new RemoteCatalogPointer(true, named);
+                return new RemoteCatalogPointer(false, null, "'" + url + "' names no catalog" + (named.Length == 0 ? "" : ", '" + named + "' is no file name"));
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
@@ -76,12 +75,25 @@ namespace PFound.ContentDelivery.Core
         /// <summary>
         /// Reads the <see cref="AssetBundleLayout.CatalogFileNameKey"/> value out of a line-oriented key=value pointer
         /// document (blank lines and <c>#</c>/<c>!</c> comment lines skipped; the first <c>=</c> or <c>:</c> divides key
-        /// from value). Pure — the network-free half of the fetch.
+        /// from value). False without such a value, and when it is a path: the app looks for the file in its cache and
+        /// writes it there, and what comes from the network must not lead to another folder. Pure — the network-free half
+        /// of the fetch.
         /// </summary>
         public static bool TryParseCatalogFileName(string pointerText, out string catalogFileName)
         {
-            catalogFileName = null;
-            if (string.IsNullOrEmpty(pointerText)) return false;
+            string named = ReadEntry(pointerText);
+            catalogFileName = IsFileName(named) ? named : null;
+            return catalogFileName != null;
+        }
+
+        // The colon is for a drive, "C:file" on Windows.
+        private static bool IsFileName(string name) =>
+            name.Length > 0 && name != "." && name != ".." && name.IndexOfAny(new[] { '/', '\\', ':' }) < 0;
+
+        // Empty when the text names nothing.
+        private static string ReadEntry(string pointerText)
+        {
+            if (string.IsNullOrEmpty(pointerText)) return string.Empty;
 
             foreach (var rawLine in pointerText.Split('\n'))
             {
@@ -92,14 +104,9 @@ namespace PFound.ContentDelivery.Core
                 if (divider <= 0) continue;
 
                 string key = line.Substring(0, divider).Trim();
-                if (!string.Equals(key, AssetBundleLayout.CatalogFileNameKey, StringComparison.Ordinal)) continue;
-
-                string value = line.Substring(divider + 1).Trim();
-                if (value.Length == 0) return false;
-                catalogFileName = value;
-                return true;
+                if (string.Equals(key, AssetBundleLayout.CatalogFileNameKey, StringComparison.Ordinal)) return line.Substring(divider + 1).Trim();
             }
-            return false;
+            return string.Empty;
         }
 
         private static int FindDivider(string line)

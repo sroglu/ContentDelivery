@@ -68,11 +68,13 @@ namespace PFound.ContentDelivery.Core.Tests
                 Run("CatalogCodec says of every damaged file that it is damaged", () => CatalogCodec_DamagedFile());
                 Run("A catalog name says its version, whatever its game and its hash look like", () => CatalogName_SaysItsVersion());
                 Run("A catalog is newer by the version of the app first, then by its number", () => CatalogName_Order());
+                Run("A pointer names a file in its folder and never a path", () => Pointer_NamesNoPath());
                 Run("Newest catalog is downloaded, then opened from the cache", () => Acquire_DownloadsThenOpensCached(temp));
                 Run("Newest catalog is the one inside of the app: nothing is downloaded", () => Acquire_EmbeddedIsNewest(temp));
                 Run("No answer, no file or a damaged file open the catalog inside of the app and say why", () => Acquire_FallsBackToEmbedded(temp));
                 Run("The same failures stay failures when the app has no catalog inside", () => Acquire_FailsWithoutEmbedded(temp));
                 Run("A damaged catalog in the cache is not used and fetched again at the next start", () => Acquire_DamagedCacheHeals(temp));
+                Run("A pointer with a path opens the catalog inside of the app and touches no file", () => Acquire_PathInPointer(temp));
                 Run("Without a server address the catalog inside of the app opens and nobody is asked", () => Acquire_WithoutServer(temp));
                 Run("A catalog older than the app is not taken, a newer one is", () => Acquire_OlderThanApp(temp));
                 Run("A server that names no catalog is not asked for one", () => Acquire_ServerNamesNone(temp));
@@ -886,6 +888,27 @@ namespace PFound.ContentDelivery.Core.Tests
                     AssertEqual(Math.Sign(i.CompareTo(k)), Math.Sign(ascending[i].CompareTo(ascending[k])), ascending[i] + " against " + ascending[k]);
         }
 
+        private static void Pointer_NamesNoPath()
+        {
+            string key = AssetBundleLayout.CatalogFileNameKey + "=";
+            foreach (string name in new[] { NewerName, "catalog_v42.json", "catalog..old.lzma", ".hidden" })
+            {
+                Assert(RemoteCatalogPointerReader.TryParseCatalogFileName("# of today\n" + key + name + "\n", out string read), "a file name: " + name);
+                AssertEqual(name, read, "as it stands there");
+            }
+
+            // None of them is the name of a file, and most of them lead to another folder, some only on Windows.
+            foreach (string path in new[] { "../../save.dat", "..\\..\\save.dat", "/etc/hosts", "Android/" + NewerName, "C:save.dat", "..", ".", "" })
+            {
+                Assert(!RemoteCatalogPointerReader.TryParseCatalogFileName(key + path, out string read), "not a file name: " + path);
+                AssertEqual(null, read, "nothing that a caller could take for one");
+
+                var pointer = Wait(new RemoteCatalogPointerReader(ServerNaming(path)).TryReadPointerAsync("https://cdn", "Android"));
+                Assert(!pointer.Resolved && pointer.CatalogFileName == null, "such a pointer names no catalog: " + path);
+                Assert(pointer.Error.Contains("names no catalog") && pointer.Error.Contains(path), "and says what it names, but it says '" + pointer.Error + "'");
+            }
+        }
+
         /// <summary>A server whose pointer names this catalog. The catalog itself is only there when the test puts it.</summary>
         private static FakeTransport ServerNaming(string catalog)
         {
@@ -1010,6 +1033,32 @@ namespace PFound.ContentDelivery.Core.Tests
             var next = Acquire(server, cache);
             AssertEqual("newer", next.Catalog.ContentHash, "the next start has the newest one");
             AssertEqual(CatalogSource.Download, next.Source, "fetched again");
+        }
+
+        private static void Acquire_PathInPointer(string root)
+        {
+            foreach (string shipped in new[] { ShippedName, null })
+            {
+                var folder = Fresh(root);
+                var cache = Path.Combine(folder, "AssetBundles", "Android");
+                Directory.CreateDirectory(cache);
+                var save = Path.Combine(folder, "save.dat");
+                File.WriteAllText(save, "the stickers of the player");
+
+                foreach (string path in new[] { "../../save.dat", "../../evil.lzma", save })
+                {
+                    var server = ServerNaming(path);
+                    server.Put(ServerFolder + path, CatalogFile("evil"));
+
+                    var opened = Acquire(server, cache, shipped);
+                    if (shipped == null) Assert(opened.Catalog == null && opened.Problem.Contains("names no catalog"), "nothing opens: " + path);
+                    else AssertShippedOpens(opened, "names no catalog", path);
+                    AssertEqual(1, server.Calls, "only the pointer is asked for: " + path);
+                }
+
+                AssertEqual("the stickers of the player", File.ReadAllText(save), "a file outside of the cache is not touched");
+                AssertEqual(1, Directory.GetFiles(folder).Length, "and none is written there");
+            }
         }
 
         private static void Acquire_WithoutServer(string root)
