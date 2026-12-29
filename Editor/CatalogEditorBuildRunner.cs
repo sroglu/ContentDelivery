@@ -140,10 +140,6 @@ namespace PFound.ContentDelivery.Editor
             string embeddedDir = report.StreamingAssetsDirectory;
             Directory.CreateDirectory(embeddedDir);
 
-            // Offline there is no server, so the catalog says of every bundle that it ships with the app.
-            if (config.OfflineBuild)
-                foreach (var bundle in catalog.AllBundles) bundle.Local = true;
-
             // ONE catalog file, produced HERE — the single catalog-file producer for the whole pipeline. PFound binary
             // form, LZMA-compressed, named with its content hash last: catalog_<gameId>_v<ver>_b<build>_<dev|prod>_<hash>.lzma.
             // The SAME bytes go to the embedded package AND (online) the publish/CDN dir, so no .json catalog exists
@@ -151,15 +147,13 @@ namespace PFound.ContentDelivery.Editor
             byte[] stored = CompressionCodecs.Default.Compress(CatalogBinary.Write(catalog));
             string catalogFileName = config.CatalogFileName(new XxHash3ContentHasher().Compute(stored));
 
-            // Offline every bundle ships with the app, online only the Local ones, which the pipeline has put here already.
             var package = new HashSet<string> { catalogFileName, AssetBundleLayout.EmbeddedCatalogPointerFileName };
             foreach (var entry in report.Bundles)
             {
-                if (!entry.Local && !config.OfflineBuild) continue;
+                if (!entry.Local) continue; // offline there is none like that
 
                 string inside = Path.Combine(embeddedDir, entry.Hash);
-                if (!entry.Local) File.Copy(Path.Combine(report.PublishDirectory, entry.Hash), inside, true);
-                else if (!File.Exists(inside)) throw new FileNotFoundException($"The Local bundle '{entry.Name}' is not inside of the app: '{inside}'.", inside);
+                if (!File.Exists(inside)) throw new FileNotFoundException($"The Local bundle '{entry.Name}' is not inside of the app: '{inside}'.", inside);
                 package.Add(entry.Hash);
             }
 

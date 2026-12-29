@@ -49,21 +49,21 @@ namespace PFound.ContentDelivery.Tests
         private static string[] FilesIn(string folder) =>
             Directory.GetFileSystemEntries(folder).Select(Path.GetFileName).ToArray();
 
-        // One bundle that ships and one for the server, where the pipeline puts them.
+        // A Local bundle and a Remote one, where the pipeline puts them. Offline it makes both of them Local.
         private void Stage(bool offline)
         {
             File.WriteAllText(Path.Combine(_inside, "local"), "local");
-            File.WriteAllText(Path.Combine(_publish, "remote"), "remote");
+            File.WriteAllText(Path.Combine(offline ? _inside : _publish, "remote"), "remote");
             _config.OfflineBuild = offline;
 
             var report = Report(
                 new BundleReportEntry { Name = "a", Hash = "local", Local = true },
-                new BundleReportEntry { Name = "b", Hash = "remote", Local = false });
+                new BundleReportEntry { Name = "b", Hash = "remote", Local = offline });
             var catalog = new Catalog(
                 new[]
                 {
                     new CatalogBundle { Name = "a", Hash = "local", Local = true, SizeBytes = 5 },
-                    new CatalogBundle { Name = "b", Hash = "remote", Local = false, SizeBytes = 6 },
+                    new CatalogBundle { Name = "b", Hash = "remote", Local = offline, SizeBytes = 6 },
                 },
                 Array.Empty<CatalogAsset>());
             CatalogEditorBuildRunner.StagePackage(report, catalog, _config);
@@ -107,12 +107,10 @@ namespace PFound.ContentDelivery.Tests
             }
         }
 
-        [TestCase(true, false)]
-        [TestCase(true, true)]
-        [TestCase(false, true)]
-        public void MissingBundle_StopsTheBuild(bool local, bool offline)
+        [Test]
+        public void MissingBundle_StopsTheBuild([Values] bool offline)
         {
-            var report = Report(new BundleReportEntry { Name = "a", Hash = "never_written", Local = local });
+            var report = Report(new BundleReportEntry { Name = "a", Hash = "never_written", Local = true });
             _config.OfflineBuild = offline;
 
             var stop = Assert.Throws<FileNotFoundException>(() => CatalogEditorBuildRunner.StagePackage(
