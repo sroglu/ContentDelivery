@@ -66,7 +66,7 @@ All shipped assemblies are `autoReferenced: false` — a consumer references the
 - `IAssetSource` — the resolve seam; `ResourcesAssetSource` is the built-in fallback.
 - `RemoteBundleAssetSource` — the primary source: resolves through the catalog, provisions and loads bundles, phased preload.
 - `ContentCatalogService` — app-owned singleton for *synchronous* catalog-driven load/instantiate. **Dormant synchronous featureset-parity capability**: all runtime loading is async (`AssetManager` / `RemoteBundleAssetSource`); no production code uses the sync service.
-- `RemoteCatalogResolver` (+ `CatalogResolveResult`) — the shared, fail-soft remote→cache→embedded catalog resolution (decode only; does NOT init the sync service). Both the async runtime and the sync service route through it.
+- `RemoteCatalogResolver` (+ `CatalogResolveResult`) — the shared, fail-soft catalog resolution: the newest catalog the app can get, and the one inside of the app when that fails (see §2; does NOT init the sync service). Both the async runtime and the sync service route through it.
 - `AssetLoader : IDisposable` — owner-scoped handle that releases everything it took on `Dispose`.
 - `AssetLoaderId` — per-owner ref-count key (`FixedString64Bytes`); `Global` for un-owned calls.
 - `AsyncAssetLoadHandle<T>` — allocation-free awaitable/pollable value handle; carries `Release()`.
@@ -97,8 +97,9 @@ All shipped assemblies are `autoReferenced: false` — a consumer references the
 - `RemoteContentConfig` — (origin, platform folder, catalog file name) coordinates; `IsOffline`, `IsUsable`, URL resolvers.
 - `ContentEnvironments` — dev/staging/prod → CDN origin selection.
 - `IContentHasher` — `Sha256ContentHasher` (Core default) / `XxHash3ContentHasher` (runtime/build default); `ContentHash`.
-- `CatalogCodec` — decodes catalog bytes (binary or JSON); `CatalogAcquisitionPlan` / `CatalogSource` — embedded-vs-cached-vs-download decision.
-- `RemoteCatalogPointerReader` (`RemoteCatalogPointer`), `AssetBundleLayout`.
+- `CatalogCodec` — decodes catalog bytes (binary or JSON); damaged bytes are always a `ContentDeliveryException`.
+- `CatalogAcquirer` (`AcquiredCatalog`) — opens the newest catalog, with the one inside of the app as the fallback (the decisions behind `RemoteCatalogResolver`); `CatalogAcquisitionPlan` / `CatalogSource` — embedded-vs-cached-vs-download decision.
+- `RemoteCatalogPointerReader` (`RemoteCatalogPointer`: the name, or `Error` = why there is none), `AssetBundleLayout`.
 
 **`PFound.ContentDelivery.Editor`**
 - `AssetGroup` (`AssetEntry`, `DistributionMode`, `BundlePackingMode`) — authored content unit.
@@ -149,14 +150,14 @@ void Dispose();   // destroys its instances, then releases every address it stil
 **Shared catalog resolution — `RemoteCatalogResolver` (static):**
 ```csharp
 static UniTask<CatalogResolveResult> ResolveAsync(RemoteContentConfig, ContentServiceOptions, CancellationToken = default);
-// fail-soft embedded → cached → download; decode only, does NOT init the sync service.
+// fail-soft: the newest catalog, else the one inside of the app + a warning (§2); does NOT init the sync service.
 // CatalogResolveResult: bool Success; Catalog Catalog; CatalogSource Source; string Error.
 ```
 
 **Sync loads — `ContentCatalogService` (`Current` singleton, dormant parity capability):**
 ```csharp
 static ContentCatalogService Initialize(string catalogFileNameNoExt, Catalog, ContentServiceOptions);
-static UniTask<CatalogLoadResult> AcquireCatalogAsync(RemoteContentConfig, ContentServiceOptions, CancellationToken); // fail-soft embedded → cached → download (routes through RemoteCatalogResolver)
+static UniTask<CatalogLoadResult> AcquireCatalogAsync(RemoteContentConfig, ContentServiceOptions, CancellationToken); // fail-soft (routes through RemoteCatalogResolver)
 UniTask<CatalogContentResult>     DownloadCatalogContentAsync(RemoteContentConfig, IProgress<SchedulerProgress>, CancellationToken);
 T          LoadAsset<T>(AssetAddress, int count = 1) where T : Object;   // blocks; null on a clean miss
 void       Unload(AssetAddress);
@@ -176,7 +177,7 @@ static UniTask<RemoteBundleAssetSource> InitializeAsync(
     ContentEnvironments environments, /* …same optionals… */);   // env-selected CDN origin
 static UniTask<ContentDeliveryInitResult> InitializeWithFallbackAsync(
     RemoteContentConfig remoteConfig, ContentServiceOptions options = null, CancellationToken = default);
-// async, fail-soft boot: resolves the catalog (embedded → cached → download) then registers the source +
+// async, fail-soft boot: resolves the catalog (RemoteCatalogResolver) then registers the source +
 // installs runtime wiring; returns { Success, RemoteBundleAssetSource Source, CatalogSource Origin, Error }
 // so a consumer never touches the sync ContentCatalogService.
 ```
@@ -307,8 +308,21 @@ upload. A stale-catalog sweep keeps exactly one catalog in the embedded folder.
 
 **Pointer-driven resolution** (embedded + remote): each staged catalog is named by a pointer file, so the
 runtime never predicts the hash-stamped name — `embedded-catalog-pointer.txt` (StreamingAssets) and
-`remote-catalog-pointer.txt` (publish/CDN, uploaded LAST). `RemoteCatalogResolver` reads the remote
-pointer to discover the current catalog; `EmbeddedCatalogReader` reads the embedded one.
+`remote-catalog-pointer.txt` (publish/CDN, uploaded LAST). `RemoteCatalogResolver` reads the catalog
+inside of the app first (`EmbeddedCatalogReader`) and then asks the server which one is the newest
+(`CatalogAcquirer`):
+
+| What happens | What opens |
+| --- | --- |
+| There is no server address | The catalog inside of the app. Nobody is asked |
+| The server names the one inside of the app | That one. Nothing is downloaded |
+| The server names another one | The other one, from the cache or from the server |
+| The server names one that is older than the app | The one inside of the app, with a warning |
+| No answer, no such file or a damaged file | The one inside of the app, with a warning that says what happened |
+| One of these, and the app has no catalog inside | Nothing: the result is a failure with the reason |
+
+A damaged file is never kept in the cache. A damaged catalog inside of the app counts as "not there". Every
+miss inside of the app is a warning with the path.
 
 Cache path lives in `ContentDeliveryPaths` (`DefaultCacheDirectory` =
 `persistentDataPath/PFoundContent/cache`). (The old `CatalogFileName = "catalog.json"` const was removed
@@ -334,8 +348,8 @@ handle.Release();
 
 An overload takes a `ContentEnvironments` for env-selected origins. For app-owned catalog control,
 `ContentCatalogService.Initialize(name, catalog, options)` (you deserialize the `Catalog`), or
-`ContentCatalogService.AcquireCatalogAsync(remoteConfig, options)` (fail-soft embedded → cached →
-download), then `DownloadCatalogContentAsync(...)` to provision remote bundles up front.
+`ContentCatalogService.AcquireCatalogAsync(remoteConfig, options)` (fail-soft, §2), then
+`DownloadCatalogContentAsync(...)` to provision remote bundles up front.
 
 The `IContentHasher` you pass must match the hasher the catalog was **built** with (default
 `XxHash3ContentHasher`).
@@ -383,6 +397,7 @@ ContentDelivery/
 │  │  ├─ DownloadSpeedMeter.cs       # Good/Bad throughput classification + transition events
 │  │  ├─ DeferredUnloadQueue.cs      # frame-delayed release queue (grace window before unload)
 │  │  ├─ CatalogContentDownloader.cs # download all missing remote bundles for a catalog
+│  │  ├─ CatalogAcquirer.cs          # opens the newest catalog, falls back to the one inside of the app
 │  │  ├─ CatalogAcquisitionPlan.cs   # embedded vs cached vs download decision (CatalogSource)
 │  │  ├─ RemoteContentConfig.cs · ContentEnvironments.cs · AssetBundleLayout.cs
 │  │  ├─ RemoteCatalogPointerReader.cs

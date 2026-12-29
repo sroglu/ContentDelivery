@@ -1,5 +1,4 @@
 using System;
-using System.Text;
 using System.Threading;
 using Cysharp.Threading.Tasks;
 using PFound.ContentDelivery.Core;
@@ -76,13 +75,14 @@ namespace PFound.ContentDelivery
             if (catalogUrl != null)
             {
                 byte[] bytes = await transport.DownloadBytesAsync(catalogUrl).AsUniTask();
-                catalog = CatalogCodec.Decode(bytes, b => CatalogJson.Parse(Encoding.UTF8.GetString(b)));
+                catalog = CatalogCodec.Decode(bytes, CatalogJson.ParseUtf8);
             }
             else
             {
                 var embedded = await EmbeddedCatalogReader.TryReadEmbeddedCatalogAsync();
                 if (!embedded.Found)
-                    throw new ContentDeliveryException("No embedded catalog found — run App Build to stage the content package.");
+                    throw new ContentDeliveryException(
+                        "No embedded catalog found — run App Build to stage the content package: " + embedded.Problem);
                 catalog = embedded.Catalog;
             }
 
@@ -115,11 +115,10 @@ namespace PFound.ContentDelivery
         }
 
         /// <summary>
-        /// Async, fail-soft boot with catalog fallback: resolves the catalog named by <paramref name="remoteConfig"/>
-        /// the cheapest way — embedded if it matches, else cached, else downloaded (via
-        /// <see cref="RemoteCatalogResolver.ResolveAsync"/>) — and on success registers a
-        /// <see cref="RemoteBundleAssetSource"/> over it and installs the engine-lifecycle wiring. On a network/IO
-        /// failure it returns an unsuccessful result carrying the message instead of throwing, so a consumer never
+        /// Async, fail-soft boot with catalog fallback: opens the newest catalog the app can get, and the one inside of
+        /// the app when that fails (via <see cref="RemoteCatalogResolver.ResolveAsync"/>), registers a
+        /// <see cref="RemoteBundleAssetSource"/> over it and installs the engine-lifecycle wiring. When there is no
+        /// catalog at all it returns an unsuccessful result carrying the reason instead of throwing, so a consumer never
         /// has to touch the dormant sync <see cref="ContentCatalogService"/>.
         /// </summary>
         public static async UniTask<ContentDeliveryInitResult> InitializeWithFallbackAsync(

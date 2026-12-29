@@ -15,12 +15,15 @@ namespace PFound.ContentDelivery
         public readonly Catalog Catalog;
         /// <summary>The embedded catalog's file name (from the pointer) — used to decide embedded-matches-required.</summary>
         public readonly string FileName;
+        /// <summary>Which file could not be used, and why. Null when the catalog was found.</summary>
+        public readonly string Problem;
 
-        public EmbeddedCatalogResult(bool found, Catalog catalog, string fileName)
+        public EmbeddedCatalogResult(bool found, Catalog catalog, string fileName, string problem = null)
         {
             Found = found;
             Catalog = catalog;
             FileName = fileName;
+            Problem = problem;
         }
 
         public static readonly EmbeddedCatalogResult NotFound = new EmbeddedCatalogResult(false, null, null);
@@ -33,54 +36,54 @@ namespace PFound.ContentDelivery
     /// file, then that catalog's bytes are read and decoded via <see cref="CatalogCodec"/> (PFound binary/JSON,
     /// optionally LZMA — see the catalog-format decision). Platform-safe: on platforms whose StreamingAssets is a
     /// jar/URL (Android) it fetches with <see cref="UnityWebRequest"/>; elsewhere it uses <see cref="File"/>.
-    /// Fail-soft — an absent or unreadable pointer/catalog yields <see cref="EmbeddedCatalogResult.NotFound"/>
-    /// rather than throwing, so a purely-remote app boots normally.
+    /// Fail-soft — an absent, unreadable or damaged pointer/catalog is "not found" and a warning, never an exception, so
+    /// a purely-remote app boots normally and a broken build still opens with what the server or the cache has.
     /// </summary>
     public static class EmbeddedCatalogReader
     {
+        /// <summary>
+        /// Reads the catalog of <paramref name="platformFolder"/>; null = the active platform. Every miss is logged with
+        /// its path: without it, a wrong folder looks exactly like an app that ships no content.
+        /// </summary>
         public static async UniTask<EmbeddedCatalogResult> TryReadEmbeddedCatalogAsync(string platformFolder = null)
         {
-            string dir = ContentPlatform.GetEmbeddedAssetBundlePath(platformFolder);
-
-            byte[] pointerBytes = await TryReadBytesAsync(Combine(dir, AssetBundleLayout.EmbeddedCatalogPointerFileName));
-            if (pointerBytes == null) return EmbeddedCatalogResult.NotFound;
-
-            string catalogFileName = Encoding.UTF8.GetString(pointerBytes).Trim();
-            if (catalogFileName.Length == 0) return EmbeddedCatalogResult.NotFound;
-
-            byte[] catalogBytes = await TryReadBytesAsync(Combine(dir, catalogFileName));
-            if (catalogBytes == null) return EmbeddedCatalogResult.NotFound;
-
-            // Decoding is our own code; a malformed embedded catalog is a build defect, so let it surface (fail-fast)
-            // rather than silently booting an app with no content.
-            Catalog catalog = CatalogCodec.Decode(catalogBytes, ParseJson);
-            return new EmbeddedCatalogResult(true, catalog, catalogFileName);
+            var embedded = await ReadAsync(ContentPlatform.GetEmbeddedAssetBundlePath(platformFolder));
+            if (!embedded.Found) Debug.LogWarning($"[ContentDelivery] No catalog inside of the app: {embedded.Problem}");
+            return embedded;
         }
 
-        private static Catalog ParseJson(byte[] bytes) => CatalogJson.Parse(Encoding.UTF8.GetString(bytes));
+        /// <summary>Reads the catalog in <paramref name="folder"/> and leaves the log to the caller.</summary>
+        internal static async UniTask<EmbeddedCatalogResult> ReadAsync(string folder)
+        {
+            string path = Combine(folder, AssetBundleLayout.EmbeddedCatalogPointerFileName);
+            try
+            {
+                string catalogFileName = Encoding.UTF8.GetString(await ReadBytesAsync(path)).Trim();
+                if (catalogFileName.Length == 0) return Miss("The file names no catalog");
+
+                path = Combine(folder, catalogFileName);
+                Catalog catalog = CatalogCodec.Decode(await ReadBytesAsync(path), CatalogJson.ParseUtf8);
+                return new EmbeddedCatalogResult(true, catalog, catalogFileName);
+            }
+            catch (Exception e)
+            {
+                return Miss(e.Message);
+            }
+
+            EmbeddedCatalogResult Miss(string reason) => new EmbeddedCatalogResult(false, null, null, $"'{path}': {reason}");
+        }
 
         private static string Combine(string dir, string file) =>
             dir.Contains("://") ? AssetBundleLayout.CombineUrl(dir, file) : Path.Combine(dir, file);
 
-        // Reads a StreamingAssets file's bytes, or null if it is absent/unreadable (the fail-soft boundary).
-        private static async UniTask<byte[]> TryReadBytesAsync(string path)
+        // Throws when the file cannot be read; so does the web request.
+        private static async UniTask<byte[]> ReadBytesAsync(string path)
         {
-            if (path.Contains("://"))
+            if (!path.Contains("://")) return File.ReadAllBytes(path);
+            using (var request = UnityWebRequest.Get(path))
             {
-                using (var request = UnityWebRequest.Get(path))
-                {
-                    await request.SendWebRequest().ToUniTask();
-                    return request.result == UnityWebRequest.Result.Success ? request.downloadHandler.data : null;
-                }
-            }
-
-            try
-            {
-                return File.Exists(path) ? File.ReadAllBytes(path) : null;
-            }
-            catch (IOException)
-            {
-                return null;
+                await request.SendWebRequest().ToUniTask();
+                return request.downloadHandler.data;
             }
         }
     }

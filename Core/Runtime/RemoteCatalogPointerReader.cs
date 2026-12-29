@@ -14,10 +14,15 @@ namespace PFound.ContentDelivery.Core
         /// <summary>The catalog file name (with extension) the pointer advertises; null when unresolved.</summary>
         public readonly string CatalogFileName;
 
-        public RemoteCatalogPointer(bool resolved, string catalogFileName)
+        /// <summary>Why the server names no catalog (no answer, no such file, nothing in it). Null when it names one, and
+        /// when there was no server to ask.</summary>
+        public readonly string Error;
+
+        public RemoteCatalogPointer(bool resolved, string catalogFileName, string error = null)
         {
             Resolved = resolved;
             CatalogFileName = catalogFileName;
+            Error = error;
         }
 
         public static readonly RemoteCatalogPointer NotFound = new RemoteCatalogPointer(false, null);
@@ -27,9 +32,9 @@ namespace PFound.ContentDelivery.Core
     /// Learns the current remote catalog file name without listing any directory: it fetches one fixed pointer file
     /// (<see cref="AssetBundleLayout.RemoteCatalogPointerFileName"/>) from the platform folder and reads the
     /// <see cref="AssetBundleLayout.CatalogFileNameKey"/> entry out of it. That is how the app discovers which
-    /// versioned catalog to pull. Fail-soft: an offline, missing or unparsable pointer maps to
-    /// <see cref="RemoteCatalogPointer.NotFound"/> and only a cancellation is allowed to surface. Pure Core over an
-    /// injected <see cref="IDownloadTransport"/>.
+    /// versioned catalog to pull. Fail-soft: an offline, missing or unparsable pointer comes back unresolved, with the
+    /// reason in <see cref="RemoteCatalogPointer.Error"/>, and only a cancellation is allowed to surface. Pure Core over
+    /// an injected <see cref="IDownloadTransport"/>.
     /// </summary>
     public sealed class RemoteCatalogPointerReader
     {
@@ -50,24 +55,22 @@ namespace PFound.ContentDelivery.Core
                 AssetBundleLayout.CombineUrl(originUrl, AssetBundleLayout.PlatformSubPath(platformFolder)),
                 AssetBundleLayout.RemoteCatalogPointerFileName);
 
-            byte[] bytes;
             try
             {
-                bytes = await _transport.DownloadBytesAsync(url, cancellationToken);
+                byte[] bytes = await _transport.DownloadBytesAsync(url, cancellationToken);
+                return TryParseCatalogFileName(Encoding.UTF8.GetString(bytes), out string name)
+                    ? new RemoteCatalogPointer(true, name)
+                    : new RemoteCatalogPointer(false, null, "'" + url + "' names no catalog");
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
                 throw;
             }
-            catch (Exception)
+            catch (Exception e)
             {
                 // No reachable pointer just means "no remote catalog advertised yet" — a normal state, not a failure.
-                return RemoteCatalogPointer.NotFound;
+                return new RemoteCatalogPointer(false, null, "'" + url + "' could not be read: " + e.Message);
             }
-
-            return TryParseCatalogFileName(Encoding.UTF8.GetString(bytes), out string name)
-                ? new RemoteCatalogPointer(true, name)
-                : RemoteCatalogPointer.NotFound;
         }
 
         /// <summary>

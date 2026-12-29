@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Text;
 using UnityEngine;
 using PFound.ContentDelivery.Core;
 
@@ -88,6 +89,9 @@ namespace PFound.ContentDelivery
             string mode = string.IsNullOrEmpty(dto.mode) ? null : dto.mode;
             return new Catalog(bundles, assets, contentHash, packs, appVersion, dto.buildNumber, platform, mode);
         }
+
+        /// <summary>The same for the bytes of a file: the JSON parser <see cref="CatalogCodec"/> asks its callers for.</summary>
+        internal static Catalog ParseUtf8(byte[] bytes) => Parse(Encoding.UTF8.GetString(bytes));
 
         /// <summary>
         /// Serializes catalog models to the JSON document <see cref="Parse"/> reads — the editor build

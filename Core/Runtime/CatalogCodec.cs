@@ -23,13 +23,20 @@ namespace PFound.ContentDelivery.Core
         /// <summary>
         /// Decodes <paramref name="bytes"/> to a <see cref="Catalog"/>. <paramref name="jsonParser"/> turns a JSON
         /// byte payload into a catalog (the Unity layer passes its <c>CatalogJson</c>-backed parser). Throws
-        /// <see cref="ContentDeliveryException"/> when the bytes match no known form.
+        /// <see cref="ContentDeliveryException"/> when the bytes match no known form or are damaged.
         /// </summary>
         public static Catalog Decode(byte[] bytes, Func<byte[], Catalog> jsonParser)
         {
             if (bytes == null) throw new ArgumentNullException(nameof(bytes));
             if (jsonParser == null) throw new ArgumentNullException(nameof(jsonParser));
-            return Decode(bytes, jsonParser, 0);
+            try
+            {
+                return Decode(bytes, jsonParser, 0);
+            }
+            catch (Exception e) when (!(e is ContentDeliveryException))
+            {
+                throw new ContentDeliveryException("The catalog is damaged: " + e.Message, e);
+            }
         }
 
         private static Catalog Decode(byte[] bytes, Func<byte[], Catalog> jsonParser, int depth)
