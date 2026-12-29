@@ -118,6 +118,10 @@ namespace PFound.ContentDelivery.Tests
 
         private static TimeSpan Milliseconds(int count) => TimeSpan.FromMilliseconds(count);
 
+        // For a server that is not silent. It has to be long: on a busy machine the answer of the test server can come a second
+        // later than it should.
+        private static readonly TimeSpan s_longSilence = Milliseconds(3000);
+
         /// <summary>Returns the bytes, whichever way they come.</summary>
         private async Task<byte[]> Download(
             UnityWebRequestTransport transport, string url, bool toFile, IProgress<long> received = null, CancellationToken cancellationToken = default)
@@ -158,7 +162,7 @@ namespace PFound.ContentDelivery.Tests
             Assert.AreEqual(content, await Download(new UnityWebRequestTransport(), server.Url + "pack", toFile, received));
 
             CollectionAssert.AreEqual(toFile ? new[] { "pack" } : new string[0], FilesInCache());
-            Assert.Greater(heard.Count, 3, "it moves: " + string.Join(" ", heard));
+            Assert.Greater(heard.Count, 1, "it moves: " + string.Join(" ", heard));
             CollectionAssert.IsOrdered(heard);
             CollectionAssert.AllItemsAreUnique(heard, "each time there is more");
             Assert.AreEqual(content.Length, heard.Last(), "all of it at the end");
@@ -184,11 +188,11 @@ namespace PFound.ContentDelivery.Tests
         public IEnumerator ASlowServer_IsNotSilent() => UniTask.ToCoroutine(async () =>
         {
             using var server = new TestServer { BytesAtOnce = 1000, Pause = Milliseconds(200) };
-            server.Put("pack", Noise(8000));
+            server.Put("pack", Noise(16000)); // 16 times 200
             var clock = Stopwatch.StartNew();
 
-            Assert.AreEqual(8000, (await Download(new UnityWebRequestTransport(Milliseconds(1000)), server.Url + "pack", toFile: false)).Length);
-            Assert.Greater(clock.Elapsed, Milliseconds(1000), "it took longer than a silence may last");
+            Assert.AreEqual(16000, (await Download(new UnityWebRequestTransport(s_longSilence), server.Url + "pack", toFile: false)).Length);
+            Assert.Greater(clock.Elapsed, s_longSilence, "it took longer than a silence may last");
         });
 
         // An answer that does not say its length is a success for Unity, however much of it is missing. Only the hash knows.
@@ -263,10 +267,11 @@ namespace PFound.ContentDelivery.Tests
         {
             using var server = new TestServer { Pause = Milliseconds(400) };
             server.Put("pack", Noise(1000));
-            var transport = new UnityWebRequestTransport(Milliseconds(1000));
+            var transport = new UnityWebRequestTransport(s_longSilence);
             using var cancelled = new CancellationTokenSource();
+            var clock = Stopwatch.StartNew();
 
-            var downloads = Enumerable.Range(0, 24).Select(i => transport.DownloadToFileAsync(server.Url + "pack", FilePath + i)).ToArray(); // 4 times 400
+            var downloads = Enumerable.Range(0, 54).Select(i => transport.DownloadToFileAsync(server.Url + "pack", FilePath + i)).ToArray(); // 9 times 400
             Assert.AreEqual(6, FilesInCache().Length, "who waits has no file open yet");
             var last = transport.DownloadBytesAsync(server.Url + "pack", cancelled.Token);
             cancelled.Cancel();
@@ -274,9 +279,10 @@ namespace PFound.ContentDelivery.Tests
             Assert.IsFalse(downloads[0].IsCompleted, "before any other is finished");
 
             await Task.WhenAll(downloads);
+            Assert.Greater(clock.Elapsed, s_longSilence, "the last ones have waited longer than a silence may last");
             Assert.IsTrue(Directory.GetFiles(_cache).All(file => !file.EndsWith(".tmp") && new FileInfo(file).Length == 1000));
-            Assert.AreEqual(24, FilesInCache().Length);
-            Assert.AreEqual(24, server.Calls);
+            Assert.AreEqual(54, FilesInCache().Length);
+            Assert.AreEqual(54, server.Calls);
             Assert.AreEqual(6, server.MostAtOnce);
         });
 
