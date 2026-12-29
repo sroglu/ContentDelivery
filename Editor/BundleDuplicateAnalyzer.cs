@@ -13,7 +13,7 @@ namespace PFound.ContentDelivery.Editor
 
     /// <summary>
     /// A quick look at the common files before a build: assets that are NOT explicitly assigned to any bundle but are
-    /// a dependency of explicit assets in two or more bundles. The build puts them into the shared bundle by itself
+    /// a dependency of explicit assets in two or more bundles. The build gives each of them one place by itself
     /// (<see cref="BundlePlanner"/>), so they are no waste, but they tie the bundles together. This uses only
     /// <see cref="AssetDatabase.GetDependencies(string,bool)"/> and needs no build, but it counts files too that a
     /// build does not need (a prefab inside of another one). <see cref="BundleBuildPipeline.Plan(IReadOnlyList{AssetGroup})"/>

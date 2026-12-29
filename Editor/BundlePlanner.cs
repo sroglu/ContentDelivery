@@ -138,7 +138,8 @@ namespace PFound.ContentDelivery.Editor
     /// pack a copy into both. There can be two shared bundles: a Local one for what a Local group needs, and a Remote one for
     /// the rest. So nothing inside of the app changes when only Remote groups share something new.</description></item>
     /// <item><description>When such a file needs a file with an address itself, it lies in the bundle of that one. In a shared
-    /// bundle it would let the two bundles need each other.</description></item>
+    /// bundle it could let two bundles need each other. Only the Remote shared bundle may need others, those that are Local.
+    /// </description></item>
     /// <item><description>A group with <see cref="PlanGroup.MediaApart"/> has two bundles, one of them for its pictures and
     /// sounds. For rule 2 they count as one.</description></item>
     /// </list>
@@ -425,6 +426,7 @@ namespace PFound.ContentDelivery.Editor
 
         private static string Title(PlanGroup group) => $"Group '{group.Name}'";
 
+        // Only an entry can be like that. What Unity names as needed by another file always has something in it for an app.
         private IEnumerable<string> FindEmptyFiles() => _placed.Values.Where(f => !_needs.ContainsKey(f.File)).Select(f =>
             $"{Title(f.Bundle.Group)}: {_files.NameOf(f.File)} has nothing in it that an app can load. Delete the entry.");
 

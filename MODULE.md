@@ -272,9 +272,11 @@ anywhere under `Assets` — the pipeline finds them via `AssetDatabase`):
 - **`AssetGroup`** — one per logical bundle. Set `BundleName` (defaults to the asset file name),
   `Distribution` (`Local`/`Remote`), `Packing` (`PackTogether`/`PackSeparately`), `Phase`, an optional
   content-`Pack` id, `ExcludeInProduction`, and the `Entries` (each an asset + stable `Address` +
-  free-form `Labels`). Two switches decide where files lie (§2):
-  - `CollectsShared`: the bundle of this group also takes the common files. Only one group of a build can do
-    that.
+  free-form `Labels`). `Phase` says when a preload brings the bundle, and what this one needs comes along: a
+  bundle of common files comes with the earliest phase that needs one of them. Two switches decide where files
+  lie (§2):
+  - `CollectsShared`: the bundle of this group also takes the common files, for a Local group those that Local
+    groups need, for a Remote one the others. Only one group of a build can do that.
   - `MediaApart`: pictures and sounds go into a second bundle `<name>_media`. After a change of a prefab the app
     then loads only the small bundle again. Not with `PackSeparately`.
 - **`CatalogEditorConfig`** — the "how" of a build, centered on the `OfflineBuild` switch (force every
@@ -333,16 +335,19 @@ build first asks Unity's pipeline which file needs which, and then gives every f
 | --- | --- |
 | It has an address | The one of its group |
 | It has none, and one bundle needs it | That one |
-| It has none, and two or more bundles need it | The shared bundle |
+| It has none, and two or more bundles need it | A shared bundle |
+| The same, but it needs a file with an address itself | The one of that file, so that two bundles never need each other |
 
-- The shared bundle is the one of the group with `CollectsShared`. If no group has it, the build makes a bundle
-  named `shared`, and only when there is something to share. It is Local when a Local bundle needs it.
+- There are two shared bundles, each only when there is something for it. `shared_local` is Local and has the
+  common files that a Local bundle needs. `shared` is Remote and has the others, also one that needs a file with an
+  address in a Local bundle. So what only Remote groups share can change without a new app. A group with
+  `CollectsShared` takes the place of the one of its own kind.
 - With `MediaApart` the pictures and sounds of a group lie in `<name>_media`. For the table both bundles count
   as one, so what only this group needs is not shared.
 - A file without an address has no line in the catalog. Its name in the bundle is its GUID, so moving it changes
   no bundle.
-- Scripts and the parts of Unity itself (for example the material `Sprites-Default`) cannot be shared. Every
-  bundle has its own copy, and the list names them.
+- Scripts and the parts of Unity itself (for example the material `Sprites-Default`) cannot be shared. They lie
+  beside the files that need them, or in a bundle that is always open with these. The list names the copies.
 - The same content always gives the same bundles, in whatever order the groups and their entries stand.
 
 **What stops a build.** The error names the group and the file and says what to do:
@@ -350,24 +355,44 @@ build first asks Unity's pipeline which file needs which, and then gives every f
 - one address twice, or one file twice: a file has one place and one address
 - a scene in one bundle with other files: Unity does not pack that
 - a second group with `CollectsShared`; `CollectsShared` or `MediaApart` together with `PackSeparately`
-- two bundles with the same name
+- an entry with nothing in it for an app (a file that Unity does not know, an asset whose script is only for the
+  editor), and a group that was deleted but is still in the call
+- two bundles with the same name, also when only the capitals differ or one name is the folder of the other. Two
+  groups with one bundle name do not become one bundle: put the entries into one group
 - bundles that need each other in a circle: the app could open none of them. The error names for every step the
   two files that are the reason
-- a file that Unity has packed into two bundles all the same. The build looks for it in what was written, so
-  this also finds a mistake of the plan
+- a file that Unity has packed into two bundles all the same, or something that a file needs and that is in none.
+  The build looks for both in what was written, so this also finds a mistake of the plan
 
 The inspectors show the first four before a build.
 
-**The list.** Every build writes `ContentBuild/content-<platform>.txt`: each bundle with its size and the bundles
-it needs, its files by size, who needs the common ones, and what still lies in more than one bundle. It has no
+**The list.** Every build writes `ContentBuild/content-<platform>.txt`: each bundle with its size, the phase that
+brings it, the bundles it needs, its files by size, who needs the common ones, and what still lies in more than one
+bundle. It also names a Local bundle that does not open without the server because it needs a Remote one. It has no
 dates in it, so two of them can be compared. The same as data is `ContentBuildReport.Layout`. A game can also ask
 without a build, for example in a test:
 
 ```csharp
 ContentLayout layout = BundleBuildPipeline.Plan(groups);
-Assert.IsFalse(layout.Needs("forest", "seaside"));   // names of groups or bundles; also through a third one
+Assert.IsFalse(layout.Needs("forest", "seaside"));   // the bundle name of a group, or of a bundle; also through a third one
 Assert.AreEqual("shared", layout.BundleOf("Assets/Art/Grass.mat"));
 ```
+
+Like a build, `Plan` saves all open changes of assets, and Unity can unload the groups meanwhile. Load them again
+before you use them once more.
+
+**What needs a new app.** The Local bundles are inside of the app, and a catalog names each one by its hash. An app
+in the store opens them with a new catalog only as long as these hashes stay the same. So compare the two lists: a
+publish without a new app is right when every Local bundle has the hash that it has in the list of the app. These
+change it:
+- a change of a file that a Local group uses, also when Remote groups use it too
+- a Remote group that begins to use a file that only one Local bundle had, or stops: the file moves to `shared_local`,
+  or back
+- a Remote group that uses a shader of `shared_local` in a new way: Unity packs it with the variants of all its users
+- **the first publish with a version of this module that shares by itself.** The Local bundles are no longer LZMA, so
+  all of them have new names. This publish must not reach the apps from before, for example because the new app asks
+  another server address. Those apps would also open a common bundle twice when several assets want it at once, and
+  Unity refuses that.
 
 **The catalog is a single binary `.lzma` file.** `CatalogEditorBuildRunner` is the one and only catalog
 producer (`BundleBuildPipeline` builds the document in-memory but writes no catalog file). Its name
@@ -612,8 +637,9 @@ the natural caller.
 
 - **Catalog updates are whole-catalog swaps**, not shard/diff: a changed `Catalog.Version` re-pulls
   content; there is no partial catalog merge.
-- **There is one shared bundle for all common files.** Whoever needs one of them gets all of them. Common files
-  are shared whole: when two bundles use one mesh each of a large model, the whole model is in the shared bundle.
+- **There is one shared bundle for all common files of a kind** (Local, Remote). Whoever needs one of them gets all
+  of them, in the phase of the first who asks. Common files are shared whole: when two bundles use one mesh each of a
+  large model, the whole model is in the shared bundle.
 - **Hasher must match end-to-end.** The runtime source and the build must use the same `IContentHasher`
   (runtime/build default `XxHash3ContentHasher`; `BundleProvisioner`'s bare default is
   `Sha256ContentHasher`). A mismatch fails hash verification.
@@ -636,4 +662,5 @@ in the middle.
 The engine-free catalog/provisioning/scheduling core has a standalone csc/mono runner
 (`Core/Tests/Program.cs`, asmdef `noEngineReferences: true`); the runtime + editor layers have NUnit
 EditMode/PlayMode suites under `Tests/`. `BundlePlannerTests` checks the rules of the plan with names only;
-`SharedPackTests` makes small prefabs, pictures, sounds and scenes, builds them and opens the finished bundles.
+`SharedPackTests` and `SharedPackAppTests` make small prefabs, pictures, sounds and scenes, build them and open the
+finished bundles as an app does (`SmallContent`).

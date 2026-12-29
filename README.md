@@ -40,8 +40,11 @@ var hero = await loader.InstantiateAsync<GameObject>("props/hero");   // never a
 | Diagnostics | `ContentMemoryReporter.Capture(deep)` → `ContentMemoryReport` |
 
 A group lists the assets the app asks for. What they need beside that (materials, pictures, shaders) is packed
-by the build itself: into the bundle that needs it, or into one shared bundle when two or more do. Every build
+by the build itself: into the bundle that needs it, or into a shared bundle when two or more do. Every build
 writes a readable list of it, `ContentBuild/content-<platform>.txt`.
+
+The first publish with a version that does this must not reach the apps from before. MODULE.md says why, and which
+later changes need a new app (§2, "What needs a new app").
 
 ## Dependencies
 

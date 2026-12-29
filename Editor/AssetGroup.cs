@@ -55,7 +55,8 @@ namespace PFound.ContentDelivery.Editor
         [FoldoutGroup("Bundle"), CustomValueDrawer(nameof(DrawPacking))] public BundlePackingMode Packing = BundlePackingMode.PackTogether;
 
         [FoldoutGroup("Bundle"), DisableIf(nameof(IsLocal)), CustomValueDrawer(nameof(DrawPhase))]
-        [Tooltip("Phased-preload band for remote content. Local groups load synchronously — ignored there.")]
+        [Tooltip("Phased-preload band for remote content. What this group needs comes along, also a bundle of common files. " +
+                 "Local groups load synchronously — ignored there.")]
         public AssetPhase Phase = AssetPhase.Standard;
 
         [FoldoutGroup("Bundle")]
@@ -68,8 +69,9 @@ namespace PFound.ContentDelivery.Editor
         public bool ExcludeInProduction;
 
         [FoldoutGroup("Bundle")]
-        [Tooltip("The bundle of this group also takes the files without an address that more than one bundle needs. Only one " +
-                 "group of a build can do that. Without one, the build makes a bundle 'shared' when it needs it.")]
+        [Tooltip("The bundle of this group also takes the common files, which have no address and are needed by more than one " +
+                 "bundle: a Local group those that Local groups need, a Remote one the others. Only one group of a build can " +
+                 "do that. Without it, the build makes the bundles 'shared' and 'shared_local' when it needs them.")]
         public bool CollectsShared;
 
         [FoldoutGroup("Bundle")]

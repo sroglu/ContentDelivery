@@ -221,9 +221,9 @@ namespace PFound.ContentDelivery.Editor
                 : $"Bundles: {Bundles.Count}. This is only a plan, so there are no sizes.\n");
             text.Append(
                 "\nA file with an address (= '...') is in the bundle of its group. A file without one is in the only bundle that needs\n" +
-                "it, or in a shared bundle when more than one does. When it needs a file with an address itself, it is in the bundle of\n" +
-                "that one. \"needs\" names the first pair of files that is the reason; one of them can need the other through a third\n" +
-                "file. The size of a bundle is that of its file, the sizes of what is in it are from before the packing.\n");
+                "it, or in a shared bundle when more than one does. When it needs a file with an address itself, it can be in the\n" +
+                "bundle of that one. \"needs\" names the first pair of files that is the reason; one of them can need the other through\n" +
+                "a third file. The size of a bundle is that of its file, the sizes of what is in it are from before the packing.\n");
 
             foreach (var bundle in Bundles)
             {
