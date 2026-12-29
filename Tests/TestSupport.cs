@@ -1,6 +1,7 @@
 using System.Collections.Generic;
 using Cysharp.Threading.Tasks;
 using UnityEngine;
+using PFound.ContentDelivery.Core;
 
 namespace PFound.ContentDelivery.Tests
 {
@@ -41,6 +42,18 @@ namespace PFound.ContentDelivery.Tests
             asset.name = address;
             Map[address] = asset;
             return asset;
+        }
+    }
+
+    /// <summary>A device with so much room.</summary>
+    internal sealed class FakeDiskSpace : IDiskSpace
+    {
+        public long Free;
+
+        public bool TryGetFree(string folder, out long bytes)
+        {
+            bytes = Free;
+            return true;
         }
     }
 

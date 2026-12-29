@@ -45,6 +45,6 @@ namespace PFound.ContentDelivery.Core
         public static bool IsReasonFor(Exception e) => e is IOException && (e.HResult == OfDisk || e.HResult == OfOpenFile);
 
         /// <summary>For a transport whose library says it in another way.</summary>
-        public static IOException Error(string message) => new IOException(message, OfDisk);
+        public static IOException Error(string message) => new IOException(message + " The disk is full.", OfDisk);
     }
 }

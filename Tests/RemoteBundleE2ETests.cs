@@ -121,8 +121,11 @@ namespace PFound.ContentDelivery.Tests
                 return _inner.DownloadBytesAsync(url, cancellationToken);
             }
 
-            public Task DownloadToFileAsync(string url, string destinationPath, CancellationToken cancellationToken = default) =>
-                throw new NotSupportedException();
+            public Task DownloadToFileAsync(string url, string destinationPath, CancellationToken cancellationToken = default)
+            {
+                Calls++;
+                return _inner.DownloadToFileAsync(url, destinationPath, cancellationToken);
+            }
         }
 
         // Unity refuses a file that it has open already, with an error in the log. So this also finds what was forgotten.

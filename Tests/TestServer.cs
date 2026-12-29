@@ -1,0 +1,136 @@
+using System;
+using System.Collections.Generic;
+using System.Net;
+using System.Net.Sockets;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+
+namespace PFound.ContentDelivery.Tests
+{
+    /// <summary>
+    /// A web server inside of the test, on a free port of this machine. It has the files that the test puts there, and it can be
+    /// slow, fall silent or break off in the middle of an answer. It works beside the main thread.
+    /// </summary>
+    internal sealed class TestServer : IDisposable
+    {
+        private readonly HttpListener _listener;
+        private readonly CancellationTokenSource _closed = new CancellationTokenSource();
+        private readonly Dictionary<string, File> _files = new Dictionary<string, File>();
+        private int _calls, _running, _mostAtOnce;
+
+        private sealed class File
+        {
+            public byte[] Content;
+            public int SilentAfter, BreaksAfter;
+        }
+
+        public readonly string Url; // ends with a slash
+
+        // How it answers. A test sets this before it asks.
+        public int BytesAtOnce = 1 << 16;
+        public TimeSpan Pause;          // before each of these pieces
+        public bool SaysLength = true;  // without it, nobody can see that an answer is not complete
+
+        public int Calls => Volatile.Read(ref _calls);
+        public int Running => Volatile.Read(ref _running);
+        public int MostAtOnce => Volatile.Read(ref _mostAtOnce);
+
+        public TestServer()
+        {
+            // Between the question for a free port and its use somebody else can take it.
+            for (int attempt = 1; ; attempt++)
+            {
+                Url = "http://127.0.0.1:" + FreePort() + "/";
+                _listener = new HttpListener();
+                _listener.Prefixes.Add(Url);
+                try
+                {
+                    _listener.Start();
+                    break;
+                }
+                catch (Exception) when (attempt < 5) { }
+            }
+            Task.Run(ListenAsync);
+        }
+
+        private static int FreePort()
+        {
+            var probe = new TcpListener(IPAddress.Loopback, 0);
+            probe.Start();
+            int port = ((IPEndPoint)probe.LocalEndpoint).Port;
+            probe.Stop();
+            return port;
+        }
+
+        /// <param name="silentAfter">So many bytes come, then no more, and the line stays open. With 0 there is no answer at all.</param>
+        /// <param name="breaksAfter">So many bytes come, then the line is closed.</param>
+        public void Put(string path, byte[] content, int silentAfter = int.MaxValue, int breaksAfter = int.MaxValue)
+        {
+            lock (_files) _files[path] = new File { Content = content, SilentAfter = silentAfter, BreaksAfter = breaksAfter };
+        }
+
+        private async Task ListenAsync()
+        {
+            while (!_closed.IsCancellationRequested)
+            {
+                HttpListenerContext context;
+                try { context = await _listener.GetContextAsync(); }
+                catch (Exception) { return; } // closed
+                _ = Task.Run(() => AnswerAsync(context));
+            }
+        }
+
+        private async Task AnswerAsync(HttpListenerContext context)
+        {
+            lock (_files)
+            {
+                _calls++;
+                _mostAtOnce = Math.Max(_mostAtOnce, ++_running);
+            }
+            try
+            {
+                var response = context.Response;
+                File file;
+                lock (_files) _files.TryGetValue(context.Request.Url.AbsolutePath.Substring(1), out file);
+                if (file == null)
+                {
+                    response.StatusCode = 404;
+                    response.Close(Encoding.UTF8.GetBytes("<html>There is no such file.</html>"), true);
+                    return;
+                }
+
+                if (SaysLength) response.ContentLength64 = file.Content.Length;
+                else response.SendChunked = true;
+                for (int sent = 0; ;)
+                {
+                    if (sent >= file.SilentAfter) await Task.Delay(Timeout.Infinite, _closed.Token);
+                    if (sent >= file.BreaksAfter)
+                    {
+                        response.Abort();
+                        return;
+                    }
+                    if (sent == file.Content.Length) break;
+
+                    await Task.Delay(Pause, _closed.Token);
+                    int count = Math.Min(BytesAtOnce, file.Content.Length - sent);
+                    await response.OutputStream.WriteAsync(file.Content, sent, count);
+                    await response.OutputStream.FlushAsync();
+                    sent += count;
+                }
+                response.Close();
+            }
+            catch (Exception) { } // the one who asked has gone, or the test is over
+            finally
+            {
+                lock (_files) _running--;
+            }
+        }
+
+        public void Dispose()
+        {
+            _closed.Cancel();
+            _listener.Abort();
+        }
+    }
+}

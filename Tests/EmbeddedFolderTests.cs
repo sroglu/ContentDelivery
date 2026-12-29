@@ -68,8 +68,8 @@ namespace PFound.ContentDelivery.Tests
                     : Task.FromException<byte[]>(new NetworkException("no such file"));
             }
 
-            public Task DownloadToFileAsync(string url, string destinationPath, CancellationToken cancellationToken = default) =>
-                throw new NotSupportedException();
+            public async Task DownloadToFileAsync(string url, string destinationPath, CancellationToken cancellationToken = default) =>
+                File.WriteAllBytes(destinationPath, await DownloadBytesAsync(url, cancellationToken));
         }
 
         [UnityTest]

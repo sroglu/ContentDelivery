@@ -1,7 +1,12 @@
 using System;
 using System.Collections;
+using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
+using System.Linq;
 using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
 using Cysharp.Threading.Tasks;
 using NUnit.Framework;
 using UnityEngine;
@@ -96,6 +101,198 @@ namespace PFound.ContentDelivery.Tests
             catch (ContentDeliveryException) { threw = true; }
             Assert.IsTrue(threw, "a hash mismatch must be rejected, not cached");
             Assert.IsFalse(File.Exists(Path.Combine(_cache, wrongHash)), "rejected bytes must not be cached");
+        });
+
+        // ---- a server that is slow, silent or gone ----
+
+        private string FilePath => Path.Combine(_cache, "pack");
+
+        private string[] FilesInCache() => Directory.GetFiles(_cache).Select(Path.GetFileName).ToArray();
+
+        private static byte[] Noise(int size)
+        {
+            var bytes = new byte[size];
+            new System.Random(size).NextBytes(bytes);
+            return bytes;
+        }
+
+        private static TimeSpan Milliseconds(int count) => TimeSpan.FromMilliseconds(count);
+
+        /// <summary>Returns the bytes, whichever way they come.</summary>
+        private async Task<byte[]> Download(
+            UnityWebRequestTransport transport, string url, bool toFile, IProgress<long> received = null, CancellationToken cancellationToken = default)
+        {
+            if (!toFile) return await transport.DownloadBytesAsync(url, received, cancellationToken);
+            await transport.DownloadToFileAsync(url, FilePath, received, cancellationToken);
+            return File.ReadAllBytes(FilePath);
+        }
+
+        private static async Task<Exception> ErrorOf(Task task)
+        {
+            try { await task; }
+            catch (Exception e) { return e; }
+            Assert.Fail("it did not fail");
+            return null;
+        }
+
+        private sealed class Listener : IProgress<long>
+        {
+            private readonly Action<long> _hear;
+            public Listener(Action<long> hear) { _hear = hear; }
+            public void Report(long bytes) => _hear(bytes);
+        }
+
+        [UnityTest]
+        public IEnumerator WhatArrives_IsToldWhileItComes([Values] bool toFile) => UniTask.ToCoroutine(async () =>
+        {
+            using var server = new TestServer { BytesAtOnce = 20000, Pause = Milliseconds(30) };
+            var content = Noise(200000);
+            server.Put("pack", content);
+            var heard = new List<long>();
+            var received = new Listener(bytes =>
+            {
+                heard.Add(bytes);
+                CollectionAssert.AreEqual(toFile ? new[] { "pack.tmp" } : new string[0], FilesInCache(), "a file has its name when it is complete");
+            });
+
+            Assert.AreEqual(content, await Download(new UnityWebRequestTransport(), server.Url + "pack", toFile, received));
+
+            CollectionAssert.AreEqual(toFile ? new[] { "pack" } : new string[0], FilesInCache());
+            Assert.Greater(heard.Count, 3, "it moves: " + string.Join(" ", heard));
+            CollectionAssert.IsOrdered(heard);
+            CollectionAssert.AllItemsAreUnique(heard, "each time there is more");
+            Assert.AreEqual(content.Length, heard.Last(), "all of it at the end");
+        });
+
+        [UnityTest]
+        public IEnumerator ASilentServer_IsLeftAlone([Values(0, 40000)] int after, [Values] bool toFile) => UniTask.ToCoroutine(async () =>
+        {
+            using var server = new TestServer { BytesAtOnce = 20000 };
+            server.Put("pack", Noise(200000), silentAfter: after);
+            var clock = Stopwatch.StartNew();
+
+            var error = await ErrorOf(Download(new UnityWebRequestTransport(Milliseconds(300)), server.Url + "pack", toFile));
+
+            Assert.IsInstanceOf<NetworkException>(error);
+            StringAssert.Contains(server.Url + "pack' failed: nothing has arrived for 0", error.Message);
+            Assert.Greater(clock.Elapsed, Milliseconds(299), "it gets its time");
+            Assert.Less(clock.Elapsed, Milliseconds(5000), "and not more: without a limit it would be the 180 seconds of a test");
+            CollectionAssert.IsEmpty(FilesInCache());
+        });
+
+        [UnityTest]
+        public IEnumerator ASlowServer_IsNotSilent() => UniTask.ToCoroutine(async () =>
+        {
+            using var server = new TestServer { BytesAtOnce = 1000, Pause = Milliseconds(200) };
+            server.Put("pack", Noise(8000));
+            var clock = Stopwatch.StartNew();
+
+            Assert.AreEqual(8000, (await Download(new UnityWebRequestTransport(Milliseconds(1000)), server.Url + "pack", toFile: false)).Length);
+            Assert.Greater(clock.Elapsed, Milliseconds(1000), "it took longer than a silence may last");
+        });
+
+        // An answer that does not say its length is a success for Unity, however much of it is missing. Only the hash knows.
+        [UnityTest]
+        public IEnumerator ALineThatBreaks_LeavesNothing([Values] bool saysLength) => UniTask.ToCoroutine(async () =>
+        {
+            using var server = new TestServer { BytesAtOnce = 20000, SaysLength = saysLength };
+            var content = Noise(200000);
+            var bundle = new CatalogBundle { Name = "b", Hash = ContentHash.Compute(content) };
+            server.Put(bundle.Hash, content, breaksAfter: 100000);
+            var provisioner = new BundleProvisioner(new UnityWebRequestTransport(), _cache, server.Url, maxAttempts: 2);
+
+            var error = await ErrorOf(provisioner.EnsureBundleAsync(bundle));
+            Assert.IsInstanceOf(saysLength ? typeof(NetworkException) : typeof(HashMismatchException), error.InnerException);
+            Assert.AreEqual(2, server.Calls);
+            CollectionAssert.IsEmpty(FilesInCache());
+
+            server.Put(bundle.Hash, content);
+            await provisioner.EnsureBundleAsync(bundle);
+            CollectionAssert.AreEqual(new[] { bundle.Hash }, FilesInCache());
+        });
+
+        [UnityTest]
+        public IEnumerator AFileThatNobodyHas_IsAFailure([Values] bool toFile) => UniTask.ToCoroutine(async () =>
+        {
+            using var server = new TestServer();
+            foreach (var (origin, reason) in new[] { (server.Url, "404"), (OriginUrl() + "/", "failed") })
+            {
+                var error = await ErrorOf(Download(new UnityWebRequestTransport(), origin + "nobody", toFile));
+                Assert.IsInstanceOf<NetworkException>(error);
+                StringAssert.Contains(reason, error.Message);
+                CollectionAssert.IsEmpty(FilesInCache(), "not even the page that says so");
+            }
+        });
+
+        [UnityTest]
+        public IEnumerator Cancelling_StopsTheRequestAtOnce([Values] bool toFile) => UniTask.ToCoroutine(async () =>
+        {
+            using var server = new TestServer { BytesAtOnce = 10000, Pause = Milliseconds(20) };
+            server.Put("pack", Noise(10000000)); // would take 20 seconds
+            using var cancelled = new CancellationTokenSource();
+            var sinceThen = new Stopwatch();
+            var received = new Listener(bytes =>
+            {
+                if (bytes < 50000 || cancelled.IsCancellationRequested) return;
+                sinceThen.Start();
+                cancelled.Cancel();
+            });
+
+            var error = await ErrorOf(Download(new UnityWebRequestTransport(), server.Url + "pack", toFile, received, cancelled.Token));
+            Assert.IsInstanceOf<OperationCanceledException>(error);
+            Assert.Less(sinceThen.Elapsed, Milliseconds(1000));
+            CollectionAssert.IsEmpty(FilesInCache());
+            for (int i = 0; i < 100 && server.Running > 0; i++) await UniTask.Delay(20);
+            Assert.AreEqual(0, server.Running, "the server has noticed it, so the line is closed");
+
+            Assert.IsInstanceOf<OperationCanceledException>(await ErrorOf(Download(new UnityWebRequestTransport(), server.Url + "pack", toFile, null, cancelled.Token)));
+            Assert.AreEqual(1, server.Calls, "who is cancelled before does not ask");
+            CollectionAssert.IsEmpty(FilesInCache());
+        });
+
+        // An iPad sends 6 at once and says nothing about the others, which then look as if their server were silent.
+        [UnityTest]
+        public IEnumerator ManyAtOnce_WaitForTheirTurn_AndThatIsNoSilence() => UniTask.ToCoroutine(async () =>
+        {
+            using var server = new TestServer { Pause = Milliseconds(400) };
+            server.Put("pack", Noise(1000));
+            var transport = new UnityWebRequestTransport(Milliseconds(1000));
+            using var cancelled = new CancellationTokenSource();
+
+            var downloads = Enumerable.Range(0, 24).Select(_ => transport.DownloadBytesAsync(server.Url + "pack")).ToArray(); // 4 times 400
+            var last = transport.DownloadBytesAsync(server.Url + "pack", cancelled.Token);
+            cancelled.Cancel();
+            Assert.IsInstanceOf<OperationCanceledException>(await ErrorOf(last), "who waits can be cancelled");
+            Assert.IsFalse(downloads[0].IsCompleted, "before any other is finished");
+
+            foreach (var download in downloads) Assert.AreEqual(1000, (await download).Length);
+            Assert.AreEqual(24, server.Calls);
+            Assert.AreEqual(6, server.MostAtOnce);
+        });
+
+        [UnityTest]
+        public IEnumerator AFullDisk_IsToldAsOne_AndNoOtherTrouble() => UniTask.ToCoroutine(async () =>
+        {
+            // Unity says nothing about the disk, so a download that breaks off looks the same. The room that is left decides.
+            using var server = new TestServer { BytesAtOnce = 20000 };
+            server.Put("pack", Noise(200000), breaksAfter: 100000);
+            var disk = new FakeDiskSpace { Free = 20000 };
+            var transport = new UnityWebRequestTransport(null, disk);
+
+            var error = await ErrorOf(transport.DownloadToFileAsync(server.Url + "pack", FilePath));
+            Assert.IsTrue(DiskFull.IsReasonFor(error), error.ToString());
+            CollectionAssert.IsEmpty(FilesInCache(), "the piece gives its room back");
+            Assert.IsInstanceOf<NetworkException>(await ErrorOf(transport.DownloadBytesAsync(server.Url + "pack")), "without a file it is not the disk");
+            disk.Free = 1L << 30;
+            Assert.IsInstanceOf<NetworkException>(await ErrorOf(transport.DownloadToFileAsync(server.Url + "pack", FilePath)));
+
+            // Not even the file can be made: on a full disk, or because something is in its way.
+            Directory.CreateDirectory(FilePath + ".tmp");
+            error = await ErrorOf(transport.DownloadToFileAsync(server.Url + "pack", FilePath));
+            Assert.IsInstanceOf<IOException>(error);
+            Assert.IsFalse(DiskFull.IsReasonFor(error), error.ToString());
+            disk.Free = 0;
+            Assert.IsTrue(DiskFull.IsReasonFor(await ErrorOf(transport.DownloadToFileAsync(server.Url + "pack", FilePath))));
         });
     }
 }
