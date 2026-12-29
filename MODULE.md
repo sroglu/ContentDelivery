@@ -62,12 +62,12 @@ All shipped assemblies are `autoReferenced: false` — a consumer references the
 ## Key Types
 
 **`PFound.ContentDelivery` (Runtime)**
-- `AssetManager` — static, process-wide async resolution + a ref-counted asset cache over the source chain.
+- `AssetManager` — static, process-wide async resolution + a ref-counted asset cache over the source chain. All who ask for an address share one load (§4).
 - `IAssetSource` — the resolve seam; `ResourcesAssetSource` is the built-in fallback. `AssetSourcePlace` — where a source stands in the chain (§4).
 - `RemoteBundleAssetSource` — the primary source: resolves through the catalog, provisions and loads bundles, phased preload.
 - `ContentCatalogService` — app-owned singleton for *synchronous* catalog-driven load/instantiate. **Dormant synchronous featureset-parity capability**: all runtime loading is async (`AssetManager` / `RemoteBundleAssetSource`); no production code uses the sync service.
 - `RemoteCatalogResolver` (+ `CatalogResolveResult`) — the shared, fail-soft catalog resolution: the newest catalog the app can get, and the one inside of the app when that fails (see §2; does NOT init the sync service). Both the async runtime and the sync service route through it.
-- `AssetLoader : IDisposable` — owner-scoped handle that releases everything it took on `Dispose`.
+- `AssetLoader : IDisposable` — owner-scoped handle that releases everything it took on `Dispose`, also what is still on its way, and never what another loader took.
 - `AssetLoaderId` — per-owner ref-count key (`FixedString64Bytes`); `Global` for un-owned calls.
 - `AsyncAssetLoadHandle<T>` — allocation-free awaitable/pollable value handle; carries `Release()`.
 - `AssetLoadingStatus` — `NotLoaded` / `LoadingBundles` / `LoadingAsset` / `Loaded` / `Failed`.
@@ -88,7 +88,8 @@ All shipped assemblies are `autoReferenced: false` — a consumer references the
 **`PFound.ContentDelivery.Core`**
 - `Catalog` — in-memory address→asset→bundle graph; `TryResolveAsset`, `GetBundleClosure`, `GetPackClosure`, `AssetsUpToPhase`, `AssetsInPhase`, `PhasesUpTo`, `AssetsWithLabel`. Carries build metadata: `ContentHash` (content-integrity id, formerly `Version`), `AppVersion`, `BuildNumber`, `Platform`, `Mode` — mirrored by the catalog file-name tokens, both filled from one config source.
 - `CatalogBundle` / `CatalogAsset` / `CatalogPack` / `BundleCompression` — catalog records.
-- `BundleProvisioner` — download → hash-verify → (LZMA-)decompress → content-addressed disk cache (1×).
+- `BundleProvisioner` — download → hash-verify → (LZMA-)decompress → content-addressed disk cache (1×). One download at a time for each bundle; `DeleteDamagedAsync` for a file that does not open.
+- `SharedLoads<TKey, TOwner, T>` — things that many ask for and that are loaded once: one load, a reference for each request, one release. `AssetManager` keeps the assets in it and `LoadedBundleRegistry` the open bundles (§4).
 - `DownloadScheduler` (+ `DownloadSchedulerOptions`, `SchedulerProgress`, `SchedulerResult`, `SchedulerConcurrency`) — concurrent multi-bundle provisioning with a **split retry policy** (distinct transient-network vs integrity/corrupt budgets + backoffs), a per-transfer **stall watchdog** (`StallTimeout`), disk precheck, and an optional `DownloadSpeedMeter` feed.
 - `DownloadSpeedMeter` (`DownloadSpeedRating`) — classifies throughput Good/Bad against a byte/sec threshold and raises transition events (`RatingChanged` / `GoodDetected` / `BadDetected`).
 - `DeferredUnloadQueue<TKey>` — frame-delayed release queue (grace window before unload; `Enqueue` / `Cancel` / `Pump` / `Flush`); backs `AssetManager.DeferredUnloadFrames`.
@@ -121,14 +122,14 @@ AsyncAssetLoadHandle<T> LoadAssetAsync<T>(AssetAddress) where T : Object;
 AsyncAssetLoadHandle<T> LoadAssetAsync<T>(AssetAddress, AssetLoaderId);
 AsyncAssetLoadHandle<T> LoadAssetAsync<T>(UnmanagedAssetAddress[, AssetLoaderId]);   // Burst-friendly
 UniTask<T>              InstantiateAsync<T>(AssetAddress[, AssetLoaderId]);
-void UnloadAsset(AssetAddress[, AssetLoaderId]);
+void UnloadAsset(AssetAddress[, AssetLoaderId]);        // gives back ONE reference, also while the asset still loads
 void Destroy(Object instance);
 void RegisterSource(IAssetSource);      // as content: in the editor after the open project (§4)
 void RegisterSource(IAssetSource, AssetSourcePlace);   // Override / Project / Content / Fallback
 bool UnregisterSource(IAssetSource);
-bool IsAssetLoaded(AssetAddress);
+bool IsAssetLoaded(AssetAddress);       // not yet, as long as it loads
 int  RefCountFor(AssetAddress, AssetLoaderId);
-int  RefCount(AssetAddress);            // TOTAL references across all owners (0 if not resident)
+int  RefCount(AssetAddress);            // TOTAL references across all owners; a request counts from the moment it asks
 
 // Deferred unload (optional): keep zero-ref entries resident for N frames (re-load within the window
 // revives them). ContentDeliveryRuntime pumps the queue; 0 = immediate unload (default).
@@ -140,13 +141,16 @@ event Action LowMemoryHandled;
 ```
 `AsyncAssetLoadHandle<T>` exposes `Status`, `IsDone` / `IsTerminal`, `Result`, `UniTask Task`,
 `Release()`, and is directly awaitable — the awaiter returns the asset, `null` on a clean miss, and
-rethrows the captured exception on a pipeline failure.
+rethrows the captured exception on a pipeline failure. `Release()` gives back the reference of this one
+request, once, and it may be called before the asset is there. Use either `Release()` or `UnloadAsset` for a
+request, not both.
 
 **Scoped loader — `AssetLoader : IDisposable`:**
 ```csharp
 new AssetLoader(FixedString64Bytes id);           // labels the owner for diagnostics
 // same LoadAssetAsync / InstantiateAsync / UnloadAsset / Destroy surface, all scoped to this owner
-void Dispose();   // destroys its instances, then releases every address it still holds
+void UnloadAsset(AssetAddress);   // gives back ONE load: what was loaded twice stays until it is unloaded twice
+void Dispose();   // destroys its instances, then releases all that it holds or still waits for; can be used again
 ```
 
 **Shared catalog resolution — `RemoteCatalogResolver` (static):**
@@ -397,6 +401,17 @@ through `LoadedBundleRegistry`, and pulls the asset out by its in-bundle name (i
 sub-asset selectors for sprite-in-atlas / mesh-in-fbx). An address unknown to the catalog returns
 `null` so the fallback can serve it.
 
+**All who ask for a thing share it** (`SharedLoads`). That many ask at once is the normal case, not the exception:
+
+| What happens | What follows |
+| --- | --- |
+| Many ask at the same time for one address, or for assets of one bundle | One load, one download, one opening. Each request has a reference of its own, from the moment it asks |
+| The load fails | All who wait get the error, the log says it once, and nothing is kept: the next request tries again |
+| Somebody unloads while it still loads | His handle ends without an asset (`Failed`, no `Error`). When nobody else waits, the asset is released as soon as it is there |
+| An address is asked for as another type than it is loaded as | `null`, no reference, and an error in the log that names both types. A base type is fine |
+| A bundle fails after some of its dependencies were opened | They are given back |
+| Unity cannot open the file of a bundle | An error with the name and the path. A damaged download is deleted, so the next request fetches it again. A file with the right bytes stays, and so does everything inside of the app |
+
 **Never ask for a component.** A bundle finds an asset by its main type only, so `LoadAssetAsync<Transform>`
 returns nothing in a build, while the open project finds it. In the editor and in development builds this is an
 assertion. Load the `GameObject` and take the component from the instance.
@@ -423,6 +438,7 @@ ContentDelivery/
 │  │  ├─ BundleProvisioner.cs        # download → verify → decompress → 1× disk cache
 │  │  ├─ DownloadScheduler.cs        # concurrent provisioning + split retry (network/integrity) + stall watchdog
 │  │  ├─ DownloadSpeedMeter.cs       # Good/Bad throughput classification + transition events
+│  │  ├─ SharedLoads.cs              # one load and one release for all who ask (assets, open bundles)
 │  │  ├─ DeferredUnloadQueue.cs      # frame-delayed release queue (grace window before unload)
 │  │  ├─ CatalogContentDownloader.cs # download all missing remote bundles for a catalog
 │  │  ├─ CatalogAcquirer.cs          # opens the newest catalog, falls back to the one inside of the app
@@ -436,7 +452,7 @@ ContentDelivery/
 │  │  └─ PFound.ContentDelivery.Core.asmdef
 │  └─ Tests/                         # standalone csc/mono runner (Program.cs)
 ├─ Runtime/                          # PFound.ContentDelivery — the Unity layer
-│  ├─ AssetManager.cs · AssetLoader.cs · AssetLoaderId.cs
+│  ├─ AssetManager.cs · AssetLoader.cs · AssetLoaderId.cs · AssetOwner.cs
 │  ├─ AsyncAssetLoadHandle.cs · IAssetSource.cs (+ ResourcesAssetSource) · AssetSourcePlace.cs
 │  ├─ RemoteBundleAssetSource.cs · LoadedBundleRegistry.cs · IBundleMemorySource.cs
 │  ├─ ContentSceneLoader.cs          # scene-from-bundle load (SceneBundleTicket, LoadedContentScene)
@@ -481,10 +497,11 @@ Both source files are wrapped in `#if PFOUND_BESTHTTP`. Assign `DefaultTransport
 `AssetManager`, `AssetLoader`, `ContentCatalogService` and the sources are **main-thread only**.
 `DownloadScheduler` and `BundleProvisioner` call the transport only on the thread of their caller, because
 `UnityWebRequest` works on Unity's main thread and nowhere else. Several downloads still run at once: a
-download is waiting, not work. The work on the downloaded bytes (hash check, LZMA decompression, writing
-the cache file) runs on worker threads, under a concurrency gate that doubles as a memory guard, and one
-at a time for each cache file. WebGL has no worker threads, there it runs on the main thread too. The Core
-layer is BCL-only and free of Unity types, so its logic is unit-testable off-engine.
+download is waiting, not work. One bundle has one download at a time, also when a preload and a load want it
+together: the second one waits, and then finds the file. The work on the downloaded bytes (hash check, LZMA
+decompression, writing the cache file) runs on worker threads, under a concurrency gate that doubles as a
+memory guard. WebGL has no worker threads, there it runs on the main thread too. The Core layer is BCL-only and
+free of Unity types, so its logic is unit-testable off-engine.
 
 ## Downstream Dependents
 
@@ -504,7 +521,7 @@ the natural caller.
 - **Deep memory measurement** (`ContentMemoryReporter.Capture(deep: true)`) only yields real runtime
   sizes in the editor / development builds; elsewhere it reports unmeasured (`-1`).
 - **A missing/failed resolve is not cached** — repeated loads of an unknown address re-walk the chain
-  each time (intentional: keeps misses retryable).
+  each time (intentional: keeps misses retryable). Only those that ask while it runs share it.
 
 ## Testing
 

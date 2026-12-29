@@ -13,7 +13,7 @@ unload and the `Application.lowMemory` hook.
 RemoteBundleAssetSource source = await ContentDeliveryBootstrap.InitializeAsync(
     remoteBaseUrl: "https://cdn.example.com/game");   // registers the primary IAssetSource
 
-// 2. Load by address, ref-counted; release when done.
+// 2. Load by address, ref-counted; release when done. All who ask for an address share one load.
 AsyncAssetLoadHandle<Texture2D> handle = AssetManager.LoadAssetAsync<Texture2D>("ui/hero");
 Texture2D tex = await handle;
 handle.Release();
