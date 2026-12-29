@@ -105,6 +105,235 @@ namespace PFound.ContentDelivery.Tests
             CollectionAssert.IsEmpty(later.Released);
         });
 
+        // A source that keeps everybody waiting until the gate opens. It is the only one that is asked.
+        private static FakeAssetSource SlowSource(out UniTaskCompletionSource gate)
+        {
+            gate = new UniTaskCompletionSource();
+            var slow = new FakeAssetSource { Gate = gate.Task };
+            AssetManager.ResetForTests();
+            AssetManager.UnregisterSource(AssetManager.Sources[0]);
+            AssetManager.RegisterSource(slow);
+            return slow;
+        }
+
+        [Test]
+        public void AHundredAtOnce_MakeOneLoad_AndTheLastReleaseFreesItOnce()
+        {
+            var slow = SlowSource(out var gate);
+            var asset = slow.Add("a");
+            var handles = new AsyncAssetLoadHandle<TestAsset>[100];
+            for (int i = 0; i < handles.Length; i++)
+                handles[i] = AssetManager.LoadAssetAsync<TestAsset>("a", new AssetLoaderId("loader " + i % 7));
+
+            Assert.AreEqual(100, AssetManager.RefCount("a"), "everybody holds it from the request on");
+            Assert.AreEqual(15, AssetManager.RefCountFor("a", new AssetLoaderId("loader 0")));
+            Assert.IsFalse(AssetManager.IsAssetLoaded("a"), "it is not there yet");
+            Assert.AreEqual(0, ContentMemoryReporter.Capture().TotalLoadedAssets, "so it is not in the report");
+
+            gate.TrySetResult();
+            foreach (var handle in handles)
+            {
+                Assert.IsTrue(handle.IsDone, "all are done in the moment in which the source is, not a frame later");
+                Assert.AreSame(asset, handle.Result);
+            }
+            Assert.AreEqual(1, slow.LoadCalls, "one load for all");
+            Assert.IsTrue(AssetManager.LoadAssetAsync<TestAsset>("a").IsDone, "what is there is given at once");
+            AssetManager.UnloadAsset("a");
+
+            for (int i = 1; i < handles.Length; i++) handles[i].Release();
+            Assert.IsTrue(AssetManager.IsAssetLoaded("a"), "one still holds it");
+            CollectionAssert.IsEmpty(slow.Released);
+            handles[0].Release();
+            Assert.IsFalse(AssetManager.IsAssetLoaded("a"));
+            CollectionAssert.AreEqual(new[] { "a" }, slow.Released, "freed once");
+        }
+
+        [UnityTest]
+        public IEnumerator AnErrorReachesAllWhoWait_IsLoggedOnce_AndTheNextRequestWorks() => UniTask.ToCoroutine(async () =>
+        {
+            var slow = SlowSource(out var gate);
+            slow.Add("a");
+            slow.Error = new System.IO.IOException("the line broke");
+            var handles = new[]
+            {
+                AssetManager.LoadAssetAsync<TestAsset>("a"),
+                AssetManager.LoadAssetAsync<TestAsset>("a"),
+                AssetManager.LoadAssetAsync<TestAsset>("a", new AssetLoaderId("other")),
+            };
+            var copy = AssetManager.InstantiateAsync<TestAsset>("a");
+
+            LogAssert.Expect(LogType.Error, new Regex("Load failed for 'a' as TestAsset: .*the line broke")); // a second one would fail the test
+            gate.TrySetResult();
+            foreach (var handle in handles)
+            {
+                Assert.AreEqual(AssetLoadingStatus.Failed, handle.Status);
+                Assert.AreSame(slow.Error, await ErrorOf(handle));
+            }
+            try { await copy; Assert.Fail("a copy of nothing"); }
+            catch (System.IO.IOException) { }
+            Assert.AreEqual(1, slow.LoadCalls, "one load for all");
+            Assert.AreEqual(0, AssetManager.RefCount("a"), "nothing is kept");
+
+            slow.Error = null;
+            Assert.IsNotNull(await AssetManager.LoadAssetAsync<TestAsset>("a"), "the next request tries again");
+            foreach (var handle in handles) handle.Release();
+            Assert.AreEqual(1, AssetManager.RefCount("a"), "a failed load has nothing to give back");
+        });
+
+        private static async UniTask<System.Exception> ErrorOf(AsyncAssetLoadHandle<TestAsset> handle)
+        {
+            try { await handle; }
+            catch (System.Exception e) { return e; }
+            return null;
+        }
+
+        [Test]
+        public void UnloadedWhileItLoads_ComesForNobody_AndIsFreed()
+        {
+            var slow = SlowSource(out var gate);
+            slow.Add("a");
+            slow.Add("b");
+            var other = new AssetLoaderId("other");
+            var alone = AssetManager.LoadAssetAsync<TestAsset>("a");
+            var left = AssetManager.LoadAssetAsync<TestAsset>("b");
+            var stays = AssetManager.LoadAssetAsync<TestAsset>("b", other);
+            var released = AssetManager.LoadAssetAsync<TestAsset>("b", other);
+
+            AssetManager.UnloadAsset("a");
+            AssetManager.UnloadAsset("b");
+            released.Release();
+            CollectionAssert.IsEmpty(slow.Released, "there is nothing to free yet");
+            gate.TrySetResult();
+
+            Assert.AreEqual(AssetLoadingStatus.Failed, alone.Status, "it ends");
+            Assert.IsNull(alone.Result, "without an asset, which is freed already");
+            Assert.IsFalse(AssetManager.IsAssetLoaded("a"));
+            CollectionAssert.AreEqual(new[] { "a" }, slow.Released);
+
+            Assert.IsNull(left.Result);
+            Assert.IsNull(released.Result);
+            Assert.IsNotNull(stays.Result, "the one who did not unload it gets it");
+            Assert.AreEqual(1, AssetManager.RefCount("b"));
+        }
+
+        [Test]
+        public void UnloadedWhileItLoads_WithAGraceWindow_StaysForTheWindow()
+        {
+            AssetManager.DeferredUnloadFrames = 2;
+            var slow = SlowSource(out var gate);
+            slow.Add("a");
+            slow.Add("b");
+            AssetManager.LoadAssetAsync<TestAsset>("a").Release();
+            AssetManager.LoadAssetAsync<TestAsset>("b").Release();
+            AssetManager.FlushDeferredUnloads();
+            gate.TrySetResult();
+
+            Assert.IsTrue(AssetManager.IsAssetLoaded("a"), "the window begins when it is there");
+            Assert.IsTrue(AssetManager.LoadAssetAsync<TestAsset>("b").IsDone, "asked for again in time");
+            AssetManager.PumpDeferredUnloads(Time.frameCount + 2);
+            Assert.IsFalse(AssetManager.IsAssetLoaded("a"));
+            Assert.IsTrue(AssetManager.IsAssetLoaded("b"));
+            CollectionAssert.AreEqual(new[] { "a" }, slow.Released);
+            Assert.AreEqual(2, slow.LoadCalls, "one load for each");
+        }
+
+        [Test]
+        public void AnotherTypeThanTheLoadedOne_IsAnErrorWithBothNames_AndHoldsNothing()
+        {
+            var slow = SlowSource(out var gate);
+            slow.Add("a");
+            var both = new Regex("'a' is loaded as TestAsset and asked for as Material");
+
+            var first = AssetManager.LoadAssetAsync<TestAsset>("a");
+            var waits = AssetManager.LoadAssetAsync<Material>("a");
+            var above = AssetManager.LoadAssetAsync<ScriptableObject>("a");
+            LogAssert.Expect(LogType.Error, both);
+            gate.TrySetResult();
+            Assert.IsNotNull(first.Result);
+            Assert.IsNotNull(above.Result, "a TestAsset is a ScriptableObject");
+            Assert.IsNull(waits.Result);
+            Assert.AreEqual(AssetLoadingStatus.Failed, waits.Status);
+            Assert.AreEqual(2, AssetManager.RefCount("a"), "the wrong one holds nothing");
+
+            LogAssert.Expect(LogType.Error, both);
+            var late = AssetManager.LoadAssetAsync<Material>("a");
+            Assert.IsNull(late.Result);
+            waits.Release();
+            late.Release();
+            Assert.AreEqual(2, AssetManager.RefCount("a"), "and gives nothing back");
+            Assert.AreEqual(1, slow.LoadCalls);
+        }
+
+        [Test]
+        public void WhatAnotherTypeDoesNotFind_IsStillLookedForAsTheOwnType()
+        {
+            var slow = SlowSource(out var gate);
+            slow.Add("a");
+            slow.Add("b");
+            var wrong = AssetManager.LoadAssetAsync<Material>("a"); // the source has no Material there
+            var right = AssetManager.LoadAssetAsync<TestAsset>("a");
+            var rightToo = AssetManager.LoadAssetAsync<TestAsset>("a");
+            var wrongAgain = AssetManager.LoadAssetAsync<Material>("b");
+            var unloaded = AssetManager.LoadAssetAsync<TestAsset>("b");
+            unloaded.Release();
+
+            gate.TrySetResult();
+            Assert.IsNull(wrong.Result);
+            Assert.IsNotNull(right.Result);
+            Assert.AreSame(right.Result, rightToo.Result);
+            Assert.AreEqual(2, AssetManager.RefCount("a"));
+            Assert.IsNull(wrongAgain.Result);
+            Assert.IsNull(unloaded.Result, "who has let go does not start a new load");
+            Assert.IsFalse(AssetManager.IsAssetLoaded("b"));
+            Assert.AreEqual(3, slow.LoadCalls, "twice for a, once for b");
+        }
+
+        [Test]
+        public void AMissIsOneLoadForAllWhoWait()
+        {
+            var slow = SlowSource(out var gate);
+            for (int i = 0; i < 10; i++) AssetManager.LoadAssetAsync<TestAsset>("ghost");
+            gate.TrySetResult();
+            Assert.AreEqual(1, slow.LoadCalls);
+            Assert.AreEqual(0, AssetManager.RefCount("ghost"));
+        }
+
+        [Test]
+        public void AHandleGivesBackOnce_AndOnlyWhatItsLoaderHolds()
+        {
+            var fake = new FakeAssetSource();
+            fake.Add("a");
+            AssetManager.RegisterSource(fake);
+            var first = AssetManager.LoadAssetAsync<TestAsset>("a");
+            var second = AssetManager.LoadAssetAsync<TestAsset>("a");
+
+            first.Release();
+            first.Release();
+            AssetManager.UnloadAsset("a", new AssetLoaderId("somebody who holds nothing"));
+            Assert.IsTrue(AssetManager.IsAssetLoaded("a"), "the second one still holds it");
+            AssetManager.UnloadAsset("a"); // the other way to give back the same reference
+            Assert.IsFalse(AssetManager.IsAssetLoaded("a"));
+            second.Release();
+            CollectionAssert.AreEqual(new[] { "a" }, fake.Released, "freed once");
+        }
+
+        [UnityTest]
+        public IEnumerator SourceRegisteredDuringALoad_IsAskedToo_AndNoneTwice() => UniTask.ToCoroutine(async () =>
+        {
+            var slow = SlowSource(out var gate); // has nothing
+            var before = AssetManager.LoadAssetAsync<TestAsset>("a");
+            var later = new FakeAssetSource();
+            later.Add("a");
+            AssetManager.RegisterSource(later); // stands before the slow one now
+            var after = AssetManager.LoadAssetAsync<TestAsset>("a"); // alone it would have found it
+
+            gate.TrySetResult();
+            Assert.IsNotNull(await after);
+            Assert.AreSame(after.Result, before.Result);
+            Assert.AreEqual(1, slow.LoadCalls);
+            Assert.AreEqual(1, later.LoadCalls);
+        });
+
         [UnityTest]
         public IEnumerator PerLoader_RefCounts_AreIndependent() => UniTask.ToCoroutine(async () =>
         {

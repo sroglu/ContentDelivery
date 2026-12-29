@@ -16,12 +16,14 @@ namespace PFound.ContentDelivery.Tests
         public readonly Dictionary<string, Object> Map = new Dictionary<string, Object>();
         public readonly List<string> Released = new List<string>();
         public UniTask Gate = UniTask.CompletedTask; // every load waits for it
+        public System.Exception Error;               // and then fails with it, when there is one
         public int LoadCalls;
 
         public async UniTask<T> LoadAsync<T>(AssetAddress address) where T : Object
         {
             LoadCalls++;
             await Gate;
+            if (Error != null) throw Error;
             Map.TryGetValue(address.Value, out var asset);
             return asset as T;
         }

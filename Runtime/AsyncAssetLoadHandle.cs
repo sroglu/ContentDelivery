@@ -1,6 +1,7 @@
 using System;
 using Cysharp.Threading.Tasks;
 using UnityEngine;
+using PFound.ContentDelivery.Core;
 
 namespace PFound.ContentDelivery
 {
@@ -19,18 +20,29 @@ namespace PFound.ContentDelivery
         LoadingAsset,
         /// <summary>Success — the asset resolved (terminal).</summary>
         Loaded,
-        /// <summary>Terminal non-success: a clean miss (Error == null, retryable) or a pipeline error (Error != null).</summary>
+        /// <summary>
+        /// Terminal non-success: a clean miss (Error == null, retryable) or a pipeline error (Error != null). Also a load that
+        /// was released before the asset was there, and one that asks for another type than the loaded one, which the log
+        /// says (both Error == null).
+        /// </summary>
         Failed,
     }
 
     /// <summary>Mutable backing state for one load; the handle is a zero-alloc value wrapper over this.</summary>
     internal sealed class AssetLoadOperation<T> where T : UnityEngine.Object
     {
+        public readonly AssetAddress Address;
+        public readonly AssetOwner Owner;
+        public SharedLoads<AssetAddress, AssetOwner, LoadedAsset>.Reference Reference; // what Release() gives back
         public AssetLoadingStatus Status = AssetLoadingStatus.NotLoaded;
         public T Asset;
         public Exception Error;
-        public AssetAddress Address;
-        public AssetLoaderId Loader; // owner whose ref-count Release() drops
+
+        public AssetLoadOperation(AssetAddress address, AssetOwner owner)
+        {
+            Address = address;
+            Owner = owner;
+        }
     }
 
     /// <summary>
@@ -87,10 +99,13 @@ namespace PFound.ContentDelivery
             return op.Asset;
         }
 
-        /// <summary>Releases this handle's reference on the address (ref-counted unload). Safe once terminal.</summary>
+        /// <summary>
+        /// Releases this handle's reference on the address (ref-counted unload), at any time: while the asset still loads, it
+        /// then comes for nobody. A second call and one on a failed load change nothing.
+        /// </summary>
         public void Release()
         {
-            if (_op != null && _op.Address.IsValid) AssetManager.UnloadAsset(_op.Address, _op.Loader);
+            if (_op != null) _op.Reference.GiveBack();
         }
     }
 }

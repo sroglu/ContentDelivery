@@ -202,6 +202,34 @@ namespace PFound.ContentDelivery.Tests
         });
 
         [UnityTest]
+        public IEnumerator AsTheGameDoesIt_ManyRequests_AndSomeLeaveBeforeTheirAssetIsThere() => UniTask.ToCoroutine(async () =>
+        {
+            string cache = FreshCache();
+            var transport = new CountingTransport();
+            var source = OpenSource(_catalog, transport, cache);
+            AssetManager.ResetForTests();
+            AssetManager.RegisterSource(source);
+            var stays = new AssetLoader("place");
+            var leaves = new AssetLoader("place");
+
+            var handles = Enumerable.Range(0, 120).Select(i => (i % 3 == 0 ? leaves : stays)
+                .LoadAssetAsync<GameObject>(i % 2 == 0 ? PrefabAddress : BallAddress)).ToArray();
+            var material = leaves.LoadAssetAsync<Material>(Address); // nobody else wants it
+            leaves.Dispose();
+            await UniTask.WhenAll(handles.Select(handle => handle.Task).Append(material.Task));
+
+            Assert.AreEqual(80, handles.Count(handle => handle.Result != null), "those who stayed");
+            Assert.IsNull(material.Result);
+            Assert.AreEqual(2, transport.Calls, "each bundle once");
+            Assert.AreEqual(80, AssetManager.RefCount(PrefabAddress) + AssetManager.RefCount(BallAddress));
+            Assert.AreEqual(2, source.SnapshotBundleRows().Single(row => row.Name == "e2e_bundle").RefCount, "the tent and the ball, not the material");
+
+            stays.Dispose();
+            AssertClosed(source, cache, _hash, _ballHash);
+            AssetManager.ResetForTests();
+        });
+
+        [UnityTest]
         public IEnumerator AFailingBundle_LeavesNothingOpen([Values] bool isDependency) => UniTask.ToCoroutine(async () =>
         {
             string cache = FreshCache();

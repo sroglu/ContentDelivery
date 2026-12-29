@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Threading.Tasks;
 using Cysharp.Threading.Tasks;
 using Unity.Profiling;
 using UnityEngine;
@@ -6,36 +7,43 @@ using PFound.ContentDelivery.Core;
 
 namespace PFound.ContentDelivery
 {
+    /// <summary>What a source gave for an address. The source has to hear when nobody needs it any more.</summary>
+    internal sealed class LoadedAsset
+    {
+        public readonly Object Asset;
+        public readonly IAssetSource Source;
+
+        public LoadedAsset(Object asset, IAssetSource source)
+        {
+            Asset = asset;
+            Source = source;
+        }
+    }
+
     /// <summary>
     /// Process-wide asset resolution: an ordered source chain (the runtime catalog) plus ref-counted
     /// caching by address. This is the one place that decides which source is asked first, by the
-    /// <see cref="AssetSourcePlace"/> of each. Instantiated copies hold a reference on their source asset until destroyed, so
+    /// <see cref="AssetSourcePlace"/> of each. All requests for one address share one load, also those that come while it
+    /// runs. Instantiated copies hold a reference on their source asset until destroyed, so
     /// the backing bundle stays resident exactly as long as something it produced is alive. Main-thread only.
     /// </summary>
     public static class AssetManager
     {
-        private sealed class Entry
-        {
-            public Object Asset;
-            public int RefCount; // total across all loaders; the entry is freed when this hits 0
-            public IAssetSource Source;
-            // Per-owner breakdown so each loader releases exactly what it took.
-            public readonly Dictionary<AssetLoaderId, int> RefByLoader = new Dictionary<AssetLoaderId, int>();
-        }
-
         // instanceID -> the (address, owner) whose ref-count this instance holds (released on Destroy).
         private readonly struct InstanceRef
         {
             public readonly AssetAddress Address;
-            public readonly AssetLoaderId Loader;
-            public InstanceRef(AssetAddress address, AssetLoaderId loader) { Address = address; Loader = loader; }
+            public readonly AssetOwner Owner;
+            public InstanceRef(AssetAddress address, AssetOwner owner) { Address = address; Owner = owner; }
         }
 
         private static readonly RankedList<IAssetSource> s_sources = new RankedList<IAssetSource>
         {
             { new ResourcesAssetSource(), (int)AssetSourcePlace.Fallback },
         };
-        private static readonly Dictionary<AssetAddress, Entry> s_entries = new Dictionary<AssetAddress, Entry>();
+        private static SharedLoads<AssetAddress, AssetOwner, LoadedAsset> s_assets = NothingLoaded();
+        // The type that a running load asks for.
+        private static readonly Dictionary<AssetAddress, System.Type> s_loadingAs = new Dictionary<AssetAddress, System.Type>();
         private static readonly Dictionary<int, InstanceRef> s_instances = new Dictionary<int, InstanceRef>();
 
         // Deferred unload: when > 0, an entry whose ref-count reaches zero is kept resident for that many frames
@@ -47,7 +55,7 @@ namespace PFound.ContentDelivery
         /// <summary>Raised after a low-memory cleanup (<see cref="HandleLowMemory"/>) runs.</summary>
         public static event System.Action LowMemoryHandled;
 
-        // Wraps the whole resolve (cache check + source-chain walk + load) — the outermost ContentDelivery
+        // Wraps the whole resolve (source-chain walk + load) — the outermost ContentDelivery
         // load span; the remote source and bundle registry nest their own markers beneath it.
         private static readonly ProfilerMarker s_resolveMarker = new(ProfilerCategory.Loading, "ContentDelivery.Resolve");
 
@@ -89,10 +97,17 @@ namespace PFound.ContentDelivery
         public static AsyncAssetLoadHandle<T> LoadAssetAsync<T>(AssetAddress address) where T : Object =>
             LoadAssetAsync<T>(address, AssetLoaderId.Global);
 
-        /// <summary>Loads <paramref name="address"/> on behalf of <paramref name="loader"/> (per-owner ref-count).</summary>
-        public static AsyncAssetLoadHandle<T> LoadAssetAsync<T>(AssetAddress address, AssetLoaderId loader) where T : Object
+        /// <summary>
+        /// Loads <paramref name="address"/> on behalf of <paramref name="loader"/> (per-owner ref-count). The reference counts
+        /// from here on, not only when the asset is there. Everybody who asks for an address has to ask for the same type:
+        /// what is loaded as another one is no result, and an error in the log.
+        /// </summary>
+        public static AsyncAssetLoadHandle<T> LoadAssetAsync<T>(AssetAddress address, AssetLoaderId loader) where T : Object =>
+            LoadAssetAsync<T>(address, new AssetOwner(loader));
+
+        internal static AsyncAssetLoadHandle<T> LoadAssetAsync<T>(AssetAddress address, AssetOwner owner) where T : Object
         {
-            var op = new AssetLoadOperation<T> { Address = address, Loader = loader, Status = AssetLoadingStatus.LoadingAsset };
+            var op = new AssetLoadOperation<T>(address, owner) { Status = AssetLoadingStatus.LoadingAsset };
             DriveLoad(op).Forget();
             return new AsyncAssetLoadHandle<T>(op);
         }
@@ -110,68 +125,51 @@ namespace PFound.ContentDelivery
         {
             try
             {
-                var asset = await LoadInternal<T>(op.Address, op.Loader);
+                var asset = await LoadInternal(op);
                 op.Asset = asset;
                 op.Status = asset != null ? AssetLoadingStatus.Loaded : AssetLoadingStatus.Failed;
             }
             catch (System.Exception e)
             {
-                // op.Error only ever surfaces through GetAwaiter(); every caller in this project awaits
-                // op.Task, which reports completion without ever reading Error. So the real cause — a 404 URL,
-                // a hash mismatch, a retry-exhausted download — was being discarded and the caller saw a bare
-                // null. Log here, at the one place every load funnels through: cold path, and it rescues all
-                // await-Task call sites at once.
-                Debug.LogError($"[ContentDelivery] Load failed for '{op.Address.Value}' as {typeof(T).Name}: {e}");
-                op.Error = e;
+                op.Error = e; // it is in the log already, see LoadFromSourcesAsync
                 op.Status = AssetLoadingStatus.Failed;
             }
         }
 
         public static void UnloadAsset(AssetAddress address) => UnloadAsset(address, AssetLoaderId.Global);
 
-        /// <summary>Releases <paramref name="loader"/>'s reference on <paramref name="address"/>.</summary>
-        public static void UnloadAsset(AssetAddress address, AssetLoaderId loader)
+        /// <summary>
+        /// Releases one reference of <paramref name="loader"/> on <paramref name="address"/>. While the asset still loads that
+        /// counts too: when nobody else waits for it, it is released as soon as it is there. From a loader that holds nothing
+        /// it changes nothing.
+        /// </summary>
+        public static void UnloadAsset(AssetAddress address, AssetLoaderId loader) => UnloadAsset(address, new AssetOwner(loader));
+
+        internal static void UnloadAsset(AssetAddress address, AssetOwner owner) => s_assets.GiveBack(address, owner);
+
+        /// <summary>Releases every reference of <paramref name="owner"/>, also on what still loads.</summary>
+        internal static void UnloadAll(AssetOwner owner) => s_assets.GiveBackAll(owner);
+
+        // The source of an asset that nobody holds any more frees the backing resources (ref-counted bundle closure, etc.).
+        private static SharedLoads<AssetAddress, AssetOwner, LoadedAsset> NothingLoaded() =>
+            new SharedLoads<AssetAddress, AssetOwner, LoadedAsset>((address, loaded) => loaded.Source.Release(address), OnUnused);
+
+        // With a grace window the asset stays resident for a while; a re-load in the meantime revives it.
+        private static void OnUnused(AssetAddress address)
         {
-            if (!s_entries.TryGetValue(address, out var entry)) return;
-
-            // Drop this owner's share; ignore an over-release from a loader that holds nothing.
-            if (entry.RefByLoader.TryGetValue(loader, out int owned))
-            {
-                if (owned <= 1) entry.RefByLoader.Remove(loader);
-                else entry.RefByLoader[loader] = owned - 1;
-            }
-
-            if (--entry.RefCount > 0) return;
-
-            if (s_deferredUnloadFrames > 0)
-            {
-                // Keep the entry resident but mark it for release after the grace window; a re-load revives it.
-                s_deferredUnloads.Enqueue(address, Time.frameCount);
-                return;
-            }
-
-            ReleaseEntry(address);
-        }
-
-        // Removes a zero-ref entry and lets its resolving source free the backing resources (ref-counted bundle
-        // closure, etc.). Skips an entry revived (ref-count back above zero) between queueing and release.
-        private static void ReleaseEntry(AssetAddress address)
-        {
-            if (!s_entries.TryGetValue(address, out var entry)) return;
-            if (entry.RefCount > 0) return;
-            s_entries.Remove(address);
-            entry.Source?.Release(address);
+            if (s_deferredUnloadFrames > 0) s_deferredUnloads.Enqueue(address, Time.frameCount);
+            else s_assets.CloseUnused(address);
         }
 
         /// <summary>Releases every entry whose deferred-unload grace window has elapsed as of <paramref name="currentFrame"/>.
         /// The runtime host calls this each frame; a no-op when no unload is deferred.</summary>
         public static void PumpDeferredUnloads(int currentFrame)
         {
-            if (s_deferredUnloads.Count > 0) s_deferredUnloads.Pump(currentFrame, ReleaseEntry);
+            if (s_deferredUnloads.Count > 0) s_deferredUnloads.Pump(currentFrame, s_assets.CloseUnused);
         }
 
         /// <summary>Immediately releases every entry pending a deferred unload (teardown / low-memory).</summary>
-        public static void FlushDeferredUnloads() => s_deferredUnloads.Flush(ReleaseEntry);
+        public static void FlushDeferredUnloads() => s_deferredUnloads.Flush(s_assets.CloseUnused);
 
         /// <summary>
         /// Low-memory response: releases all non-pinned residency — everything pending a deferred unload is freed now
@@ -186,15 +184,17 @@ namespace PFound.ContentDelivery
             LowMemoryHandled?.Invoke();
         }
 
-        public static bool IsAssetLoaded(AssetAddress address) => s_entries.ContainsKey(address);
+        /// <summary>Is the asset there? Not yet, as long as it loads.</summary>
+        public static bool IsAssetLoaded(AssetAddress address) => s_assets.IsLoaded(address);
 
-        /// <summary>Total references held on <paramref name="address"/> across ALL owners (0 if not resident).</summary>
-        public static int RefCount(AssetAddress address) => s_entries.TryGetValue(address, out var e) ? e.RefCount : 0;
+        /// <summary>Total references held on <paramref name="address"/> across ALL owners, also while it loads.</summary>
+        public static int RefCount(AssetAddress address) => s_assets.CountOf(address);
 
         /// <summary>Clears all cached entries, instances and registered sources (default Resources re-added). Tests only.</summary>
         internal static void ResetForTests()
         {
-            s_entries.Clear();
+            s_assets = NothingLoaded();
+            s_loadingAs.Clear();
             s_instances.Clear();
             s_sources.Clear();
             RegisterSource(new ResourcesAssetSource(), AssetSourcePlace.Fallback);
@@ -203,17 +203,21 @@ namespace PFound.ContentDelivery
 
         /// <summary>
         /// Loads <paramref name="address"/> (taking a reference) and instantiates a copy. The instance
-        /// holds the reference until passed to <see cref="Destroy"/>; null if the address cannot resolve.
+        /// holds the reference until passed to <see cref="Destroy"/>; null if the address cannot resolve, or when the
+        /// reference was released before the asset was there.
         /// </summary>
         public static UniTask<T> InstantiateAsync<T>(AssetAddress address) where T : Object =>
             InstantiateAsync<T>(address, AssetLoaderId.Global);
 
-        public static async UniTask<T> InstantiateAsync<T>(AssetAddress address, AssetLoaderId loader) where T : Object
+        public static UniTask<T> InstantiateAsync<T>(AssetAddress address, AssetLoaderId loader) where T : Object =>
+            InstantiateAsync<T>(address, new AssetOwner(loader));
+
+        internal static async UniTask<T> InstantiateAsync<T>(AssetAddress address, AssetOwner owner) where T : Object
         {
-            var asset = await LoadInternal<T>(address, loader);
+            var asset = await LoadInternal(new AssetLoadOperation<T>(address, owner));
             if (asset == null) return null;
             var instance = Object.Instantiate(asset);
-            s_instances[instance.GetInstanceID()] = new InstanceRef(address, loader);
+            s_instances[instance.GetInstanceID()] = new InstanceRef(address, owner);
             return instance;
         }
 
@@ -225,56 +229,93 @@ namespace PFound.ContentDelivery
             if (s_instances.TryGetValue(id, out var inst))
             {
                 s_instances.Remove(id);
-                UnloadAsset(inst.Address, inst.Loader);
+                UnloadAsset(inst.Address, inst.Owner);
             }
             // Object.Destroy is deferred and throws in edit mode; DestroyImmediate is the edit-mode/tooling path.
             if (Application.isPlaying) Object.Destroy(instance);
             else Object.DestroyImmediate(instance);
         }
 
-        private static async UniTask<T> LoadInternal<T>(AssetAddress address, AssetLoaderId loader) where T : Object
+        // Null when there is no such asset, or when the reference was released before it was there.
+        private static async UniTask<T> LoadInternal<T>(AssetLoadOperation<T> op) where T : Object
+        {
+            bool isLoadingAsOther = s_loadingAs.TryGetValue(op.Address, out var type) && type != typeof(T);
+            // A re-load within the grace window revives the entry — cancel any pending deferred unload.
+            s_deferredUnloads.Cancel(op.Address);
+            op.Reference = s_assets.Take(op.Address, op.Owner, () => LoadFromSourcesAsync<T>(op.Address));
+
+            var loaded = await op.Reference.GetAsync();
+            if (loaded == null)
+            {
+                // That another type found nothing says nothing about this one, so this one has to be asked for itself.
+                return isLoadingAsOther && !op.Reference.IsGivenBack ? await LoadInternal(op) : null;
+            }
+            if (loaded.Asset is T asset) return asset;
+
+            op.Reference.GiveBack();
+            Debug.LogError($"[ContentDelivery] '{op.Address.Value}' is loaded as {loaded.Asset.GetType().Name} and asked for as {typeof(T).Name}. Everybody who asks for an address has to ask for the same type.");
+            return null;
+        }
+
+        // The one load behind all requests for an address. Null = no source has it: a miss is not kept, so it stays retryable.
+        private static async Task<LoadedAsset> LoadFromSourcesAsync<T>(AssetAddress address) where T : Object
         {
             // Marker spans the async resolve so the Profiler attributes the full time-to-resolve here.
             using var _ = s_resolveMarker.Auto();
-
-            if (s_entries.TryGetValue(address, out var cached))
+            s_loadingAs[address] = typeof(T);
+            try
             {
-                cached.RefCount++;
-                AddLoaderRef(cached, loader);
-                // A re-load within the grace window revives the entry — cancel any pending deferred unload.
-                if (s_deferredUnloadFrames > 0) s_deferredUnloads.Cancel(address);
-                return cached.Asset as T;
+                var asked = new List<IAssetSource>();
+                while (TryGetNextSource(asked, out var source))
+                {
+                    asked.Add(source);
+                    var asset = await source.LoadAsync<T>(address);
+                    if (asset != null) return new LoadedAsset(asset, source);
+                }
+                return null;
             }
-
-            T asset = null;
-            IAssetSource resolvedBy = null;
-            for (int i = 0; i < s_sources.Count; i++)
+            catch (System.Exception e)
             {
-                var source = s_sources[i]; // during the wait another source can be registered and move this one
-                asset = await source.LoadAsync<T>(address);
-                if (asset != null) { resolvedBy = source; break; }
+                // Who waits for the task of a handle never sees the error, only that there is no asset. So the reason (a 404,
+                // a wrong hash, a broken line) is said here, once for all who wait.
+                Debug.LogError($"[ContentDelivery] Load failed for '{address.Value}' as {typeof(T).Name}: {e}");
+                throw;
             }
-
-            // Do NOT cache a failed/missing resolve: a miss must stay retryable and report
-            // IsAssetLoaded == false (caching null would pin the address as "loaded" forever).
-            if (asset != null)
+            finally
             {
-                var entry = new Entry { Asset = asset, RefCount = 1, Source = resolvedBy };
-                AddLoaderRef(entry, loader);
-                s_entries[address] = entry;
+                s_loadingAs.Remove(address);
             }
-            return asset;
         }
 
-        private static void AddLoaderRef(Entry entry, AssetLoaderId loader)
+        // The first in the line that was not asked yet. While one of them loads the line can change: one that is registered now
+        // has to be asked too, because those who ask from now on wait for this load.
+        private static bool TryGetNextSource(List<IAssetSource> asked, out IAssetSource next)
         {
-            entry.RefByLoader.TryGetValue(loader, out int n);
-            entry.RefByLoader[loader] = n + 1;
+            foreach (var source in s_sources)
+            {
+                if (asked.Contains(source)) continue;
+                next = source;
+                return true;
+            }
+            next = null;
+            return false;
         }
 
-        /// <summary>How many references <paramref name="loader"/> currently holds on <paramref name="address"/>.</summary>
+        // By id: several loaders can have the same one, and each is an owner of its own.
+        private static Dictionary<AssetLoaderId, int> CountByLoader(AssetAddress address)
+        {
+            var counts = new Dictionary<AssetLoaderId, int>();
+            foreach (var held in s_assets.OwnersOf(address))
+            {
+                counts.TryGetValue(held.Key.Id, out int count);
+                counts[held.Key.Id] = count + held.Value;
+            }
+            return counts;
+        }
+
+        /// <summary>How many references <paramref name="loader"/> currently holds on <paramref name="address"/>, also while it loads.</summary>
         public static int RefCountFor(AssetAddress address, AssetLoaderId loader) =>
-            s_entries.TryGetValue(address, out var e) && e.RefByLoader.TryGetValue(loader, out int n) ? n : 0;
+            CountByLoader(address).TryGetValue(loader, out int count) ? count : 0;
 
         /// <summary>The live source chain, for the memory reporter to collect bundle residency from.</summary>
         internal static IReadOnlyList<IAssetSource> Sources => s_sources;
@@ -286,19 +327,18 @@ namespace PFound.ContentDelivery
         /// </summary>
         internal static IReadOnlyList<AssetMemoryRow> SnapshotAssetRows(bool deep)
         {
-            var rows = new List<AssetMemoryRow>(s_entries.Count);
-            foreach (var kv in s_entries)
+            var rows = new List<AssetMemoryRow>();
+            foreach (var pair in s_assets.Loaded)
             {
-                var entry = kv.Value;
-                var byLoader = new List<LoaderRef>(entry.RefByLoader.Count);
-                foreach (var lr in entry.RefByLoader)
-                    byLoader.Add(new LoaderRef(lr.Key.ToString(), lr.Value));
+                var byLoader = new List<LoaderRef>();
+                foreach (var count in CountByLoader(pair.Key))
+                    byLoader.Add(new LoaderRef(count.Key.ToString(), count.Value));
 
-                string typeName = entry.Asset != null ? entry.Asset.GetType().Name : "null";
-                string source = entry.Source != null ? entry.Source.GetType().Name : "none";
+                var asset = pair.Value.Asset;
+                string typeName = asset != null ? asset.GetType().Name : "null";
                 rows.Add(new AssetMemoryRow(
-                    kv.Key.Value, typeName, entry.RefCount, source, byLoader,
-                    deep ? RuntimeMemorySizeOf(entry.Asset) : -1));
+                    pair.Key.Value, typeName, s_assets.CountOf(pair.Key), pair.Value.Source.GetType().Name, byLoader,
+                    deep ? RuntimeMemorySizeOf(asset) : -1));
             }
             return rows;
         }
