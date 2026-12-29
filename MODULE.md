@@ -459,7 +459,8 @@ A file in the cache has its name only when all of it is there and its hash is ri
 | The caller cancels | `OperationCanceledException`, as soon as all downloads of the run have stopped. Nothing unfinished stays |
 
 Whether there is room is only known beforehand when the catalog knows the sizes and the device says how much is
-free. Otherwise the download begins, and a full device is noticed in the middle.
+free. Otherwise the download begins, and a full device is noticed in the middle. Of an LZMA bundle the catalog knows the
+packed size: whether it fits unpacked is seen when it has arrived.
 
 A loading page can move while one large bundle comes when the transport tells what arrives
 (`IDownloadProgressTransport`, the default one does). With another transport the numbers move at the end of each
