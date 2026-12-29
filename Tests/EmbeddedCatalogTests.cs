@@ -136,9 +136,9 @@ namespace PFound.ContentDelivery.Tests
 
         // As the platform folder an absolute path leads to the folder of the test, so the real StreamingAssets stay as they are.
         private UniTask<CatalogResolveResult> Resolve(
-            string origin, IDownloadTransport server, TimeSpan? pointerTimeLimit = null, TimeSpan? catalogTimeLimit = null) =>
+            string origin, IDownloadTransport server, TimeSpan? pointerTimeLimit = null, TimeSpan? catalogTimeLimit = null, string nameInConfig = null) =>
             RemoteCatalogResolver.ResolveAsync(
-                new RemoteContentConfig(origin, "Android", catalogFileName: null),
+                new RemoteContentConfig(origin, "Android", nameInConfig),
                 new ContentServiceOptions
                 {
                     PlatformFolder = _folder, CacheDirectory = Cache, Transport = server,
@@ -219,6 +219,27 @@ namespace PFound.ContentDelivery.Tests
             LogAssert.Expect(LogType.Warning, new Regex(Regex.Escape(CatalogName) + ".*" + Regex.Escape(other) + ".*other bytes than its name says"));
             Assert.AreEqual(CatalogSource.Embedded, (await Resolve(server.Url, null)).Source);
             CollectionAssert.AreEqual(new[] { newest }, Array.ConvertAll(Directory.GetFiles(Cache), Path.GetFileName), "it is not kept");
+        });
+
+        // The Wi-Fi of a hotel answers every question with a page of its own. Unity's JSON reads it like a catalog in which
+        // everything is missing.
+        [UnityTest]
+        public IEnumerator Resolver_WithAPageInsteadOfTheCatalog_OpensTheOneInside() => UniTask.ToCoroutine(async () =>
+        {
+            const string named = "catalog_test_v1.0_b2_dev.lzma"; // by the config, which does not know the hash
+            Put(Pointer, CatalogName);
+            Put(CatalogName, CatalogBytes());
+            using var server = new TestServer();
+            foreach (string page in new[] { "{}", "{\"error\":\"please log in\"}" })
+            {
+                foreach (string file in new[] { AssetBundleLayout.RemoteCatalogPointerFileName, named })
+                    server.Put(ServerFolder + file, Encoding.UTF8.GetBytes(page));
+                LogAssert.Expect(LogType.Warning, new Regex(Regex.Escape(CatalogName) + ".*" + Regex.Escape(named) + ".*names no bundle"));
+
+                var result = await Resolve(server.Url, null, nameInConfig: named);
+                Assert.AreEqual(CatalogSource.Embedded, result.Source, page);
+                Assert.IsFalse(Directory.Exists(Cache), "nothing is kept");
+            }
         });
 
         [UnityTest]

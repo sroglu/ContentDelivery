@@ -103,6 +103,7 @@ namespace PFound.ContentDelivery.Core.Tests
                 Run("Without a server address the catalog inside of the app opens and nobody is asked", () => Acquire_WithoutServer(temp));
                 Run("A catalog older than the app is not taken, a newer one is", () => Acquire_OlderThanApp(temp));
                 Run("A server that names no catalog is not asked for one", () => Acquire_ServerNamesNone(temp));
+                Run("A page of the network is no catalog, also when it is JSON", () => Acquire_PageInsteadOfAnAnswer(temp));
                 Run("Opening a catalog throws a cancellation by the caller and no other", () => Acquire_Cancellation(temp));
                 Run("Two failures on the way to a catalog are both told", () => Acquire_TellsBothReasons(temp));
                 Run("A silent server costs the start of an app a limited time, for the pointer and for the catalog", () => Acquire_TimeLimits(temp));
@@ -1745,6 +1746,7 @@ namespace PFound.ContentDelivery.Core.Tests
 
         private const string ShippedName = "catalog_game_v1.0_b5_dev_aaaa.lzma"; // inside of the app
         private const string OlderName = "catalog_game_v1.0_b4_dev_cccc.lzma";
+        private const string NameWithoutHash = "catalog_game_v1.0_b6_dev.lzma"; // the config does not know the hash
         private const string ServerFolder = "https://cdn/AssetBundles/Android/";
         private static readonly string NewerName = NameOf("1.0", 6, CatalogFile("newer"));
 
@@ -1776,17 +1778,19 @@ namespace PFound.ContentDelivery.Core.Tests
                         () => CatalogCodec.Decode(whole.AsSpan(0, length).ToArray(), _ => null), "the first " + length + " bytes of a catalog");
         }
 
+        // As Unity's JSON reads a document that speaks of something else: everything is missing, and that is no error.
+        private static Catalog ReadForeignJson(byte[] _) => new Catalog(Array.Empty<CatalogBundle>(), Array.Empty<CatalogAsset>());
+
         private static Catalog DecodeChecked(byte[] file, string name) =>
-            CatalogCodec.DecodeChecked(file, name, new Sha256ContentHasher(), _ => throw new FormatException("no JSON in these tests"));
+            CatalogCodec.DecodeChecked(file, name, new Sha256ContentHasher(), ReadForeignJson);
 
         private static void CatalogCodec_ChecksBothHashes()
         {
-            const string byConfig = "catalog_game_v1.0_b6_dev.lzma"; // the config does not know the hash
             foreach (byte[] file in new[] { CatalogFile("some"), CatalogBinary.Write(CatalogOf("some")) })
             {
                 string name = NameOf("1.0", 6, file);
                 AssertEqual("some", MarkOf(DecodeChecked(file, name)), "the file that was built");
-                AssertEqual("some", MarkOf(DecodeChecked(file, byConfig)), "also under a name that does not know the hash");
+                AssertEqual("some", MarkOf(DecodeChecked(file, NameWithoutHash)), "also under a name that does not know the hash");
                 for (int i = 0; i < file.Length; i++)
                 {
                     file[i] ^= 1;
@@ -1797,7 +1801,7 @@ namespace PFound.ContentDelivery.Core.Tests
             }
 
             byte[] others = CatalogBinary.Write(CatalogOf("some", contentHash: Catalog.ComputeContentHash(new[] { "file-of-others" }, new Sha256ContentHasher())));
-            AssertThrows<ContentDeliveryException>(() => DecodeChecked(others, byConfig), "the name knows nothing, but the catalog is not the one of these bundles");
+            AssertThrows<ContentDeliveryException>(() => DecodeChecked(others, NameWithoutHash), "the name knows nothing, but the catalog is not the one of these bundles");
             AssertThrows<ContentDeliveryException>(() => DecodeChecked(others, NameOf("1.0", 6, others)), "also with a name that fits");
             AssertEqual("some", MarkOf(DecodeChecked(CatalogBinary.Write(CatalogOf("some", contentHash: "")), "catalog.json")), "an old one without any hash");
         }
@@ -1884,8 +1888,7 @@ namespace PFound.ContentDelivery.Core.Tests
             IDownloadTransport server, string cache, string shipped = ShippedName, string origin = "https://cdn", string nameInConfig = null,
             CancellationToken cancellationToken = default, TimeSpan? pointerTimeLimit = null, TimeSpan? catalogTimeLimit = null)
         {
-            var acquirer = new CatalogAcquirer(server, cache, new Sha256ContentHasher(),
-                bytes => throw new FormatException("no JSON in these tests"), pointerTimeLimit, catalogTimeLimit);
+            var acquirer = new CatalogAcquirer(server, cache, new Sha256ContentHasher(), ReadForeignJson, pointerTimeLimit, catalogTimeLimit);
             return Wait(acquirer.AcquireAsync(
                 new RemoteContentConfig(origin, "Android", nameInConfig),
                 shipped == null ? null : CatalogOf("shipped"), shipped, cancellationToken));
@@ -2129,6 +2132,22 @@ namespace PFound.ContentDelivery.Core.Tests
             server.Put(ServerFolder + NewerName, CatalogFile("newer"));
             var byConfig = Acquire(server, Fresh(root), nameInConfig: NewerName);
             AssertEqual("newer", MarkOf(byConfig.Catalog), "a server without a pointer still serves the catalog the config names");
+        }
+
+        // The Wi-Fi of a hotel answers every question with a page of its own, as long as nobody has logged in.
+        private static void Acquire_PageInsteadOfAnAnswer(string root)
+        {
+            foreach (string page in new[] { "<html><body>Please log in</body></html>", "{}", "{\"error\":\"please log in\"}" })
+            {
+                var hotel = new FakeTransport();
+                foreach (string file in new[] { AssetBundleLayout.RemoteCatalogPointerFileName, NameWithoutHash })
+                    hotel.Put(ServerFolder + file, Payload(page));
+                var cache = Fresh(root);
+                AssertShippedOpens(Acquire(hotel, cache, nameInConfig: NameWithoutHash), NameWithoutHash, page);
+                Assert(Acquire(hotel, cache, shipped: null, nameInConfig: NameWithoutHash).Catalog == null, "with nothing inside of the app, nothing opens: " + page);
+                AssertEqual(4, hotel.Calls, "each time the pointer and the catalog: " + page);
+                AssertEqual("", FilesIn(cache), "the page is not kept: " + page);
+            }
         }
 
         private static void Acquire_Cancellation(string root)

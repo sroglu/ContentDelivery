@@ -44,7 +44,8 @@ namespace PFound.ContentDelivery.Core
         /// Decodes a catalog that came over the network, and only when it is the one that was built. It carries two hashes: the
         /// one at the end of its <paramref name="fileName"/> is of all its bytes, <see cref="Catalog.ContentHash"/> is of the
         /// bundles it names. Without the one or the other (a name that the config has predicted, an earlier build) that one is
-        /// not compared. Throws <see cref="ContentDeliveryException"/> like <see cref="Decode(byte[],Func{byte[],Catalog})"/>.
+        /// not compared. A catalog without a single bundle is refused too. Throws <see cref="ContentDeliveryException"/> like
+        /// <see cref="Decode(byte[],Func{byte[],Catalog})"/>.
         /// </summary>
         /// <param name="hasher">MUST match the hasher the catalog was built with.</param>
         public static Catalog DecodeChecked(byte[] bytes, string fileName, IContentHasher hasher, Func<byte[], Catalog> jsonParser)
@@ -56,7 +57,10 @@ namespace PFound.ContentDelivery.Core
             if (hash != null && !hasher.Verify(bytes, hash))
                 throw new ContentDeliveryException("The catalog has other bytes than its name says.");
 
+            // The Wi-Fi of a hotel answers every question with a page of its own. When that is JSON, it can be read like a catalog
+            // in which everything is missing, and under a name without a hash nothing else shows it.
             Catalog catalog = Decode(bytes, jsonParser);
+            if (catalog.AllBundles.Count == 0) throw new ContentDeliveryException("The catalog names no bundle.");
             if (!string.IsNullOrEmpty(catalog.ContentHash) &&
                 catalog.ContentHash != Catalog.ComputeContentHash(catalog.AllBundles.Select(bundle => bundle.Hash), hasher))
                 throw new ContentDeliveryException("The catalog names other bundles than the ones it was built with.");
