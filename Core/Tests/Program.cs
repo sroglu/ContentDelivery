@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Threading;
@@ -61,6 +62,9 @@ namespace PFound.ContentDelivery.Core.Tests
                 Run("DeferredUnloadQueue flush releases everything at once", () => DeferredQueue_Flush());
                 Run("CatalogBinary round-trips bundles, assets, deps, flags + version", () => CatalogBinary_RoundTrips());
                 Run("CatalogBinary rejects non-catalog bytes", () => CatalogBinary_RejectsBadMagic());
+                Run("Scheduler asks the transport on its caller's thread only, several at a time, also for retries", () => Scheduler_StaysOnCallersThread(temp));
+                Run("EnsureBundle checks and unpacks beside the caller's thread", () => Ensure_ChecksBesideTheCaller(temp));
+                Run("EnsureBundle of one bundle by many at once stores it once and fails nobody", () => Ensure_SameBundleAtOnce(temp));
             }
             finally
             {
@@ -671,6 +675,144 @@ namespace PFound.ContentDelivery.Core.Tests
             var result = Wait(scheduler.ProvisionAsync(bundles));
             AssertEqual(3, result.Succeeded, "all provisioned");
             Assert(wentBad, "the speed meter was fed and classified the (sub-threshold) rate as Bad");
+        }
+
+        /// <summary>As the main thread of Unity: what was awaited comes back to the one thread that runs the loop.</summary>
+        private sealed class OneThread : SynchronizationContext
+        {
+            private readonly BlockingCollection<(SendOrPostCallback Call, object State)> _waiting =
+                new BlockingCollection<(SendOrPostCallback, object)>();
+
+            public override void Post(SendOrPostCallback call, object state) => _waiting.Add((call, state));
+
+            public static T Run<T>(Func<Task<T>> start)
+            {
+                var before = Current;
+                var loop = new OneThread();
+                SetSynchronizationContext(loop);
+                try
+                {
+                    Task<T> task = start();
+                    while (!task.IsCompleted)
+                        if (loop._waiting.TryTake(out var next, 5)) next.Call(next.State);
+                    return Program.Wait(task);
+                }
+                finally { SetSynchronizationContext(before); }
+            }
+        }
+
+        /// <summary>Needs a moment for each download, as a network does. Remembers who asked, and how many ran at once.</summary>
+        private sealed class SlowTransport : IDownloadTransport
+        {
+            private readonly IDownloadTransport _inner;
+            private int _running;
+            public readonly HashSet<int> Threads = new HashSet<int>();
+            public int MostAtOnce;
+
+            public SlowTransport(IDownloadTransport inner) { _inner = inner; }
+
+            public async Task<byte[]> DownloadBytesAsync(string url, CancellationToken cancellationToken = default)
+            {
+                lock (Threads)
+                {
+                    Threads.Add(Thread.CurrentThread.ManagedThreadId);
+                    MostAtOnce = Math.Max(MostAtOnce, ++_running);
+                }
+                try
+                {
+                    await Task.Delay(20, cancellationToken);
+                    return await _inner.DownloadBytesAsync(url, cancellationToken);
+                }
+                finally { lock (Threads) _running--; }
+            }
+
+            public Task DownloadToFileAsync(string url, string destinationPath, CancellationToken cancellationToken = default) =>
+                throw new NotSupportedException();
+        }
+
+        /// <summary>Remembers on which threads it had to work.</summary>
+        private sealed class WatchedHasher : IContentHasher
+        {
+            private readonly Sha256ContentHasher _inner = new Sha256ContentHasher();
+            public readonly ConcurrentBag<int> Threads = new ConcurrentBag<int>();
+
+            public string Compute(byte[] data) => _inner.Compute(data);
+            public string ComputeFile(string path) => _inner.ComputeFile(path);
+
+            public bool Verify(byte[] data, string expectedHash)
+            {
+                Threads.Add(Thread.CurrentThread.ManagedThreadId);
+                return _inner.Verify(data, expectedHash);
+            }
+        }
+
+        private static void Scheduler_StaysOnCallersThread(string root)
+        {
+            var dir = Fresh(root);
+            var content = new FakeTransport { FailFirst = 2 };
+            var bundles = PublishBundles(content, 8);
+            var transport = new SlowTransport(content);
+            var scheduler = new DownloadScheduler(new BundleProvisioner(transport, dir, "https://cdn/", maxAttempts: 1),
+                new DownloadSchedulerOptions { MaxConcurrency = 3, RetryBackoff = TimeSpan.FromMilliseconds(1) });
+
+            var result = OneThread.Run(() => scheduler.ProvisionAsync(bundles));
+
+            AssertEqual(8, result.Succeeded, "all bundles provisioned, two of them at the second attempt");
+            AssertEqual(10, content.Calls, "eight downloads and two retries");
+            AssertEqual(3, transport.MostAtOnce, "as many at once as allowed");
+            AssertEqual(1, transport.Threads.Count, "one thread asked the transport");
+            Assert(transport.Threads.Contains(Thread.CurrentThread.ManagedThreadId), "it is the thread of the caller");
+        }
+
+        private static void Ensure_ChecksBesideTheCaller(string root)
+        {
+            var dir = Fresh(root);
+            var transport = new FakeTransport();
+            var bundles = PublishBundles(transport, 2);
+            var hasher = new WatchedHasher();
+            var provisioner = new BundleProvisioner(transport, dir, "https://cdn/", hasher: hasher);
+
+            var paths = OneThread.Run(() => provisioner.EnsureClosureAsync(bundles));
+
+            foreach (var path in paths) Assert(File.Exists(path), "each bundle is in the cache");
+            AssertEqual(2, hasher.Threads.Count, "each bundle was checked");
+            foreach (int thread in hasher.Threads)
+                Assert(thread != Thread.CurrentThread.ManagedThreadId, "the check does not hold up the thread of the caller");
+        }
+
+        private static void Ensure_SameBundleAtOnce(string root)
+        {
+            var dir = Fresh(root);
+            var raw = new byte[200 * 1024];
+            new Random(5).NextBytes(raw);
+            byte[] packed = CompressionCodecs.Default.Compress(raw);
+            var bundles = new[]
+            {
+                new CatalogBundle { Name = "plain", Hash = ContentHash.Compute(raw) },
+                new CatalogBundle { Name = "packed", Hash = ContentHash.Compute(packed), UncompressedHash = "unpacked", Compression = BundleCompression.Lzma },
+            };
+            var transport = new FakeTransport();
+            transport.Put(Url(bundles[0].Hash), raw);
+            transport.Put(Url(bundles[1].Hash), packed);
+
+            // A preload and a load, each with a provisioner of its own on the same cache.
+            var hasher = new WatchedHasher();
+            var provisioners = new[]
+            {
+                new BundleProvisioner(transport, dir, "https://cdn/", maxAttempts: 1, hasher: hasher),
+                new BundleProvisioner(transport, dir, "https://cdn/", maxAttempts: 1, hasher: hasher),
+            };
+            var paths = OneThread.Run(() =>
+            {
+                var all = new List<Task<string>>();
+                for (int i = 0; i < 40; i++) all.Add(provisioners[i % 2].EnsureBundleAsync(bundles[i / 2 % 2]));
+                return Task.WhenAll(all);
+            });
+
+            foreach (string path in new HashSet<string>(paths))
+                AssertEqual(ContentHash.Compute(raw), ContentHash.Compute(File.ReadAllBytes(path)), "complete and right");
+            AssertEqual(2, hasher.Threads.Count, "each bundle was checked and stored once, the others found it");
+            AssertEqual(2, Directory.GetFiles(dir).Length, "two bundles and nothing half written");
         }
 
         private static void SpeedMeter_DirectTransitions()

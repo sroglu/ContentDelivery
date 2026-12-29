@@ -434,9 +434,12 @@ Both source files are wrapped in `#if PFOUND_BESTHTTP`. Assign `DefaultTransport
 ## Threading
 
 `AssetManager`, `AssetLoader`, `ContentCatalogService` and the sources are **main-thread only**.
-`DownloadScheduler` and `BundleProvisioner` push download + LZMA decompression off-thread (under
-concurrency gates that double as memory guards), then hand verified bytes back for main-thread bundle
-loading. The Core layer is BCL-only and free of Unity types, so its logic is unit-testable off-engine.
+`DownloadScheduler` and `BundleProvisioner` call the transport only on the thread of their caller, because
+`UnityWebRequest` works on Unity's main thread and nowhere else. Several downloads still run at once: a
+download is waiting, not work. The work on the downloaded bytes (hash check, LZMA decompression, writing
+the cache file) runs on worker threads, under a concurrency gate that doubles as a memory guard, and one
+at a time for each cache file. WebGL has no worker threads, there it runs on the main thread too. The Core
+layer is BCL-only and free of Unity types, so its logic is unit-testable off-engine.
 
 ## Downstream Dependents
 

@@ -66,7 +66,9 @@ namespace PFound.ContentDelivery.Core
     /// cross-bundle concerns the per-bundle provisioner does not own: a parallelism cap (which doubles as a memory
     /// guard, since only that many bundles hold bytes at once), a whole-bundle retry budget with exponential
     /// backoff on transient failures, aggregate progress + a download speed meter, and an up-front disk-capacity
-    /// check. Pure C# (BCL only) — schedulable and testable without Unity.
+    /// check. Stays on the thread of its caller: a transport may only work there (<c>UnityWebRequest</c> on Unity's main
+    /// thread). Several downloads at once need no other thread, a download is waiting and not work. Progress is reported
+    /// on that thread too. Pure C# (BCL only) — schedulable and testable without Unity.
     /// </summary>
     public sealed class DownloadScheduler
     {
@@ -99,31 +101,28 @@ namespace PFound.ContentDelivery.Core
             using (var gate = new SemaphoreSlim(degree))
             {
                 var tasks = new Task[total];
-                for (int i = 0; i < total; i++)
-                {
-                    int idx = i;
-                    CatalogBundle bundle = bundles[idx];
-                    tasks[idx] = Task.Run(async () =>
-                    {
-                        await gate.WaitAsync(cancellationToken);
-                        try
-                        {
-                            string path = await ProvisionWithRetryAsync(bundle, cancellationToken);
-                            paths[idx] = path;
-                            Interlocked.Add(ref bytes, SafeLength(path));
-                            int c = Interlocked.Increment(ref completed);
-                            Report(progress, c, Volatile.Read(ref failed), total, Interlocked.Read(ref bytes), clock, _options.SpeedMeter);
-                        }
-                        catch (OperationCanceledException) { throw; }
-                        catch
-                        {
-                            int f = Interlocked.Increment(ref failed);
-                            Report(progress, Volatile.Read(ref completed), f, total, Interlocked.Read(ref bytes), clock, _options.SpeedMeter);
-                        }
-                        finally { gate.Release(); }
-                    }, cancellationToken);
-                }
+                for (int i = 0; i < total; i++) tasks[i] = ProvisionInTurnAsync(i);
                 await Task.WhenAll(tasks);
+
+                async Task ProvisionInTurnAsync(int index)
+                {
+                    await gate.WaitAsync(cancellationToken);
+                    try
+                    {
+                        string path = await ProvisionWithRetryAsync(bundles[index], cancellationToken);
+                        paths[index] = path;
+                        Interlocked.Add(ref bytes, SafeLength(path));
+                        int c = Interlocked.Increment(ref completed);
+                        Report(progress, c, Volatile.Read(ref failed), total, Interlocked.Read(ref bytes), clock, _options.SpeedMeter);
+                    }
+                    catch (OperationCanceledException) { throw; }
+                    catch
+                    {
+                        int f = Interlocked.Increment(ref failed);
+                        Report(progress, Volatile.Read(ref completed), f, total, Interlocked.Read(ref bytes), clock, _options.SpeedMeter);
+                    }
+                    finally { gate.Release(); }
+                }
             }
 
             return new SchedulerResult

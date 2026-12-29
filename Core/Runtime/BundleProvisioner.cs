@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Threading;
@@ -23,9 +24,11 @@ namespace PFound.ContentDelivery.Core
         private readonly string _baseUrl;
         private readonly string _localBaseUrl;
         private readonly int _maxAttempts;
-        // Bounds how many bundles decompress at once (CPU-bound + holds a working buffer each) — a count-based
-        // mem/CPU guard; leaves a core for the main thread.
-        private readonly SemaphoreSlim _decompressGate = new SemaphoreSlim(Math.Max(1, Environment.ProcessorCount - 1));
+        // Bounds how many bundles are checked and unpacked at once (CPU-bound + holds a working buffer each) — a
+        // count-based mem/CPU guard; leaves a core for the main thread.
+        private readonly SemaphoreSlim _storeGate = new SemaphoreSlim(Math.Max(1, Environment.ProcessorCount - 1));
+        // One lock for each cache file. Static, because a preload and a load can use two provisioners on the same cache.
+        private static readonly ConcurrentDictionary<string, object> s_storing = new ConcurrentDictionary<string, object>();
 
         /// <param name="baseUrl">Origin for Remote (CDN) bundles.</param>
         /// <param name="localBaseUrl">
@@ -55,7 +58,8 @@ namespace PFound.ContentDelivery.Core
         /// cache file (named by the uncompressed hash) is trusted without re-hashing. On a miss, downloads the stored
         /// object with retry, verifies it against <see cref="CatalogBundle.Hash"/>, then materializes the RAW bundle:
         /// uncompressed content is written as-is; compressed content is stream-decompressed in-flight (the compressed
-        /// blob is never persisted → the cache stays 1×).
+        /// blob is never persisted → the cache stays 1×). The transport is only called on the thread of the caller; the
+        /// work on the downloaded bytes is done beside it.
         /// </summary>
         public async Task<string> EnsureBundleAsync(CatalogBundle bundle, CancellationToken cancellationToken = default)
         {
@@ -73,9 +77,7 @@ namespace PFound.ContentDelivery.Core
                 try
                 {
                     byte[] stored = await _transport.DownloadBytesAsync(url, cancellationToken);
-                    if (!_hasher.Verify(stored, bundle.Hash))
-                        throw new HashMismatchException(bundle.Name);
-                    await MaterializeAsync(bundle, stored, loadable, cancellationToken);
+                    await StoreBesideCallerAsync(bundle, stored, loadable, cancellationToken);
                     return loadable;
                 }
                 catch (OperationCanceledException)
@@ -94,45 +96,57 @@ namespace PFound.ContentDelivery.Core
             throw new RetryCountExceededException(bundle.Name, _maxAttempts, url, last);
         }
 
-        /// <summary>
-        /// Writes the ready-to-load (raw) bundle to <paramref name="loadablePath"/> from the verified stored bytes.
-        /// Uncompressed content is the bundle itself. Compressed content is decompressed by streaming the in-memory
-        /// blob straight into the cache file (input + output streamed → low peak memory) — the compressed blob is
-        /// never written to disk, so the cache is 1×. Decompression runs off-thread under a concurrency gate, after
-        /// a disk-capacity precheck against the uncompressed size the LZMA header declares.
-        /// </summary>
-        private async Task MaterializeAsync(CatalogBundle bundle, byte[] stored, string loadablePath, CancellationToken cancellationToken)
+        // Hashing, unpacking and writing a large bundle takes longer than a frame, and the thread of the caller may be the
+        // one that draws.
+        private async Task StoreBesideCallerAsync(
+            CatalogBundle bundle, byte[] stored, string loadablePath, CancellationToken cancellationToken)
         {
-            if (bundle.Compression == BundleCompression.None)
-            {
-                WriteCacheAtomic(loadablePath, stored);
-                return;
-            }
-
-            long uncompressedLength = Lzma.ReadUncompressedLength(stored);
-            EnsureDiskCapacity(uncompressedLength, bundle.Name);
-
-            await _decompressGate.WaitAsync(cancellationToken);
+            await _storeGate.WaitAsync(cancellationToken);
             try
             {
-                await Task.Run(() =>
-                {
-                    Directory.CreateDirectory(_cacheDirectory);
-                    string temp = loadablePath + ".tmp";
-                    using (var src = new MemoryStream(stored, false))
-                    using (var dst = new FileStream(temp, FileMode.Create, FileAccess.Write))
-                        Lzma.DecompressInto(src, dst);
-                    if (File.Exists(loadablePath)) File.Delete(loadablePath);
-                    File.Move(temp, loadablePath);
-                }, cancellationToken);
-            }
-            catch (Exception e) when (!(e is OperationCanceledException || e is NotEnoughDiskCapacityException))
-            {
-                throw new DecompressionFailedException("Failed to decompress bundle '" + bundle.Name + "'.", e);
+#if UNITY_WEBGL && !UNITY_EDITOR
+                Store(bundle, stored, loadablePath); // a browser has no other thread, a Task.Run would never end there
+#else
+                await Task.Run(() => Store(bundle, stored, loadablePath), cancellationToken);
+#endif
             }
             finally
             {
-                _decompressGate.Release();
+                _storeGate.Release();
+            }
+        }
+
+        /// <summary>
+        /// Checks the downloaded bytes and writes the ready-to-load (raw) bundle to <paramref name="loadablePath"/>.
+        /// Uncompressed content is the bundle itself. Compressed content is decompressed by streaming the in-memory
+        /// blob straight into the cache file (input + output streamed → low peak memory) — the compressed blob is
+        /// never written to disk, so the cache is 1×. Before that a disk-capacity precheck runs against the uncompressed
+        /// size the LZMA header declares. When the same bundle was asked for twice, the first one stores it and the other
+        /// one finds it.
+        /// </summary>
+        private void Store(CatalogBundle bundle, byte[] stored, string loadablePath)
+        {
+            lock (s_storing.GetOrAdd(loadablePath, _ => new object()))
+            {
+                if (File.Exists(loadablePath)) return;
+                if (!_hasher.Verify(stored, bundle.Hash)) throw new HashMismatchException(bundle.Name);
+
+                if (bundle.Compression == BundleCompression.None)
+                {
+                    WriteCache(loadablePath, file => file.Write(stored, 0, stored.Length));
+                    return;
+                }
+
+                EnsureDiskCapacity(Lzma.ReadUncompressedLength(stored), bundle.Name);
+                try
+                {
+                    using (var packed = new MemoryStream(stored, false))
+                        WriteCache(loadablePath, file => Lzma.DecompressInto(packed, file));
+                }
+                catch (Exception e)
+                {
+                    throw new DecompressionFailedException("Failed to decompress bundle '" + bundle.Name + "'.", e);
+                }
             }
         }
 
@@ -164,13 +178,13 @@ namespace PFound.ContentDelivery.Core
             return paths;
         }
 
-        private void WriteCacheAtomic(string path, byte[] bytes)
+        // The bundle gets its name only when it is complete, so a file with that name can be trusted.
+        private void WriteCache(string loadablePath, Action<Stream> write)
         {
             Directory.CreateDirectory(_cacheDirectory);
-            string temp = path + ".tmp";
-            File.WriteAllBytes(temp, bytes);
-            if (File.Exists(path)) File.Delete(path);
-            File.Move(temp, path);
+            string temp = loadablePath + ".tmp";
+            using (var file = new FileStream(temp, FileMode.Create, FileAccess.Write)) write(file);
+            File.Move(temp, loadablePath);
         }
 
         private static string CombineUrl(string baseUrl, string name)
