@@ -17,7 +17,7 @@ namespace PFound.ContentDelivery.Tests
         private readonly HttpListener _listener;
         private readonly CancellationTokenSource _closed = new CancellationTokenSource();
         private readonly Dictionary<string, File> _files = new Dictionary<string, File>();
-        private int _calls, _running, _mostAtOnce;
+        private int _calls, _running;
 
         private sealed class File
         {
@@ -34,7 +34,6 @@ namespace PFound.ContentDelivery.Tests
 
         public int Calls => Volatile.Read(ref _calls);
         public int Running => Volatile.Read(ref _running);
-        public int MostAtOnce => Volatile.Read(ref _mostAtOnce);
 
         public TestServer()
         {
@@ -83,11 +82,8 @@ namespace PFound.ContentDelivery.Tests
 
         private async Task AnswerAsync(HttpListenerContext context)
         {
-            lock (_files)
-            {
-                _calls++;
-                _mostAtOnce = Math.Max(_mostAtOnce, ++_running);
-            }
+            Interlocked.Increment(ref _running);
+            Interlocked.Increment(ref _calls);
             try
             {
                 var response = context.Response;
@@ -123,7 +119,7 @@ namespace PFound.ContentDelivery.Tests
             catch (Exception) { } // the one who asked has gone, or the test is over
             finally
             {
-                lock (_files) _running--;
+                Interlocked.Decrement(ref _running);
             }
         }
 

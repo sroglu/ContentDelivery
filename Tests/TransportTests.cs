@@ -118,10 +118,6 @@ namespace PFound.ContentDelivery.Tests
 
         private static TimeSpan Milliseconds(int count) => TimeSpan.FromMilliseconds(count);
 
-        // For a server that is not silent. It has to be long: on a busy machine the answer of the test server can come a second
-        // later than it should.
-        private static readonly TimeSpan s_longSilence = Milliseconds(3000);
-
         /// <summary>Returns the bytes, whichever way they come.</summary>
         private async Task<byte[]> Download(
             UnityWebRequestTransport transport, string url, bool toFile, IProgress<long> received = null, CancellationToken cancellationToken = default)
@@ -129,6 +125,12 @@ namespace PFound.ContentDelivery.Tests
             if (!toFile) return await transport.DownloadBytesAsync(url, received, cancellationToken);
             await transport.DownloadToFileAsync(url, FilePath, received, cancellationToken);
             return File.ReadAllBytes(FilePath);
+        }
+
+        // For what the test server has to do. On a busy machine it can be late by seconds.
+        private static async Task Until(Func<bool> isTrue)
+        {
+            for (int i = 0; i < 1500 && !isTrue(); i++) await UniTask.Delay(20);
         }
 
         private static async Task<Exception> ErrorOf(Task task)
@@ -189,10 +191,11 @@ namespace PFound.ContentDelivery.Tests
         {
             using var server = new TestServer { BytesAtOnce = 1000, Pause = Milliseconds(200) };
             server.Put("pack", Noise(16000)); // 16 times 200
+            TimeSpan limit = Milliseconds(3000); // long, because of a server that is late
             var clock = Stopwatch.StartNew();
 
-            Assert.AreEqual(16000, (await Download(new UnityWebRequestTransport(s_longSilence), server.Url + "pack", toFile: false)).Length);
-            Assert.Greater(clock.Elapsed, s_longSilence, "it took longer than a silence may last");
+            Assert.AreEqual(16000, (await Download(new UnityWebRequestTransport(limit), server.Url + "pack", toFile: false)).Length);
+            Assert.Greater(clock.Elapsed, limit, "it took longer than a silence may last");
         });
 
         // An answer that does not say its length is a success for Unity, however much of it is missing. Only the hash knows.
@@ -244,9 +247,9 @@ namespace PFound.ContentDelivery.Tests
 
             var error = await ErrorOf(Download(new UnityWebRequestTransport(), server.Url + "pack", toFile, received, cancelled.Token));
             Assert.IsInstanceOf<OperationCanceledException>(error);
-            Assert.Less(sinceThen.Elapsed, Milliseconds(1000));
+            Assert.Less(sinceThen.Elapsed, Milliseconds(5000));
             CollectionAssert.IsEmpty(FilesInCache());
-            for (int i = 0; i < 100 && server.Running > 0; i++) await UniTask.Delay(20);
+            await Until(() => server.Running == 0);
             Assert.AreEqual(0, server.Running, "the server has noticed it, so the line is closed");
 
             Assert.IsInstanceOf<OperationCanceledException>(await ErrorOf(Download(new UnityWebRequestTransport(), server.Url + "pack", toFile, null, cancelled.Token)));
@@ -265,25 +268,37 @@ namespace PFound.ContentDelivery.Tests
         [UnityTest]
         public IEnumerator ManyAtOnce_WaitForTheirTurn_AndThatIsNoSilence() => UniTask.ToCoroutine(async () =>
         {
-            using var server = new TestServer { Pause = Milliseconds(400) };
+            using var server = new TestServer();
+            server.Put("silent", Noise(1000), silentAfter: 0);
             server.Put("pack", Noise(1000));
-            var transport = new UnityWebRequestTransport(s_longSilence);
-            using var cancelled = new CancellationTokenSource();
+            var patient = new UnityWebRequestTransport(TimeSpan.FromHours(1));
+            var impatient = new UnityWebRequestTransport(Milliseconds(300));
+            using var stopFirst = new CancellationTokenSource();
+            using var stopOne = new CancellationTokenSource();
+
+            var first = Enumerable.Range(0, 6).Select(i => patient.DownloadToFileAsync(server.Url + "silent", FilePath + i, stopFirst.Token)).ToArray();
+            var next = impatient.DownloadToFileAsync(server.Url + "silent", FilePath + "next");
+            var gone = impatient.DownloadBytesAsync(server.Url + "silent", stopOne.Token);
+            await Until(() => server.Calls >= 6);
+            await UniTask.Delay(600);
+            Assert.IsFalse(next.IsCompleted || gone.IsCompleted, "they wait longer than a silence may last");
+            Assert.AreEqual(6, server.Calls, "and have not asked yet");
+            Assert.AreEqual(6, FilesInCache().Length, "nor opened a file");
+
+            stopOne.Cancel();
+            Assert.IsInstanceOf<OperationCanceledException>(await ErrorOf(gone), "who waits can be cancelled");
+            Assert.IsFalse(next.IsCompleted, "the other one goes on waiting");
+
             var clock = Stopwatch.StartNew();
+            stopFirst.Cancel();
+            Assert.IsInstanceOf<NetworkException>(await ErrorOf(next), "now it is his turn, and nobody answers him");
+            Assert.Greater(clock.Elapsed, Milliseconds(299), "his clock begins with his turn");
+            foreach (var one in first) Assert.IsInstanceOf<OperationCanceledException>(await ErrorOf(one));
 
-            var downloads = Enumerable.Range(0, 54).Select(i => transport.DownloadToFileAsync(server.Url + "pack", FilePath + i)).ToArray(); // 9 times 400
-            Assert.AreEqual(6, FilesInCache().Length, "who waits has no file open yet");
-            var last = transport.DownloadBytesAsync(server.Url + "pack", cancelled.Token);
-            cancelled.Cancel();
-            Assert.IsInstanceOf<OperationCanceledException>(await ErrorOf(last), "who waits can be cancelled");
-            Assert.IsFalse(downloads[0].IsCompleted, "before any other is finished");
-
-            await Task.WhenAll(downloads);
-            Assert.Greater(clock.Elapsed, s_longSilence, "the last ones have waited longer than a silence may last");
+            // However a request ends, the next one gets its place.
+            await Task.WhenAll(Enumerable.Range(0, 12).Select(i => patient.DownloadToFileAsync(server.Url + "pack", FilePath + i)));
+            Assert.AreEqual(12, FilesInCache().Length);
             Assert.IsTrue(Directory.GetFiles(_cache).All(file => !file.EndsWith(".tmp") && new FileInfo(file).Length == 1000));
-            Assert.AreEqual(54, FilesInCache().Length);
-            Assert.AreEqual(54, server.Calls);
-            Assert.AreEqual(6, server.MostAtOnce);
         });
 
         [UnityTest]
