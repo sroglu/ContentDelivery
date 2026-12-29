@@ -317,9 +317,9 @@ embedded, **Remote** bundles go to `publish/` for upload.
 **The folder inside of the app** is `Assets/StreamingAssets/PFoundContent/AssetBundles/<platform>/`. Only
 `ContentPlatform.GetEmbeddedAssetBundlePath()` says so: the build fills this folder, the catalog is read from
 it, and Local bundles come from it. Never spell the path a second time. When two places disagree, Local bundles
-are missing on a device, and the editor does not show it. After a build the folder holds exactly that build: its
-bundles that ship, its catalog and the pointer. Everything else in it is deleted (`FolderSweep`), so do not keep
-files of your own there.
+are missing on a device, and the editor does not show it. A bundle that ships but is not in the folder stops the
+build. After a build the folder holds exactly that build: its bundles that ship, its catalog and the pointer.
+Everything else in it is deleted (`FolderSweep`), so do not keep files of your own there.
 
 **Pointer-driven resolution** (embedded + remote): each staged catalog is named by a pointer file, so the
 runtime never predicts the hash-stamped name — `embedded-catalog-pointer.txt` (StreamingAssets) and

@@ -56,15 +56,9 @@ namespace PFound.ContentDelivery.Tests
             File.WriteAllText(Path.Combine(_publish, "remote"), "remote");
             _config.OfflineBuild = offline;
 
-            var report = new ContentBuildReport
-            {
-                PublishDirectory = _publish,
-                Bundles = new[]
-                {
-                    new BundleReportEntry { Name = "a", Hash = "local", Local = true },
-                    new BundleReportEntry { Name = "b", Hash = "remote", Local = false },
-                },
-            };
+            var report = Report(
+                new BundleReportEntry { Name = "a", Hash = "local", Local = true },
+                new BundleReportEntry { Name = "b", Hash = "remote", Local = false });
             var catalog = new Catalog(
                 new[]
                 {
@@ -72,8 +66,11 @@ namespace PFound.ContentDelivery.Tests
                     new CatalogBundle { Name = "b", Hash = "remote", Local = offline },
                 },
                 Array.Empty<CatalogAsset>());
-            CatalogEditorBuildRunner.StagePackage(report, catalog, _config, _inside);
+            CatalogEditorBuildRunner.StagePackage(report, catalog, _config);
         }
+
+        private ContentBuildReport Report(params BundleReportEntry[] bundles) =>
+            new ContentBuildReport { PublishDirectory = _publish, StreamingAssetsDirectory = _inside, Bundles = bundles };
 
         private EmbeddedCatalogResult OpenAsTheApp()
         {
@@ -105,18 +102,42 @@ namespace PFound.ContentDelivery.Tests
                 Assert.IsTrue(bundle.Local && File.Exists(Path.Combine(_inside, bundle.Hash)), bundle.Name);
         }
 
-        [Test]
-        public void MissingBundle_StopsTheBuild()
+        [TestCase(true, false)]
+        [TestCase(true, true)]
+        [TestCase(false, true)]
+        public void MissingBundle_StopsTheBuild(bool local, bool offline)
         {
-            var report = new ContentBuildReport
-            {
-                PublishDirectory = _publish,
-                Bundles = new[] { new BundleReportEntry { Name = "a", Hash = "never written" } },
-            };
-            _config.OfflineBuild = true;
+            var report = Report(new BundleReportEntry { Name = "a", Hash = "never_written", Local = local });
+            _config.OfflineBuild = offline;
 
-            Assert.Throws<FileNotFoundException>(() => CatalogEditorBuildRunner.StagePackage(
-                report, new Catalog(Array.Empty<CatalogBundle>(), Array.Empty<CatalogAsset>()), _config, _inside));
+            var stop = Assert.Throws<FileNotFoundException>(() => CatalogEditorBuildRunner.StagePackage(
+                report, new Catalog(Array.Empty<CatalogBundle>(), Array.Empty<CatalogAsset>()), _config));
+            StringAssert.Contains("never_written", stop.Message);
+            CollectionAssert.IsSubsetOf(new[] { "bundle_of_before", "catalog_of_before.lzma", Pointer }, FilesIn(_inside), "the last build still opens");
+        }
+
+        [Test]
+        public void FolderOfABuild_IsTheOneTheAppReads()
+        {
+            const string path = "Assets/__pf_cd_staged_text.txt";
+            var group = ScriptableObject.CreateInstance<AssetGroup>();
+            try
+            {
+                File.WriteAllText(path, "content");
+                AssetDatabase.ImportAsset(path);
+                group.BundleName = "pf_cd_staged";
+                group.Distribution = DistributionMode.Remote; // a Local one would go into the real folder of this project
+                group.Entries.Add(new AssetEntry { Asset = AssetDatabase.LoadAssetAtPath<TextAsset>(path), Address = "text" });
+
+                var report = BundleBuildPipeline.Build(new[] { group }, Path.Combine(_root, "build"));
+                Assert.AreEqual(ContentPlatform.GetEmbeddedAssetBundlePath(), report.StreamingAssetsDirectory);
+                CollectionAssert.AreEqual(new[] { report.Bundles.Single().Hash }, FilesIn(report.PublishDirectory));
+            }
+            finally
+            {
+                Object.DestroyImmediate(group);
+                AssetDatabase.DeleteAsset(path);
+            }
         }
 
         [Test]
