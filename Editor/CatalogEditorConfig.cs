@@ -96,30 +96,35 @@ namespace PFound.ContentDelivery.Editor
         [FoldoutGroup("Catalog Version")]
         [InfoBox("@NoEmbeddedCatalogError", InfoMessageType.Error, "@ShowNoEmbeddedCatalogError")]
         [ShowInInspector, ReadOnly, DisplayAsString, LabelText("Current Catalog (live pointer)")]
-        [Tooltip("What the runtime resolves now, from the embedded catalog pointer. 'none / not built' until an App Build stages one.")]
-        string CurrentCatalogDisplay => LiveEmbeddedCatalogFile(EmbeddedFolder()) ?? "none / not built";
+        [Tooltip("What the runtime resolves now, from the embedded catalog pointer. 'none / not built' until an App Build stages one, and when it is damaged.")]
+        string CurrentCatalogDisplay => LiveEmbeddedCatalog(EmbeddedFolder()).FileName ?? "none / not built";
 
         string EmbeddedFolder() => ContentPlatform.GetEmbeddedAssetBundlePath(PlatformFolder());
 
         /// <summary>
-        /// The file name of the catalog that ships in <paramref name="embeddedDir"/>, or null when there is none: no
-        /// pointer, or one that names a file that is not there. Read from the disk, so it tells what an app would open and
-        /// not what this config intends.
+        /// What an app built now would open from <paramref name="embeddedDir"/>. It is read the way the app reads it, so a
+        /// damaged catalog is not found, like a missing one, and <see cref="EmbeddedCatalogResult.Problem"/> says why. It
+        /// comes from the disk and not from what this config intends.
         /// </summary>
-        internal static string LiveEmbeddedCatalogFile(string embeddedDir)
+        internal static EmbeddedCatalogResult LiveEmbeddedCatalog(string embeddedDir) =>
+            // In the editor StreamingAssets is a folder on the disk, so the read is over when the call returns.
+            EmbeddedCatalogReader.ReadAsync(embeddedDir).GetAwaiter().GetResult();
+
+        /// <summary>
+        /// An offline app has nothing but the catalog inside of it. Without one that opens, the player build still succeeds,
+        /// and the app starts without any content. So it is said in red, before anybody builds. Null when there is nothing to
+        /// say: the catalog opens, or the config is online, and then the server can have one.
+        /// </summary>
+        internal string OfflineCatalogError(string embeddedDir)
         {
-            string pointer = Path.Combine(embeddedDir, AssetBundleLayout.EmbeddedCatalogPointerFileName);
-            if (!File.Exists(pointer)) return null;
-            string file = File.ReadAllText(pointer).Trim();
-            return File.Exists(Path.Combine(embeddedDir, file)) ? file : null;
+            if (!OfflineBuild) return null;
+            var inside = LiveEmbeddedCatalog(embeddedDir);
+            return inside.Found ? null
+                : $"No catalog inside of the app for {PlatformFolder()} — an app built now starts without any content. Build the content for this platform first. {inside.Problem}";
         }
 
-        // An offline app has nothing but the catalog inside of it. Without one the player build still succeeds, and the app
-        // starts without any content. So it is said in red here, before anybody builds.
-        bool ShowNoEmbeddedCatalogError => OfflineBuild && LiveEmbeddedCatalogFile(EmbeddedFolder()) == null;
-
-        string NoEmbeddedCatalogError =>
-            $"No catalog inside of the app for {PlatformFolder()} — an app built now starts without any content. Build the content for this platform first.";
+        string NoEmbeddedCatalogError => OfflineCatalogError(EmbeddedFolder());
+        bool ShowNoEmbeddedCatalogError => NoEmbeddedCatalogError != null;
 
         // Per-platform embedded build table (Platform → ✓/✗ + size + catalog + build mode). dir stat + pointer read;
         // the mode is parsed from the catalog FILE NAME (all metadata lives in the name). LOCAL build state — NOT the CDN.
@@ -134,7 +139,7 @@ namespace PFound.ContentDelivery.Editor
                 {
                     string dir = ContentPlatform.GetEmbeddedAssetBundlePath(p);
                     if (!ContentPlatform.HasEmbeddedBundles(p)) { d[p] = "✗ none"; continue; }
-                    string cat = LiveEmbeddedCatalogFile(dir);
+                    string cat = LiveEmbeddedCatalog(dir).FileName;
                     string mode = cat != null ? CatalogNameVersion.Parse(cat).Mode : null;   // mode from the FILE NAME, not content
                     d[p] = $"✓ ({FormatSize(DirFilesSize(dir))})"
                          + (cat != null ? $"  {cat}" : "  (no catalog)")
@@ -175,13 +180,13 @@ namespace PFound.ContentDelivery.Editor
         {
             // Prefer reveal-SELECTING the live embedded catalog for the active platform (highlights the real file the
             // runtime resolves); fall back to the raw build-output dir. RevealInFinder is cross-platform (Finder/Explorer).
-            string catalog = LiveEmbeddedCatalogFile(EmbeddedFolder());
+            string catalog = LiveEmbeddedCatalog(EmbeddedFolder()).FileName;
             EditorUtility.RevealInFinder(catalog != null ? Path.Combine(EmbeddedFolder(), catalog) : CatalogEditorBuildRunner.OutputDirectory);
         }
 
         // Enable the reveal button only when there is something to open: an embedded package or the raw build output.
         bool HasBuildToReveal =>
-            LiveEmbeddedCatalogFile(EmbeddedFolder()) != null || Directory.Exists(CatalogEditorBuildRunner.OutputDirectory);
+            LiveEmbeddedCatalog(EmbeddedFolder()).Found || Directory.Exists(CatalogEditorBuildRunner.OutputDirectory);
 
         [FoldoutGroup("Build Readiness (LOCAL only — not the CDN)"), GUIColor(0.9f, 0.5f, 0.4f)]
         [Button("Clear Build (embedded, this platform)")]
@@ -351,7 +356,8 @@ namespace PFound.ContentDelivery.Editor
                     yield return AuthoringIssue.Warning($"Build # override {n} is below the last built #{_catalogBuildNumber} — it will be raised to {_catalogBuildNumber} (min = last build).");
             }
 
-            if (ShowNoEmbeddedCatalogError) yield return AuthoringIssue.Error(NoEmbeddedCatalogError);
+            string noCatalog = NoEmbeddedCatalogError;
+            if (noCatalog != null) yield return AuthoringIssue.Error(noCatalog);
 
             if (OfflineBuild) yield break; // env/upload ignored offline
 

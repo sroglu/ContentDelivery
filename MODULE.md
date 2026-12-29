@@ -279,7 +279,7 @@ anywhere under `Assets` — the pipeline finds them via `AssetDatabase`):
 The inspectors of these assets validate all the time and show what is wrong in red. Two of the errors are about
 apps that build without a complaint and then miss content: a **group whose asset was deleted** but is still
 named in a set, and a **missing or damaged catalog inside of the app** for the platform (in the manifest always,
-in the config while `OfflineBuild` is on).
+in the config while `OfflineBuild` is on). Both read it the way the app does and name the file that does not open.
 
 **Authoring-inspector convention (Odin selector is broken on this Unity):** the Odin enum/dropdown
 selector window throws `MissingMethodException` when clicked on this Unity version. So EVERY dropdown in

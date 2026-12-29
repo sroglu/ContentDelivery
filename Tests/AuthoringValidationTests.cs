@@ -86,22 +86,39 @@ namespace PFound.ContentDelivery.Tests
         }
 
         [Test]
-        public void LiveCatalog_IsTheOneTheAppWouldOpen()
+        public void OfflineConfig_SaysInRedWhichFileKeepsTheAppFromOpening()
         {
-            Assert.IsNull(CatalogEditorConfig.LiveEmbeddedCatalogFile(_folder), "nothing was built");
+            var config = Make<CatalogEditorConfig>();
+            void AssertRed(string file, string when)
+            {
+                Assert.IsNull(CatalogEditorConfig.LiveEmbeddedCatalog(_folder).FileName, "not shown as the current catalog: " + when);
+                config.OfflineBuild = false;
+                Assert.IsNull(config.OfflineCatalogError(_folder), "the server can have one: " + when);
+                config.OfflineBuild = true;
+                StringAssert.Contains("No catalog inside of the app", config.OfflineCatalogError(_folder), when);
+                StringAssert.Contains(Path.Combine(_folder, file), config.OfflineCatalogError(_folder), when);
+            }
 
+            AssertRed(Pointer, "nothing was built");
             File.WriteAllText(Path.Combine(_folder, Pointer), "\n");
-            Assert.IsNull(CatalogEditorConfig.LiveEmbeddedCatalogFile(_folder), "a pointer that names nothing");
-
+            AssertRed(Pointer, "a pointer that names nothing");
             File.WriteAllText(Path.Combine(_folder, Pointer), CatalogName + "\n");
-            Assert.IsNull(CatalogEditorConfig.LiveEmbeddedCatalogFile(_folder), "a pointer without its catalog");
+            AssertRed(CatalogName, "a pointer without its catalog");
 
-            File.WriteAllText(Path.Combine(_folder, CatalogName), "");
-            Assert.AreEqual(CatalogName, CatalogEditorConfig.LiveEmbeddedCatalogFile(_folder));
+            byte[] whole = CatalogBinary.Write(new Catalog(Array.Empty<CatalogBundle>(), Array.Empty<CatalogAsset>()));
+            foreach (int length in new[] { 0, whole.Length / 2 })
+            {
+                File.WriteAllBytes(Path.Combine(_folder, CatalogName), whole.Take(length).ToArray());
+                AssertRed(CatalogName, "the editor was closed after " + length + " bytes of the catalog");
+            }
+
+            File.WriteAllBytes(Path.Combine(_folder, CatalogName), whole);
+            Assert.IsNull(config.OfflineCatalogError(_folder));
+            Assert.AreEqual(CatalogName, CatalogEditorConfig.LiveEmbeddedCatalog(_folder).FileName);
         }
 
         [Test]
-        public void OfflineConfig_WithoutACatalogInside_IsAnError()
+        public void PlatformWithoutACatalogInside_IsAnErrorInBothInspectors()
         {
             var config = Make<CatalogEditorConfig>();
             config.BuildPlatform = ContentBuildTarget.StandaloneWindows;
@@ -111,6 +128,10 @@ namespace PFound.ContentDelivery.Tests
             StringAssert.DoesNotContain("No catalog inside of the app", Join(config.Validate(), MessageType.Error), "the server can have one");
             config.OfflineBuild = true;
             StringAssert.Contains("No catalog inside of the app for StandaloneWindows64", Join(config.Validate(), MessageType.Error));
+
+            var manifest = Make<ContentBuildManifest>();
+            manifest.Config = config;
+            StringAssert.Contains("Embedded catalog not found for platform 'StandaloneWindows64'", Join(manifest.Validate(), MessageType.Error));
         }
 
         [Test]

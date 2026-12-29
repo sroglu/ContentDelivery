@@ -139,8 +139,7 @@ namespace PFound.ContentDelivery.Editor
         /// </summary>
         internal IEnumerable<AuthoringIssue> CompareWithLastBuild(IReadOnlyList<AssetGroup> resolved, string platform, string embeddedDir)
         {
-            // In the editor StreamingAssets is a folder on the disk, so the read is over when the call returns.
-            var lastBuilt = EmbeddedCatalogReader.ReadAsync(embeddedDir).GetAwaiter().GetResult();
+            var lastBuilt = CatalogEditorConfig.LiveEmbeddedCatalog(embeddedDir);
             if (!lastBuilt.Found)
             {
                 yield return AuthoringIssue.Error($"Embedded catalog not found for platform '{platform}' — content build incomplete. {lastBuilt.Problem}");
