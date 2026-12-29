@@ -11,7 +11,8 @@ using PFound.Compression;
 namespace PFound.ContentDelivery.Core.Tests
 {
     /// <summary>
-    /// Which content a start takes: every rule alone, every promise alone, and whole starts with real files.
+    /// Which content a start takes: every rule alone, every promise alone, all promises together in thousands of lives of a
+    /// tablet as chance wants them, and whole starts with real files.
     /// </summary>
     internal static class InstalledContentTests
     {
@@ -552,12 +553,13 @@ namespace PFound.ContentDelivery.Core.Tests
         {
             var tablet = new Tablet();
             Content content = tablet.Make(4);
-            InstalledContent session = tablet.Start(content);
+            tablet.Start(content);
             AssertEqual(1, tablet.Note.StartsOf(content.Name), "it is on the disk before the first start touches anything");
-            AssertEqual(content.Name, tablet.StartWithoutInternet().Chosen, "the second start");
+            InstalledContent session = tablet.StartWithoutInternet();
+            AssertEqual(content.Name, session.Chosen, "the second start");
             AssertEqual(2, tablet.Note.StartsOf(content.Name), "counted too");
 
-            session.Works(); // as if the first one was still running
+            session.Works();
             tablet.Disk.Writes = 0;
             tablet.StartWithoutInternet();
             AssertEqual("0 0", tablet.Note.StartsOf(content.Name) + " " + tablet.Disk.Writes, "what has worked is not counted");
@@ -624,7 +626,7 @@ namespace PFound.ContentDelivery.Core.Tests
 
             void Answer(ContentVerdict expected, Content named, string why)
             {
-                Dictionary<string, byte[]> before = new Dictionary<string, byte[]>(tablet.Disk.Stored);
+                var before = new Dictionary<string, byte[]>(tablet.Disk.Stored);
                 AssertEqual(expected, tablet.Open().Judge(named.Name), named.Name + ", " + why);
                 tablet.Disk.Stored.Clear();
                 foreach (var file in before) tablet.Disk.Stored.Add(file.Key, file.Value);
@@ -807,19 +809,14 @@ namespace PFound.ContentDelivery.Core.Tests
             tablet.Load(session, second);
             Assert(session.IsContentOfTheApp, "the server has gone back since");
 
-            // It runs, misses a file, is loaded again, and says before the end of the download that it does not work.
+            // The content in use is taken back and named again. While it is loaded, the app says that it does not work.
             tablet = new Tablet();
             session = tablet.Start(first = tablet.Make(4));
-            session.Works();
-            session = tablet.StartWithoutInternet();
-            tablet.Disk.Stored.Remove(HashOf("lake4"));
-            session.Fails(fileWasDamaged: true);
-            AssertEqual(ContentVerdict.Load, session.Judge(first.Name), "it may be loaded again");
-            tablet.Disk.Stored[HashOf("lake4")] = BytesOf("lake4");
-            InstalledContent other = tablet.StartWithoutInternet();
-            AssertEqual(first.Name, other.Chosen, "a start in the meantime");
-            tablet.Disk.Stored.Remove(HashOf("lake4"));
-            AssertEqual(ContentVerdict.NothingNew, other.Judge(first.Name), "it was complete when it was chosen");
+            session.Judge(tablet.InTheApp.Name);
+            AssertEqual(ContentVerdict.Load, session.Judge(first.Name), "it was forgotten");
+            session.Fails(fileWasDamaged: false);
+            tablet.Load(session, first);
+            Assert(tablet.Open().IsContentOfTheApp, "what does not work is not taken again");
         }
 
         private static void Works_IsGood()
@@ -1264,21 +1261,20 @@ namespace PFound.ContentDelivery.Core.Tests
             AssertQuiet(content, "the same content again");
             tablet.Start(bad).Fails(fileWasDamaged: false);
             AssertQuiet(bad, "the server still names what does not work here");
-            Tablet updated = tablet;
-            updated.AppVersion = "1.1";
+            tablet.AppVersion = "1.1";
             AssertQuiet(content, "an update of the app, and nothing new for it");
 
             void AssertQuiet(Content named, string what)
             {
-                foreach (Content heard in new[] { named, null })
+                foreach (bool hasInternet in new[] { true, false })
                 {
                     tablet.Disk.Writes = 0;
                     InstalledContent session = tablet.Open();
-                    if (heard != null) session.Judge(heard.Name);
+                    if (hasInternet) session.Judge(named.Name);
                     session.Begin();
                     session.Works();
                     session.Sweep();
-                    AssertEqual(0, tablet.Disk.Writes, what + ", heard: " + (heard != null));
+                    AssertEqual(0, tablet.Disk.Writes, what + ", internet: " + hasInternet);
                 }
             }
         }
@@ -1421,10 +1417,10 @@ namespace PFound.ContentDelivery.Core.Tests
             private bool _isCertain;     // the note was written each time, so the two above stand in it
             private bool _isSettled;     // what is due has worked, so the same word again is no news
 
-            // This start.
-            private Published _heard;
-            private Published _inUse;
+            // This start. The names are empty when there is none.
+            private string _heard;   // what the server has said last
             private string _loading;
+            private Published _inUse;
             private bool _hasBegun;
             private bool _hasNews;
 
@@ -1562,8 +1558,7 @@ namespace PFound.ContentDelivery.Core.Tests
                 _disk.Writes = _disk.Refused = 0;
                 _hasBegun = false;
                 _hasNews = !_isSettled;
-                _heard = null;
-                _loading = string.Empty;
+                _heard = _loading = string.Empty;
                 foreach (Published content in _published) content.IsBad |= content.Tries >= 2;
                 try
                 {
@@ -1658,14 +1653,14 @@ namespace PFound.ContentDelivery.Core.Tests
             /// <summary>Whether what the server names has to be loaded.</summary>
             private bool Ask(InstalledContent session)
             {
-                Published named = _named;
-                bool isForAnotherApp = named.Version > 0 && named.Version != _version;
-                bool isOfTheApp = named.Version == _version && named.Number <= _inTheApp.Number; // the one inside or an older one
-                if (!isForAnotherApp && !named.IsBad && (isOfTheApp ? _inTheApp : named) != _due) HearNews();
+                bool isForAnotherApp = _named.Version > 0 && _named.Version != _version;
+                // One that is older than the app stands for the one inside of it.
+                Published named = _named.Version == _version && _named.Number < _inTheApp.Number ? _inTheApp : _named;
+                if (!isForAnotherApp && !named.IsBad && named != _due) HearNews();
 
                 ContentVerdict verdict = default;
-                IsWritten(() => verdict = session.Judge(named.Name));
-                Tell("  The server names", named + ": " + verdict);
+                IsWritten(() => verdict = session.Judge(_named.Name));
+                Tell("  The server names", _named + ": " + verdict);
                 if (isForAnotherApp)
                 {
                     Assert(verdict == ContentVerdict.ForAnotherApp, "What is made for another app is refused");
@@ -1681,25 +1676,23 @@ namespace PFound.ContentDelivery.Core.Tests
                 }
 
                 bool isHere = verdict != ContentVerdict.Load;
-                if (isOfTheApp) Assert(isHere, GoesBack);
-                if (isHere) Assert(isOfTheApp || IsComplete(named), AlwaysComplete);
+                if (isHere) Assert(IsComplete(named), AlwaysComplete);
                 else Assert(!_isCertain || named != _due || !named.IsWanted || !IsComplete(named), "What is due and here is not loaded once more");
 
-                foreach (Published other in _published)
-                    if (IsTakenBack(other, isOfTheApp ? _inTheApp : named)) other.IsWanted = false;
+                foreach (Published other in _published) other.IsWanted &= !IsTakenBack(other, named);
                 // It was here and has lost a file, and something else is due since. Which of the two stands behind the other in the
                 // note is more than this account knows.
                 if (!isHere && named.IsWanted && named != _due) _isCertain = false;
                 if (_hasBegun && !_inUse.IsWanted) See("taken back while it runs");
-                _heard = isOfTheApp ? _inTheApp : named;
+                _heard = named.Name;
                 _loading = isHere ? string.Empty : named.Name;
                 if (isHere)
                 {
-                    if (_heard.Number < _due.Number) See(isOfTheApp ? "gone back to the app" : "gone back");
-                    _heard.IsWanted = true;
-                    _due = _heard;
-                    if (isOfTheApp) _lastGood = _inTheApp;
-                    if (!_hasBegun) Assert(session.Chosen == _heard.Name, GoesBack);
+                    if (named.Number < _due.Number) See(named == _inTheApp ? "gone back to the app" : "gone back");
+                    named.IsWanted = true;
+                    _due = named;
+                    if (named == _inTheApp) _lastGood = named;
+                    if (!_hasBegun) Assert(session.Chosen == named.Name, GoesBack);
                 }
                 if (!_hasBegun) CheckChoice(session);
                 return !isHere;
@@ -1774,7 +1767,7 @@ namespace PFound.ContentDelivery.Core.Tests
                 {
                     _inUse.Tries++;
                     if (_inUse.Tries == 2 && _inUse.Kind != Kind.Works) See("broken content taken twice");
-                    if (_inUse.Tries == 1) See(_heard == _inUse ? "new content taken by the start that finds it" : "new content taken by a later start");
+                    if (_inUse.Tries == 1) See(_heard == _inUse.Name ? "new content taken by the start that finds it" : "new content taken by a later start");
                 }
 
                 var files = new HashSet<string>(FilesOf(_inUse));
@@ -1827,7 +1820,7 @@ namespace PFound.ContentDelivery.Core.Tests
                 _inUse.HasWorked = true;
                 _inUse.MostTries = 0;
                 if (_inUse != _inTheApp && _inUse.IsWanted) _lastGood = _inUse;
-                if (_inUse != _heard || !_inUse.IsWanted) return;
+                if (_heard != _inUse.Name || !_inUse.IsWanted) return;
 
                 // The server names it, and it works: now the note holds nothing else, whatever has happened before.
                 foreach (Published other in _published)

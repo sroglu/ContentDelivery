@@ -44,10 +44,10 @@ namespace PFound.ContentDelivery.Core
     /// before a content on trial is touched, so an app that ends at any moment does not try the same one for ever. A start
     /// without news writes nothing.
     /// <para>
-    /// A start: <see cref="Open"/>. When the server has named a catalog, <see cref="Judge"/>, and if it says so the download and
-    /// <see cref="Ready"/>. <see cref="Begin"/> before anything of the content is opened; what the server says after that is for
-    /// the next start. When the first screen stands <see cref="Works"/> and <see cref="Sweep"/>, otherwise <see cref="Fails"/>,
-    /// and the session goes on with the content of the app.
+    /// A start: <see cref="Open"/>. When the server has named a catalog, <see cref="Judge"/>, and if it says so the download: the
+    /// catalog, then <see cref="MissingBundles"/>, then <see cref="Ready"/>. <see cref="Begin"/> before anything of the content is
+    /// opened; what the server says after that is for the next start. When the first screen stands <see cref="Works"/> and
+    /// <see cref="Sweep"/>, otherwise <see cref="Fails"/>, and the session goes on with the content of the app.
     /// </para>
     /// Not made for several threads: the calls have to come one after another. Nothing here asks the network.
     /// </summary>
@@ -77,11 +77,15 @@ namespace PFound.ContentDelivery.Core
             Choose();
         }
 
-        /// <param name="folder">Where the downloads of this app lie, all of them directly in it. It does not have to be there yet.</param>
+        /// <param name="folder">Where the downloads of this app lie, all directly in it. It does not have to be there yet.</param>
         /// <param name="appVersion">The version of the app. Its catalogs carry it in their names.</param>
         /// <param name="catalogInTheApp">The file name of the catalog inside of the app; null when it has no content inside.</param>
-        /// <param name="isInTheApp">Whether a bundle of any catalog lies inside of the app. Those are never looked for in the folder.</param>
-        /// <param name="decode">Opens the bytes of a catalog file, see <see cref="CatalogCodec"/>. Throws when they are damaged.</param>
+        /// <param name="isInTheApp">
+        /// Whether a bundle, of any catalog, lies inside of the app. Then nobody looks for it in the folder.
+        /// </param>
+        /// <param name="decode">
+        /// Opens the bytes of a catalog file, see <see cref="CatalogCodec"/>. Throws when they are damaged.
+        /// </param>
         /// <param name="hasher">Has made the hashes that <see cref="Ready"/> gets.</param>
         public static InstalledContent Open(
             string folder, string appVersion, string catalogInTheApp,
@@ -196,7 +200,8 @@ namespace PFound.ContentDelivery.Core
         /// never fetch it again.
         /// </summary>
         /// <param name="catalog">
-        /// The content that <see cref="Judge"/> wants to have loaded. Its catalog file has to lie among the downloads first:
+        /// The content that <see cref="Judge"/> wants to have loaded. Whoever has loaded it has checked it: the file name of a
+        /// bundle must be no path, because this can delete that file. Its catalog file has to lie among the downloads first:
         /// <see cref="Sweep"/> reads there which bundles it must not delete.
         /// </param>
         public IReadOnlyList<CatalogBundle> MissingBundles(Catalog catalog) =>
@@ -223,8 +228,12 @@ namespace PFound.ContentDelivery.Core
         }
 
         /// <summary>
-        /// This session takes the chosen content now, before anything of it is loaded. Returns <see cref="Chosen"/>: when the note
+        /// This session takes the chosen content now, before anything of it is opened. Returns <see cref="Chosen"/>: when the note
         /// cannot be written, no content on trial is taken but the next one in the line.
+        /// <para>
+        /// A content that has worked is not counted, because a start without news must not write. So when a damaged file makes it
+        /// end the app, the next start does not know. The caller has to find out before that, and to say <see cref="Fails"/>.
+        /// </para>
         /// </summary>
         public string Begin()
         {
@@ -314,7 +323,7 @@ namespace PFound.ContentDelivery.Core
     /// <summary>What of the contents lies in the folder of the downloads. Opens their catalogs to know it.</summary>
     internal sealed class DownloadedFiles
     {
-        private const int ShortestHash = 16; // digits
+        private const int ShortestHash = 16; // digits, those of XxHash3; SHA-256 has 64
 
         private readonly IDownloadsFolder _folder;
         private readonly Func<CatalogBundle, bool> _isInTheApp;
