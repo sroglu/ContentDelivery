@@ -33,10 +33,11 @@ namespace PFound.ContentDelivery.Core
     /// <summary>
     /// Opens the newest catalog the app can get. The server names it in its pointer file
     /// (<see cref="RemoteCatalogPointerReader"/>), then it is taken from the cheapest place that has it
-    /// (<see cref="CatalogAcquisitionPlan"/>): inside of the app, the cache, the server. A copy in the cache only saves a
-    /// download: when it is damaged the server is asked, and when it cannot be written the catalog opens without one. When
-    /// the server does not help (no answer, no such file, a damaged file), the catalog inside of the app opens instead.
-    /// <see cref="AcquiredCatalog.Problem"/> says what happened. Only a cancellation by the caller is thrown.
+    /// (<see cref="CatalogAcquisitionPlan"/>): inside of the app, the cache, the server. What comes from the server and from
+    /// the cache is compared with the hashes it carries (<see cref="CatalogCodec.DecodeChecked"/>). A copy in the cache only
+    /// saves a download: when it is damaged the server is asked, and when it cannot be written the catalog opens without one.
+    /// When the server does not help (no answer in time, no such file, a damaged file), the catalog inside of the app opens
+    /// instead. <see cref="AcquiredCatalog.Problem"/> says what happened. Only a cancellation by the caller is thrown.
     /// Pure Core: the Unity layer reads the catalog inside of the app and writes the log.
     /// </summary>
     public sealed class CatalogAcquirer
@@ -45,15 +46,26 @@ namespace PFound.ContentDelivery.Core
 
         private readonly IDownloadTransport _transport;
         private readonly string _cacheDirectory;
+        private readonly IContentHasher _hasher;
         private readonly Func<byte[], Catalog> _jsonParser;
+        private readonly TimeSpan? _pointerTimeLimit;
+        private readonly TimeSpan _catalogTimeLimit;
 
         /// <param name="cacheDirectory">Where downloaded catalogs are kept, under their own name.</param>
+        /// <param name="hasher">MUST match the hasher the catalogs are built with.</param>
         /// <param name="jsonParser">Parses a catalog in JSON form, see <see cref="CatalogCodec"/>.</param>
-        public CatalogAcquirer(IDownloadTransport transport, string cacheDirectory, Func<byte[], Catalog> jsonParser)
+        /// <param name="pointerTimeLimit">How long the server may take to say which catalog is the newest; null = 10 seconds.</param>
+        /// <param name="catalogTimeLimit">How long it may take for that catalog then; null = 10 seconds.</param>
+        public CatalogAcquirer(
+            IDownloadTransport transport, string cacheDirectory, IContentHasher hasher, Func<byte[], Catalog> jsonParser,
+            TimeSpan? pointerTimeLimit = null, TimeSpan? catalogTimeLimit = null)
         {
             _transport = transport ?? throw new ArgumentNullException(nameof(transport));
             _cacheDirectory = cacheDirectory ?? throw new ArgumentNullException(nameof(cacheDirectory));
+            _hasher = hasher ?? throw new ArgumentNullException(nameof(hasher));
             _jsonParser = jsonParser ?? throw new ArgumentNullException(nameof(jsonParser));
+            _pointerTimeLimit = pointerTimeLimit;
+            _catalogTimeLimit = catalogTimeLimit ?? TimedDownload.DefaultLimit;
         }
 
         /// <param name="embedded">The catalog inside of the app; null when it has none.</param>
@@ -61,7 +73,7 @@ namespace PFound.ContentDelivery.Core
         public async Task<AcquiredCatalog> AcquireAsync(
             RemoteContentConfig remote, Catalog embedded, string embeddedFileName, CancellationToken cancellationToken = default)
         {
-            var pointer = await new RemoteCatalogPointerReader(_transport)
+            var pointer = await new RemoteCatalogPointerReader(_transport, _pointerTimeLimit)
                 .TryReadPointerAsync(remote.OriginUrl, remote.PlatformFolder, cancellationToken);
 
             // The server says which catalog is the newest. Without a server that is the one inside of the app. A server
@@ -89,9 +101,9 @@ namespace PFound.ContentDelivery.Core
                 if (remote.IsOffline)
                     return Instead(Both(trouble, NoServer));
 
-                byte[] bytes = await _transport.DownloadBytesAsync(
-                    AssetBundleLayout.CombineUrl(remote.ResolveContentUrl(), required), cancellationToken);
-                Catalog newest = Decode(bytes); // first, so that a damaged file is never kept
+                byte[] bytes = await TimedDownload.GetBytesAsync(
+                    _transport, AssetBundleLayout.CombineUrl(remote.ResolveContentUrl(), required), _catalogTimeLimit, cancellationToken);
+                Catalog newest = Decode(bytes, required); // first, so that a damaged file is never kept
                 return new AcquiredCatalog(newest, CatalogSource.Download, Both(trouble, Keep(copy, bytes)));
             }
             catch (Exception e) when (!(e is OperationCanceledException && cancellationToken.IsCancellationRequested))
@@ -120,7 +132,7 @@ namespace PFound.ContentDelivery.Core
         {
             try
             {
-                catalog = Decode(File.ReadAllBytes(copy));
+                catalog = Decode(File.ReadAllBytes(copy), Path.GetFileName(copy));
                 trouble = null;
                 return true;
             }
@@ -132,21 +144,23 @@ namespace PFound.ContentDelivery.Core
             }
         }
 
-        // Returns what went wrong. A copy that is only half written may stay: it does not open, and the next one replaces it.
+        // Returns what went wrong.
         private string Keep(string copy, byte[] bytes)
         {
             try
             {
                 Directory.CreateDirectory(_cacheDirectory);
-                File.WriteAllBytes(copy, bytes);
+                File.WriteAllBytes(UnfinishedFile.NameOf(copy), bytes);
+                UnfinishedFile.Finish(copy);
                 return null;
             }
             catch (Exception e)
             {
+                UnfinishedFile.Delete(copy);
                 return "The copy '" + copy + "' could not be written, so the next start has to fetch it again: " + e.Message;
             }
         }
 
-        private Catalog Decode(byte[] bytes) => CatalogCodec.Decode(bytes, _jsonParser);
+        private Catalog Decode(byte[] bytes, string fileName) => CatalogCodec.DecodeChecked(bytes, fileName, _hasher, _jsonParser);
     }
 }

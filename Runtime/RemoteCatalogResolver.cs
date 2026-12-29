@@ -45,8 +45,9 @@ namespace PFound.ContentDelivery
 
             var opts = Normalize(options);
             var embedded = await EmbeddedCatalogReader.TryReadEmbeddedCatalogAsync(opts.PlatformFolder);
-            var acquired = await new CatalogAcquirer(opts.Transport, opts.CacheDirectory, CatalogJson.ParseUtf8)
-                .AcquireAsync(remoteConfig, embedded.Catalog, embedded.FileName, cancellationToken);
+            var acquirer = new CatalogAcquirer(
+                opts.Transport, opts.CacheDirectory, opts.Hasher, CatalogJson.ParseUtf8, opts.PointerTimeLimit, opts.CatalogTimeLimit);
+            var acquired = await acquirer.AcquireAsync(remoteConfig, embedded.Catalog, embedded.FileName, cancellationToken);
 
             if (acquired.Catalog == null)
                 return new CatalogResolveResult(false, null, acquired.Source, $"{acquired.Problem}; {embedded.Problem}");
@@ -69,6 +70,8 @@ namespace PFound.ContentDelivery
                 Hasher = o.Hasher ?? new XxHash3ContentHasher(),
                 PlatformFolder = platform,
                 CacheDirectory = o.CacheDirectory ?? ContentPlatform.GetRemoteAssetBundlePath(platform),
+                PointerTimeLimit = o.PointerTimeLimit,
+                CatalogTimeLimit = o.CatalogTimeLimit,
             };
         }
     }

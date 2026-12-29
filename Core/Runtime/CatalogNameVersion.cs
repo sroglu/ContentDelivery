@@ -15,13 +15,15 @@ namespace PFound.ContentDelivery.Core
         public readonly string AppVersion;   // e.g. "1.0.0"
         public readonly int Build;           // monotonic build counter
         public readonly string Mode;         // dev/prod posture token, or null on names without it
+        public readonly string Hash;         // hash of the bytes of the file, or null on names without it
         public readonly bool Parsed;         // false when the name carried no version postfix
 
-        public CatalogNameVersion(string appVersion, int build, string mode = null)
+        public CatalogNameVersion(string appVersion, int build, string mode = null, string hash = null)
         {
             AppVersion = appVersion ?? string.Empty;
             Build = build;
             Mode = string.IsNullOrEmpty(mode) ? null : mode;
+            Hash = string.IsNullOrEmpty(hash) ? null : hash;
             Parsed = true;
         }
 
@@ -31,9 +33,10 @@ namespace PFound.ContentDelivery.Core
         /// Builds the catalog file name — ONE binary <c>.lzma</c> file that carries ALL metadata in its name:
         /// <c>catalog_&lt;gameId&gt;_v&lt;appVersion&gt;_b&lt;build&gt;[_&lt;mode&gt;][_&lt;hash&gt;].lzma</c>.
         /// <paramref name="appVersion"/> underscores → '-' (delimiter-safe). <paramref name="mode"/> (e.g. "dev"/"prod")
-        /// distinguishes dev &amp; prod builds; <paramref name="hash"/> is the catalog's content hash (its identity) and
+        /// distinguishes dev &amp; prod builds; <paramref name="hash"/> is the hash of the bytes of this file (its identity) and
         /// goes LAST — same shape as bundles (<c>bundlepack_…_&lt;hash&gt;.lzma</c>). Both are optional (omit → no token):
-        /// the config emits a hash-less name it can predict, the build stamps the real hash.
+        /// the config emits a hash-less name it can predict, the build stamps the real hash. An app compares it with what it
+        /// has downloaded, and it only finds a hash behind a mode.
         /// </summary>
         public static string Compose(string gameId, string appVersion, int build, string mode = null, string hash = null)
         {
@@ -64,7 +67,8 @@ namespace PFound.ContentDelivery.Core
             {
                 string appVersion = After('v', parts[i - 1]), number = After('b', parts[i]);
                 if (appVersion.Length == 0 || !int.TryParse(number, NumberStyles.None, CultureInfo.InvariantCulture, out int build)) continue;
-                return new CatalogNameVersion(appVersion, build, i + 1 < parts.Length ? parts[i + 1] : null);
+                return new CatalogNameVersion(appVersion, build,
+                    i + 1 < parts.Length ? parts[i + 1] : null, i + 2 < parts.Length ? parts[i + 2] : null);
             }
             return None;
         }

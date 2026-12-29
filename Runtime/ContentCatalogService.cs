@@ -15,6 +15,10 @@ namespace PFound.ContentDelivery
         public IContentHasher Hasher;          // MUST match the hasher the catalog was built with
         public string PlatformFolder;          // null → ContentPlatform.ActivePlatformFolder()
         public string CacheDirectory;          // null → persistentDataPath/AssetBundles/<platform> (downloaded root)
+
+        // How long the start of the app waits for the server. Then it opens with the catalog inside of it.
+        public TimeSpan? PointerTimeLimit;     // until the server says which catalog is the newest; null → 10 seconds
+        public TimeSpan? CatalogTimeLimit;     // after that, until this catalog is there; null → 10 seconds
     }
 
     /// <summary>Outcome of an app-driven catalog acquisition + load.</summary>

@@ -45,6 +45,15 @@ namespace PFound.ContentDelivery.Core
         public static string PlatformSubPath(string platformDirectory) =>
             CombineUrl(AssetBundlesFolder, platformDirectory);
 
+        /// <summary>
+        /// Whether a name from the network is the name of a file and no path. The app looks for such a file in its cache and
+        /// writes it there, and nobody outside may lead it to another folder. The colon is for a drive, "C:file" on Windows.
+        /// </summary>
+        public static bool IsFileName(string name) =>
+            !string.IsNullOrEmpty(name) && name != "." && name != ".." && name.IndexOfAny(s_pathSeparators) < 0;
+
+        private static readonly char[] s_pathSeparators = { '/', '\\', ':' };
+
         // ----- base-URL token expansion (capability 5) -----
 
         /// <summary>

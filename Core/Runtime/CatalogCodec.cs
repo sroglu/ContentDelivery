@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using PFound.Compression;
 
 namespace PFound.ContentDelivery.Core
@@ -37,6 +38,33 @@ namespace PFound.ContentDelivery.Core
             {
                 throw new ContentDeliveryException("The catalog is damaged: " + e.Message, e);
             }
+        }
+
+        /// <summary>
+        /// Decodes a catalog that came over the network, and only when it is the one that was built. It carries two hashes: the
+        /// one at the end of its <paramref name="fileName"/> is of all its bytes, <see cref="Catalog.ContentHash"/> is of the
+        /// bundles it names. Without the one or the other (a name that the config has predicted, an earlier build) that one is
+        /// not compared. Throws <see cref="ContentDeliveryException"/> like <see cref="Decode(byte[],Func{byte[],Catalog})"/>.
+        /// </summary>
+        /// <param name="hasher">MUST match the hasher the catalog was built with.</param>
+        public static Catalog DecodeChecked(byte[] bytes, string fileName, IContentHasher hasher, Func<byte[], Catalog> jsonParser)
+        {
+            if (bytes == null) throw new ArgumentNullException(nameof(bytes));
+            if (hasher == null) throw new ArgumentNullException(nameof(hasher));
+
+            string hash = CatalogNameVersion.Parse(fileName).Hash;
+            if (hash != null && !hasher.Verify(bytes, hash))
+                throw new ContentDeliveryException("The catalog has other bytes than its name says.");
+
+            Catalog catalog = Decode(bytes, jsonParser);
+            if (!string.IsNullOrEmpty(catalog.ContentHash) &&
+                catalog.ContentHash != Catalog.ComputeContentHash(catalog.AllBundles.Select(bundle => bundle.Hash), hasher))
+                throw new ContentDeliveryException("The catalog names other bundles than the ones it was built with.");
+
+            foreach (var bundle in catalog.AllBundles)
+                if (!AssetBundleLayout.IsFileName(bundle.Hash) || !(string.IsNullOrEmpty(bundle.UncompressedHash) || AssetBundleLayout.IsFileName(bundle.UncompressedHash)))
+                    throw new ContentDeliveryException("The catalog gives the bundle '" + bundle.Name + "' a file outside of the cache.");
+            return catalog;
         }
 
         private static Catalog Decode(byte[] bytes, Func<byte[], Catalog> jsonParser, int depth)

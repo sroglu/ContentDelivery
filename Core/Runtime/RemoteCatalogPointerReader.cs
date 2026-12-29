@@ -32,18 +32,21 @@ namespace PFound.ContentDelivery.Core
     /// Learns the current remote catalog file name without listing any directory: it fetches one fixed pointer file
     /// (<see cref="AssetBundleLayout.RemoteCatalogPointerFileName"/>) from the platform folder and reads the
     /// <see cref="AssetBundleLayout.CatalogFileNameKey"/> entry out of it. That is how the app discovers which
-    /// versioned catalog to pull. Fail-soft: an offline, missing or unparsable pointer comes back unresolved, with the
-    /// reason in <see cref="RemoteCatalogPointer.Error"/>, and only a cancellation is allowed to surface. Pure Core over
-    /// an injected <see cref="IDownloadTransport"/>.
+    /// versioned catalog to pull. Fail-soft: an offline, missing or unparsable pointer, and one that does not come within
+    /// the time limit, comes back unresolved, with the reason in <see cref="RemoteCatalogPointer.Error"/>, and only a
+    /// cancellation is allowed to surface. Pure Core over an injected <see cref="IDownloadTransport"/>.
     /// </summary>
     public sealed class RemoteCatalogPointerReader
     {
         private readonly IDownloadTransport _transport;
+        private readonly TimeSpan _timeLimit;
 
-        public RemoteCatalogPointerReader(IDownloadTransport transport)
+        /// <param name="timeLimit">How long the server may take for the whole file; null = 10 seconds.</param>
+        public RemoteCatalogPointerReader(IDownloadTransport transport, TimeSpan? timeLimit = null)
         {
             if (transport == null) throw new ArgumentNullException(nameof(transport));
             _transport = transport;
+            _timeLimit = timeLimit ?? TimedDownload.DefaultLimit;
         }
 
         public async Task<RemoteCatalogPointer> TryReadPointerAsync(
@@ -57,8 +60,9 @@ namespace PFound.ContentDelivery.Core
 
             try
             {
-                string named = ReadEntry(Encoding.UTF8.GetString(await _transport.DownloadBytesAsync(url, cancellationToken)));
-                if (IsFileName(named)) return new RemoteCatalogPointer(true, named);
+                string named = ReadEntry(Encoding.UTF8.GetString(
+                    await TimedDownload.GetBytesAsync(_transport, url, _timeLimit, cancellationToken)));
+                if (AssetBundleLayout.IsFileName(named)) return new RemoteCatalogPointer(true, named);
                 return new RemoteCatalogPointer(false, null, "'" + url + "' names no catalog" + (named.Length == 0 ? "" : ", '" + named + "' is no file name"));
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -75,20 +79,15 @@ namespace PFound.ContentDelivery.Core
         /// <summary>
         /// Reads the <see cref="AssetBundleLayout.CatalogFileNameKey"/> value out of a line-oriented key=value pointer
         /// document (blank lines and <c>#</c>/<c>!</c> comment lines skipped; the first <c>=</c> or <c>:</c> divides key
-        /// from value). False without such a value, and when it is a path: the app looks for the file in its cache and
-        /// writes it there, and what comes from the network must not lead to another folder. Pure — the network-free half
-        /// of the fetch.
+        /// from value). False without such a value, and when it is a path (<see cref="AssetBundleLayout.IsFileName"/>).
+        /// Pure — the network-free half of the fetch.
         /// </summary>
         public static bool TryParseCatalogFileName(string pointerText, out string catalogFileName)
         {
             string named = ReadEntry(pointerText);
-            catalogFileName = IsFileName(named) ? named : null;
+            catalogFileName = AssetBundleLayout.IsFileName(named) ? named : null;
             return catalogFileName != null;
         }
-
-        // The colon is for a drive, "C:file" on Windows.
-        private static bool IsFileName(string name) =>
-            name.Length > 0 && name != "." && name != ".." && name.IndexOfAny(new[] { '/', '\\', ':' }) < 0;
 
         // Empty when the text names nothing.
         private static string ReadEntry(string pointerText)

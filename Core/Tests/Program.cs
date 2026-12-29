@@ -86,6 +86,8 @@ namespace PFound.ContentDelivery.Core.Tests
                 Run("EnsureBundle waits for the download that runs, and takes over when that one is cancelled", () => Ensure_TakesTurns(temp));
                 Run("EnsureBundle of one bundle by many at once: an error reaches all, and the next request tries again", () => Ensure_ErrorReachesAll(temp));
                 Run("CatalogCodec says of every damaged file that it is damaged", () => CatalogCodec_DamagedFile());
+                Run("A downloaded catalog opens only with the bytes and the bundles it was built with", () => CatalogCodec_ChecksBothHashes());
+                Run("A downloaded catalog gives its bundles file names and never a path", () => CatalogCodec_NamesNoPath());
                 Run("A catalog name says its version, whatever its game and its hash look like", () => CatalogName_SaysItsVersion());
                 Run("A catalog is newer by the version of the app first, then by its number", () => CatalogName_Order());
                 Run("A pointer names a file in its folder and never a path", () => Pointer_NamesNoPath());
@@ -101,6 +103,7 @@ namespace PFound.ContentDelivery.Core.Tests
                 Run("A server that names no catalog is not asked for one", () => Acquire_ServerNamesNone(temp));
                 Run("Opening a catalog throws a cancellation by the caller and no other", () => Acquire_Cancellation(temp));
                 Run("Two failures on the way to a catalog are both told", () => Acquire_TellsBothReasons(temp));
+                Run("A silent server costs the start of an app a limited time, for the pointer and for the catalog", () => Acquire_TimeLimits(temp));
                 Run("RankedList puts a later item before its equals, never before a lower rank", () => RankedList_Order());
                 Run("FolderSweep keeps exactly the named files and their .meta files", () => FolderSweep_KeepsOnlyNamed(temp));
                 Run("A damaged bundle that does not open is deleted and fetched again, a whole one stays", () => DeleteDamaged_OnlyWrongBytes(temp));
@@ -1672,15 +1675,29 @@ namespace PFound.ContentDelivery.Core.Tests
         // ---- the newest catalog ------------------------------------------------------------------
 
         private const string ShippedName = "catalog_game_v1.0_b5_dev_aaaa.lzma"; // inside of the app
-        private const string NewerName = "catalog_game_v1.0_b6_dev_bbbb.lzma";
         private const string OlderName = "catalog_game_v1.0_b4_dev_cccc.lzma";
         private const string ServerFolder = "https://cdn/AssetBundles/Android/";
+        private static readonly string NewerName = NameOf("1.0", 6, CatalogFile("newer"));
 
-        private static Catalog CatalogOf(string mark) =>
-            new Catalog(Array.Empty<CatalogBundle>(), Array.Empty<CatalogAsset>(), mark);
+        // A catalog that is known by the name of its bundle.
+        private static Catalog CatalogOf(string mark, string contentHash = null, string uncompressedHash = null)
+        {
+            var bundle = new CatalogBundle { Name = mark, Hash = "file-of-" + mark, UncompressedHash = uncompressedHash };
+            return new Catalog(new[] { bundle }, Array.Empty<CatalogAsset>(),
+                contentHash ?? Catalog.ComputeContentHash(new[] { bundle.Hash }, new Sha256ContentHasher()));
+        }
+
+        private static string MarkOf(Catalog catalog)
+        {
+            foreach (var bundle in catalog.AllBundles) return bundle.Name;
+            return null;
+        }
 
         private static byte[] CatalogFile(string mark) =>
             CompressionCodecs.Default.Compress(CatalogBinary.Write(CatalogOf(mark)));
+
+        private static string NameOf(string appVersion, int build, byte[] file) =>
+            CatalogNameVersion.Compose("game", appVersion, build, "dev", ContentHash.Compute(file));
 
         private static void CatalogCodec_DamagedFile()
         {
@@ -1688,6 +1705,44 @@ namespace PFound.ContentDelivery.Core.Tests
                 for (int length = 0; length <= whole.Length / 2; length++)
                     AssertThrows<ContentDeliveryException>(
                         () => CatalogCodec.Decode(whole.AsSpan(0, length).ToArray(), _ => null), "the first " + length + " bytes of a catalog");
+        }
+
+        private static Catalog DecodeChecked(byte[] file, string name) =>
+            CatalogCodec.DecodeChecked(file, name, new Sha256ContentHasher(), _ => throw new FormatException("no JSON in these tests"));
+
+        private static void CatalogCodec_ChecksBothHashes()
+        {
+            const string byConfig = "catalog_game_v1.0_b6_dev.lzma"; // the config does not know the hash
+            foreach (byte[] file in new[] { CatalogFile("some"), CatalogBinary.Write(CatalogOf("some")) })
+            {
+                string name = NameOf("1.0", 6, file);
+                AssertEqual("some", MarkOf(DecodeChecked(file, name)), "the file that was built");
+                AssertEqual("some", MarkOf(DecodeChecked(file, byConfig)), "also under a name that does not know the hash");
+                for (int i = 0; i < file.Length; i++)
+                {
+                    file[i] ^= 1;
+                    AssertThrows<ContentDeliveryException>(() => DecodeChecked(file, name), "one wrong bit in byte " + i);
+                    file[i] ^= 1;
+                }
+                AssertThrows<ContentDeliveryException>(() => DecodeChecked(file, NewerName), "the file of another name");
+            }
+
+            byte[] others = CatalogBinary.Write(CatalogOf("some", contentHash: Catalog.ComputeContentHash(new[] { "file-of-others" }, new Sha256ContentHasher())));
+            AssertThrows<ContentDeliveryException>(() => DecodeChecked(others, byConfig), "the name knows nothing, but the catalog is not the one of these bundles");
+            AssertThrows<ContentDeliveryException>(() => DecodeChecked(others, NameOf("1.0", 6, others)), "also with a name that fits");
+            AssertEqual("some", MarkOf(DecodeChecked(CatalogBinary.Write(CatalogOf("some", contentHash: "")), "catalog.json")), "an old one without any hash");
+        }
+
+        private static void CatalogCodec_NamesNoPath()
+        {
+            // The bundles are written into the cache under these names.
+            foreach (string path in new[] { "../../save.dat", "..\\save.dat", "/etc/hosts", "C:save.dat", ".." })
+            {
+                byte[] unpacked = CatalogBinary.Write(CatalogOf("some", uncompressedHash: path)), stored = CatalogBinary.Write(CatalogOf("/../" + path));
+                AssertThrows<ContentDeliveryException>(() => DecodeChecked(unpacked, NameOf("1.0", 6, unpacked)), "the name of the unpacked file is a path: " + path);
+                AssertThrows<ContentDeliveryException>(() => DecodeChecked(stored, NameOf("1.0", 6, stored)), "the name of the stored file is a path: " + path);
+            }
+            AssertEqual("some", MarkOf(DecodeChecked(CatalogBinary.Write(CatalogOf("some", uncompressedHash: "0011")), "catalog.lzma")), "a file name");
         }
 
         private static void CatalogName_SaysItsVersion()
@@ -1706,6 +1761,7 @@ namespace PFound.ContentDelivery.Core.Tests
                         AssertEqual("1.10", version.AppVersion, "version of the app in " + name);
                         AssertEqual(7, version.Build, "number in " + name);
                         AssertEqual(mode, version.Mode, "mode in " + name);
+                        AssertEqual(hash, version.Hash, "hash in " + name);
                     }
 
             AssertEqual(7, CatalogNameVersion.Parse("catalog_game_v1.0_b7.json").Build, "the form before .lzma");
@@ -1757,9 +1813,10 @@ namespace PFound.ContentDelivery.Core.Tests
 
         private static AcquiredCatalog Acquire(
             IDownloadTransport server, string cache, string shipped = ShippedName, string origin = "https://cdn", string nameInConfig = null,
-            CancellationToken cancellationToken = default)
+            CancellationToken cancellationToken = default, TimeSpan? pointerTimeLimit = null, TimeSpan? catalogTimeLimit = null)
         {
-            var acquirer = new CatalogAcquirer(server, cache, bytes => throw new FormatException("no JSON in these tests"));
+            var acquirer = new CatalogAcquirer(server, cache, new Sha256ContentHasher(),
+                bytes => throw new FormatException("no JSON in these tests"), pointerTimeLimit, catalogTimeLimit);
             return Wait(acquirer.AcquireAsync(
                 new RemoteContentConfig(origin, "Android", nameInConfig),
                 shipped == null ? null : CatalogOf("shipped"), shipped, cancellationToken));
@@ -1768,7 +1825,7 @@ namespace PFound.ContentDelivery.Core.Tests
         private static void AssertShippedOpens(AcquiredCatalog opened, string reason, string when, string shipped = ShippedName)
         {
             Assert(opened.Catalog != null, "a catalog opens: " + when);
-            AssertEqual("shipped", opened.Catalog.ContentHash, "it is the one inside of the app: " + when);
+            AssertEqual("shipped", MarkOf(opened.Catalog), "it is the one inside of the app: " + when);
             AssertEqual(CatalogSource.Embedded, opened.Source, "and the source says so: " + when);
             Assert(opened.Problem != null && opened.Problem.Contains(reason) && opened.Problem.Contains(shipped),
                 "the problem names '" + reason + "' and what is used instead: " + when + ", but it is '" + opened.Problem + "'");
@@ -1777,14 +1834,15 @@ namespace PFound.ContentDelivery.Core.Tests
         private static void AssertNewestOpens(AcquiredCatalog opened, CatalogSource source, string when)
         {
             Assert(opened.Catalog != null, "a catalog opens: " + when + ", but the problem is '" + opened.Problem + "'");
-            AssertEqual("newer", opened.Catalog.ContentHash, "it is the newest one: " + when);
+            AssertEqual("newer", MarkOf(opened.Catalog), "it is the newest one: " + when);
             AssertEqual(source, opened.Source, "where it comes from: " + when);
         }
 
         // Everything that can go wrong between the server and the app, with a word that has to be in the reason.
         private static IEnumerable<(string When, FakeTransport Server, string Reason)> BrokenServers()
         {
-            byte[] good = CatalogFile("newer"), unpacked = CatalogBinary.Write(CatalogOf("newer"));
+            byte[] good = CatalogFile("newer"), unpacked = CatalogBinary.Write(CatalogOf("newer")), oneBit = CatalogFile("newer");
+            oneBit[oneBit.Length / 2] ^= 1;
             yield return ("no answer", new FakeTransport(), "404");
             var silent = new FakeTransport();
             silent.Put(ServerFolder + AssetBundleLayout.RemoteCatalogPointerFileName, null); // UnityWebRequest has no bytes then
@@ -1796,6 +1854,8 @@ namespace PFound.ContentDelivery.Core.Tests
                 ("a page of the network instead of the file", Payload("<html><body>Please log in to this network</body></html>")),
                 ("half of the file", good.AsSpan(0, good.Length / 2).ToArray()),
                 ("half of a file without compression", unpacked.AsSpan(0, unpacked.Length / 2).ToArray()),
+                ("one wrong bit", oneBit),
+                ("another catalog under this name", CatalogFile("another")),
             })
             {
                 var server = ServerNaming(NewerName);
@@ -1811,22 +1871,23 @@ namespace PFound.ContentDelivery.Core.Tests
             server.Put(ServerFolder + NewerName, CatalogFile("newer"));
 
             var first = Acquire(server, cache);
-            AssertEqual("newer", first.Catalog.ContentHash, "the catalog the server names");
+            AssertEqual("newer", MarkOf(first.Catalog), "the catalog the server names");
             AssertEqual(CatalogSource.Download, first.Source, "downloaded the first time");
             AssertEqual(null, first.Problem, "nothing went wrong");
 
             var second = Acquire(server, cache);
-            AssertEqual("newer", second.Catalog.ContentHash, "the same catalog");
+            AssertEqual("newer", MarkOf(second.Catalog), "the same catalog");
             AssertEqual(CatalogSource.Cached, second.Source, "from the cache the second time");
             AssertEqual(null, second.Problem, "nothing went wrong");
             AssertEqual(3, server.Calls, "two pointers and one catalog");
+            AssertEqual(NewerName, FilesIn(cache), "the cache has the catalog and nothing else");
         }
 
         private static void Acquire_EmbeddedIsNewest(string root)
         {
             var server = ServerNaming(ShippedName);
             var opened = Acquire(server, Fresh(root));
-            AssertEqual("shipped", opened.Catalog.ContentHash, "the one inside of the app");
+            AssertEqual("shipped", MarkOf(opened.Catalog), "the one inside of the app");
             AssertEqual(CatalogSource.Embedded, opened.Source, "opened directly");
             AssertEqual(null, opened.Problem, "nothing went wrong");
             AssertEqual(1, server.Calls, "only the pointer was read");
@@ -1857,19 +1918,20 @@ namespace PFound.ContentDelivery.Core.Tests
 
         private static void Acquire_DamagedCopyHeals(string root)
         {
-            byte[] good = CatalogFile("newer"), half = good.AsSpan(0, good.Length / 2).ToArray();
-            foreach (string shipped in new[] { ShippedName, null })
+            // The app of an earlier version was closed while it wrote the catalog. Or the storage has lost a bit: such a catalog
+            // still opens, and names a bundle that nobody has.
+            byte[] good = CatalogFile("newer"), half = good.AsSpan(0, good.Length / 2).ToArray(), otherBit = CatalogFile("newes");
+            foreach (var (damaged, shipped) in new[] { (half, ShippedName), (half, null), (otherBit, ShippedName), (otherBit, null) })
             {
-                // The app was closed while it wrote the catalog.
                 var cache = Fresh(root);
                 var copy = Path.Combine(cache, NewerName);
-                File.WriteAllBytes(copy, half);
+                File.WriteAllBytes(copy, damaged);
                 var server = ServerNaming(NewerName);
 
                 var silent = Acquire(server, cache, shipped);
                 Assert(silent.Problem.Contains(copy) && silent.Problem.Contains("404"),
                     "the copy is damaged and the server does not have it: both are told, but it is '" + silent.Problem + "'");
-                AssertEqual(shipped == null ? null : "shipped", silent.Catalog == null ? null : silent.Catalog.ContentHash, "what opens then");
+                AssertEqual(shipped == null ? null : "shipped", silent.Catalog == null ? null : MarkOf(silent.Catalog), "what opens then");
 
                 server.Put(ServerFolder + NewerName, good);
                 var healed = Acquire(server, cache, shipped);
@@ -1897,6 +1959,16 @@ namespace PFound.ContentDelivery.Core.Tests
                 Assert(opened.Problem != null && opened.Problem.Contains(Path.Combine(cache, NewerName)),
                     "the problem says what could not be written, but it is '" + opened.Problem + "'");
             }
+
+            // It is written under another name, so an app that is closed in the middle leaves no half of a catalog.
+            var folder = Fresh(root);
+            Directory.CreateDirectory(Path.Combine(folder, NewerName + ".part")); // here it cannot
+            AssertNewestOpens(Acquire(server, folder), CatalogSource.Download, "the place for the unfinished copy is taken");
+            AssertEqual("", FilesIn(folder), "nothing was written under the name of the catalog");
+            Directory.Delete(Path.Combine(folder, NewerName + ".part"));
+            Directory.CreateDirectory(Path.Combine(folder, NewerName)); // and here it cannot get its name
+            AssertNewestOpens(Acquire(server, folder), CatalogSource.Download, "the place for the copy is taken");
+            AssertEqual("", FilesIn(folder), "the unfinished copy is gone again");
         }
 
         private static void Acquire_PathInPointer(string root)
@@ -1931,7 +2003,7 @@ namespace PFound.ContentDelivery.Core.Tests
             foreach (string origin in new[] { null, string.Empty })
             {
                 var opened = Acquire(server, Fresh(root), origin: origin, nameInConfig: NewerName);
-                AssertEqual("shipped", opened.Catalog.ContentHash, "the one inside of the app is the required one");
+                AssertEqual("shipped", MarkOf(opened.Catalog), "the one inside of the app is the required one");
                 AssertEqual(CatalogSource.Embedded, opened.Source, "opened directly");
                 AssertEqual(null, opened.Problem, "that is no problem");
 
@@ -1966,7 +2038,7 @@ namespace PFound.ContentDelivery.Core.Tests
                     AssertEqual(1, server.Calls, "the older one is not downloaded: " + older + " against " + shipped);
                 }
 
-            foreach (string newer in new[] { NewerName, "catalog_game_v1.0_b10_dev_cccc.lzma", "catalog_game_v1.1_b0_dev_dddd.lzma" })
+            foreach (string newer in new[] { NewerName, NameOf("1.0", 10, CatalogFile("newer")), NameOf("1.1", 0, CatalogFile("newer")) })
                 foreach (string shipped in new[] { ShippedName, shippedB })
                 {
                     var server = ServerNaming(newer);
@@ -1987,7 +2059,7 @@ namespace PFound.ContentDelivery.Core.Tests
 
             server.Put(ServerFolder + NewerName, CatalogFile("newer"));
             var byConfig = Acquire(server, Fresh(root), nameInConfig: NewerName);
-            AssertEqual("newer", byConfig.Catalog.ContentHash, "a server without a pointer still serves the catalog the config names");
+            AssertEqual("newer", MarkOf(byConfig.Catalog), "a server without a pointer still serves the catalog the config names");
         }
 
         private static void Acquire_Cancellation(string root)
@@ -2001,6 +2073,54 @@ namespace PFound.ContentDelivery.Core.Tests
             }
 
             AssertShippedOpens(Acquire(new GivingUpTransport(), Fresh(root), nameInConfig: NewerName), "gave up", "the transport gives up");
+        }
+
+        /// <summary>Does not answer from a certain request on, and does not listen when somebody cancels.</summary>
+        private sealed class DeafTransport : IDownloadTransport
+        {
+            private readonly IDownloadTransport _server;
+            private int _answers;
+
+            public DeafTransport(IDownloadTransport server, int answers) { _server = server; _answers = answers; }
+
+            public Task<byte[]> DownloadBytesAsync(string url, CancellationToken cancellationToken = default) =>
+                _answers-- > 0 ? _server.DownloadBytesAsync(url, cancellationToken) : new TaskCompletionSource<byte[]>().Task;
+
+            public Task DownloadToFileAsync(string url, string destinationPath, CancellationToken cancellationToken = default) =>
+                throw new NotSupportedException();
+        }
+
+        private static void Acquire_TimeLimits(string root)
+        {
+            TimeSpan soon = TimeSpan.FromMilliseconds(50), never = TimeSpan.FromHours(1);
+            var server = ServerNaming(NewerName);
+            server.Put(ServerFolder + NewerName, CatalogFile("newer"));
+
+            // The pointer does not come, then the catalog does not come. Each has a limit of its own.
+            foreach (var (answers, pointer, catalog) in new[] { (0, soon, never), (1, never, soon) })
+            {
+                var deaf = Acquire(new DeafTransport(server, answers), Fresh(root), pointerTimeLimit: pointer, catalogTimeLimit: catalog);
+                AssertShippedOpens(deaf, "did not come within 0", "a transport that never ends");
+                Assert(deaf.Problem.Contains(answers == 0 ? AssetBundleLayout.RemoteCatalogPointerFileName : NewerName), "it says what did not come, and not: " + deaf.Problem);
+
+                var line = new BadLine(server);
+                for (int i = 0; i < answers; i++) line.Trouble(int.MaxValue, null);
+                line.Trouble(20, IsSilent);
+                AssertShippedOpens(Acquire(line, Fresh(root), pointerTimeLimit: pointer, catalogTimeLimit: catalog), "did not come within 0", "it falls silent in the middle");
+                for (int i = 0; i < 100 && line.Running > 0; i++) Thread.Sleep(10);
+                AssertEqual(0, line.Running, "the download is cancelled then");
+            }
+
+            var inTime = new BadLine(server) { Pause = TimeSpan.FromMilliseconds(1) };
+            AssertNewestOpens(Acquire(inTime, Fresh(root), pointerTimeLimit: never, catalogTimeLimit: never), CatalogSource.Download, "slow, but in time");
+
+            using (var cancelled = new CancellationTokenSource(20))
+                AssertThrows<OperationCanceledException>(
+                    () => Acquire(new DeafTransport(server, 0), Fresh(root), cancellationToken: cancelled.Token), "the caller does not wait for the limit");
+
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            var one = new RemoteCatalogPointerReader(new DeafTransport(server, 0), soon);
+            Assert(!Wait(one.TryReadPointerAsync("https://cdn", "Android")).Resolved && watch.Elapsed < TimeSpan.FromSeconds(5), "the reader alone has a limit too");
         }
 
         private static void Acquire_TellsBothReasons(string root)
