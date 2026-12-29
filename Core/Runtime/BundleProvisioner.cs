@@ -27,8 +27,8 @@ namespace PFound.ContentDelivery.Core
         // Bounds how many bundles are checked and unpacked at once (CPU-bound + holds a working buffer each) — a
         // count-based mem/CPU guard; leaves a core for the main thread.
         private readonly SemaphoreSlim _storeGate = new SemaphoreSlim(Math.Max(1, Environment.ProcessorCount - 1));
-        // The cache files that are fetched just now, each with a task that ends when that is done. Static, because a preload
-        // and a load can use two provisioners on the same cache.
+        // The cache files that are fetched or deleted just now, each with a task that ends when that is done. Static, because
+        // a preload and a load can use two provisioners on the same cache.
         private static readonly ConcurrentDictionary<string, Task> s_turns = new ConcurrentDictionary<string, Task>();
 
         /// <param name="baseUrl">Origin for Remote (CDN) bundles.</param>
@@ -129,19 +129,60 @@ namespace PFound.ContentDelivery.Core
             throw new RetryCountExceededException(bundle.Name, _maxAttempts, url, last);
         }
 
+        /// <summary>
+        /// For a bundle whose file cannot be opened. A file with other bytes than its name says is deleted, so that the next
+        /// <see cref="EnsureBundleAsync"/> fetches it again. One with the right bytes stays: a download would bring the same
+        /// ones, and without internet none at all. The files of a cache that is itself the place the bundles come from stay
+        /// too, they are no downloads. An app without a server opens the bundles inside of it like that.
+        /// </summary>
+        /// <returns>Whether the file is gone.</returns>
+        public async Task<bool> DeleteDamagedAsync(CatalogBundle bundle)
+        {
+            if (IsTheCache(_localBaseUrl) || IsTheCache(_baseUrl)) return false;
+            string path = GetCachePath(bundle);
+            await InTurnAsync(path, () => RunBesideCaller(() => DeleteWhenDamaged(path), CancellationToken.None), CancellationToken.None);
+            return !File.Exists(path);
+        }
+
+        private bool IsTheCache(string origin) =>
+            Uri.TryCreate(origin, UriKind.Absolute, out var url) && url.IsFile &&
+            string.Equals(FullPath(url.LocalPath), FullPath(_cacheDirectory), StringComparison.Ordinal);
+
+        private static string FullPath(string folder) =>
+            Path.GetFullPath(folder).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+
+        private void DeleteWhenDamaged(string path)
+        {
+            try
+            {
+                bool isWhole = string.Equals(_hasher.ComputeFile(path), Path.GetFileName(path), StringComparison.OrdinalIgnoreCase);
+                if (!isWhole) File.Delete(path);
+            }
+            catch (Exception e) when (e is IOException || e is UnauthorizedAccessException)
+            {
+                // It cannot be read or not be deleted, so it stays. The caller hears that and has the first error to tell.
+            }
+        }
+
         // Hashing, unpacking and writing a large bundle takes longer than a frame, and the thread of the caller may be the
         // one that draws.
+        private static Task RunBesideCaller(Action work, CancellationToken cancellationToken)
+        {
+#if UNITY_WEBGL && !UNITY_EDITOR
+            work(); // a browser has no other thread, a Task.Run would never end there
+            return Task.CompletedTask;
+#else
+            return Task.Run(work, cancellationToken);
+#endif
+        }
+
         private async Task StoreBesideCallerAsync(
             CatalogBundle bundle, byte[] stored, string loadablePath, CancellationToken cancellationToken)
         {
             await _storeGate.WaitAsync(cancellationToken);
             try
             {
-#if UNITY_WEBGL && !UNITY_EDITOR
-                Store(bundle, stored, loadablePath); // a browser has no other thread, a Task.Run would never end there
-#else
-                await Task.Run(() => Store(bundle, stored, loadablePath), cancellationToken);
-#endif
+                await RunBesideCaller(() => Store(bundle, stored, loadablePath), cancellationToken);
             }
             finally
             {

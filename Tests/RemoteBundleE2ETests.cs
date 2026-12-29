@@ -1,7 +1,11 @@
 using System;
 using System.Collections;
+using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Text.RegularExpressions;
+using System.Threading;
+using System.Threading.Tasks;
 using Cysharp.Threading.Tasks;
 using NUnit.Framework;
 using UnityEditor;
@@ -22,11 +26,15 @@ namespace PFound.ContentDelivery.Tests
         private const string AssetFolder = "Assets/__pf_cd_e2e";
         private const string Address = "mat/red";
         private const string PrefabAddress = "prefab/tent";
+        private const string BallAddress = "prefab/ball"; // in a bundle of its own, its material lies in the other one
+        private const string NamelessAddress = "nameless"; // a mistake in the catalog: Unity throws at an empty name
 
         private string _root;
         private string _origin;
         private string _cache;
         private Catalog _catalog;
+        private string _hash;
+        private string _ballHash;
 
         [OneTimeSetUp]
         public void BuildBundle()
@@ -46,33 +54,88 @@ namespace PFound.ContentDelivery.Tests
             string prefabPath = AssetFolder + "/Tent.prefab";
             PrefabUtility.SaveAsPrefabAsset(tent, prefabPath);
             UnityEngine.Object.DestroyImmediate(tent);
+            var ball = GameObject.CreatePrimitive(PrimitiveType.Sphere);
+            ball.GetComponent<Renderer>().sharedMaterial = material;
+            string ballPath = AssetFolder + "/Ball.prefab";
+            PrefabUtility.SaveAsPrefabAsset(ball, ballPath);
+            UnityEngine.Object.DestroyImmediate(ball);
             AssetDatabase.SaveAssets();
 
-            var build = new AssetBundleBuild
+            var builds = new[]
             {
-                assetBundleName = "e2e_bundle",
-                assetNames = new[] { matPath, prefabPath },
-                addressableNames = new[] { Address, PrefabAddress },
+                new AssetBundleBuild
+                {
+                    assetBundleName = "e2e_bundle",
+                    assetNames = new[] { matPath, prefabPath },
+                    addressableNames = new[] { Address, PrefabAddress },
+                },
+                new AssetBundleBuild { assetBundleName = "e2e_ball", assetNames = new[] { ballPath }, addressableNames = new[] { BallAddress } },
             };
             var manifest = BuildPipeline.BuildAssetBundles(
-                staging, new[] { build }, BuildAssetBundleOptions.ChunkBasedCompression, EditorUserBuildSettings.activeBuildTarget);
+                staging, builds, BuildAssetBundleOptions.ChunkBasedCompression, EditorUserBuildSettings.activeBuildTarget);
             Assert.IsNotNull(manifest, "bundle build failed");
+            CollectionAssert.AreEqual(new[] { "e2e_bundle" }, manifest.GetAllDependencies("e2e_ball"));
 
-            string hash = ContentHash.ComputeFile(Path.Combine(staging, "e2e_bundle"));
-            File.Copy(Path.Combine(staging, "e2e_bundle"), Path.Combine(_origin, hash), true);
-
-            _catalog = new Catalog(
-                new[] { new CatalogBundle { Name = "e2e_bundle", Hash = hash, Dependencies = Array.Empty<string>() } },
-                new[]
-                {
-                    new CatalogAsset { Address = Address, Bundle = "e2e_bundle", AssetName = Address, Phase = 0 },
-                    new CatalogAsset { Address = PrefabAddress, Bundle = "e2e_bundle", AssetName = PrefabAddress, Phase = 0 },
-                });
+            _hash = Publish(staging, "e2e_bundle");
+            _ballHash = Publish(staging, "e2e_ball");
+            _catalog = CatalogOf(Bundle("e2e_bundle", _hash), Bundle("e2e_ball", _ballHash, "e2e_bundle"));
         }
 
+        private string Publish(string staging, string bundle)
+        {
+            string hash = ContentHash.ComputeFile(Path.Combine(staging, bundle));
+            File.Copy(Path.Combine(staging, bundle), Path.Combine(_origin, hash), true);
+            return hash;
+        }
+
+        private static CatalogBundle Bundle(string name, string hash, params string[] dependencies) =>
+            new CatalogBundle { Name = name, Hash = hash, Dependencies = dependencies };
+
+        private static Catalog CatalogOf(params CatalogBundle[] bundles) => new Catalog(
+            bundles,
+            new[]
+            {
+                new CatalogAsset { Address = Address, Bundle = "e2e_bundle", AssetName = Address, Phase = 0 },
+                new CatalogAsset { Address = PrefabAddress, Bundle = "e2e_bundle", AssetName = PrefabAddress, Phase = 0 },
+                new CatalogAsset { Address = BallAddress, Bundle = "e2e_ball", AssetName = BallAddress, Phase = 0 },
+                new CatalogAsset { Address = NamelessAddress, Bundle = "e2e_bundle", AssetName = string.Empty, Phase = 0 },
+            });
+
         // Bundle hash computed with the SHA-256 ContentHash helper above → pin the source to SHA-256.
-        private RemoteBundleAssetSource OpenSource() => new RemoteBundleAssetSource(
-            _catalog, new UnityWebRequestTransport(), _cache, new Uri(_origin).AbsoluteUri, hasher: new Sha256ContentHasher());
+        private RemoteBundleAssetSource OpenSource() => OpenSource(_catalog, new UnityWebRequestTransport(), _cache);
+
+        private RemoteBundleAssetSource OpenSource(Catalog catalog, IDownloadTransport transport, string cache) => new RemoteBundleAssetSource(
+            catalog, transport, cache, new Uri(_origin).AbsoluteUri, hasher: new Sha256ContentHasher());
+
+        private string FreshCache() => Path.Combine(_root, "cache_" + Guid.NewGuid().ToString("N"));
+
+        /// <summary>Counts what is downloaded.</summary>
+        private sealed class CountingTransport : IDownloadTransport
+        {
+            private readonly UnityWebRequestTransport _inner = new UnityWebRequestTransport();
+            public int Calls;
+
+            public Task<byte[]> DownloadBytesAsync(string url, CancellationToken cancellationToken = default)
+            {
+                Calls++;
+                return _inner.DownloadBytesAsync(url, cancellationToken);
+            }
+
+            public Task DownloadToFileAsync(string url, string destinationPath, CancellationToken cancellationToken = default) =>
+                throw new NotSupportedException();
+        }
+
+        // Unity refuses a file that it has open already, with an error in the log. So this also finds what was forgotten.
+        private static void AssertClosed(RemoteBundleAssetSource source, string cache, params string[] hashes)
+        {
+            CollectionAssert.IsEmpty(source.SnapshotBundleRows(), "nothing is open");
+            foreach (string hash in hashes)
+            {
+                var bundle = AssetBundle.LoadFromFile(Path.Combine(cache, hash));
+                Assert.IsNotNull(bundle, "also not for Unity");
+                bundle.Unload(true);
+            }
+        }
 
         [OneTimeTearDown]
         public void Cleanup()
@@ -112,5 +175,97 @@ namespace PFound.ContentDelivery.Tests
             LogAssert.Expect(LogType.Assert, said);
             Assert.IsNull(service.LoadAsset<Transform>(PrefabAddress));
         });
+
+        [UnityTest]
+        public IEnumerator AHundredAtOnce_DownloadAndOpenABundleOnce() => UniTask.ToCoroutine(async () =>
+        {
+            string cache = FreshCache();
+            var transport = new CountingTransport();
+            var source = OpenSource(_catalog, transport, cache);
+            var addresses = Enumerable.Range(0, 100).Select(i => i % 2 == 0 ? PrefabAddress : BallAddress).ToArray();
+
+            var preload = source.PreloadAsync(AssetPhase.Deferred); // it wants both bundles too
+            var loaded = await UniTask.WhenAll(addresses.Select(address => source.LoadAsync<GameObject>(address)));
+            await preload;
+
+            CollectionAssert.AllItemsAreNotNull(loaded);
+            Assert.AreEqual(2, transport.Calls, "two bundles, each downloaded once");
+            Assert.AreEqual(100, source.SnapshotBundleRows().Single(row => row.Name == "e2e_bundle").RefCount, "the balls need it too");
+            Assert.AreEqual(50, source.SnapshotBundleRows().Single(row => row.Name == "e2e_ball").RefCount);
+
+            foreach (string address in addresses.Skip(1)) source.Release(address);
+            Assert.AreEqual("e2e_bundle", source.SnapshotBundleRows().Single().Name, "one tent is left");
+            source.Release(BallAddress); // one too many
+            Assert.AreEqual(1, source.SnapshotBundleRows().Single().RefCount);
+            source.Release(PrefabAddress);
+            AssertClosed(source, cache, _hash, _ballHash);
+        });
+
+        [UnityTest]
+        public IEnumerator AFailingBundle_LeavesNothingOpen([Values] bool isDependency) => UniTask.ToCoroutine(async () =>
+        {
+            string cache = FreshCache();
+            // The first dependency is there and opens. Then the second one fails, or the bundle itself.
+            var catalog = isDependency
+                ? CatalogOf(Bundle("e2e_bundle", _hash), Bundle("e2e_second", "not_there"), Bundle("e2e_ball", _ballHash, "e2e_bundle", "e2e_second"))
+                : CatalogOf(Bundle("e2e_bundle", _hash), Bundle("e2e_ball", "not_there", "e2e_bundle"));
+            var source = OpenSource(catalog, new UnityWebRequestTransport(), cache);
+
+            var first = source.LoadAsync<GameObject>(BallAddress);
+            var second = source.LoadAsync<GameObject>(BallAddress);
+            StringAssert.Contains("not_there", (await ErrorOf(first)).Message, "it says what is missing");
+            StringAssert.Contains("not_there", (await ErrorOf(second)).Message, "to everybody");
+            AssertClosed(source, cache, _hash);
+        });
+
+        [UnityTest]
+        public IEnumerator NothingFoundInABundle_LeavesItClosed() => UniTask.ToCoroutine(async () =>
+        {
+            string cache = FreshCache();
+            var source = OpenSource(_catalog, new UnityWebRequestTransport(), cache);
+
+            Assert.IsNull(await source.LoadAsync<Texture2D>(PrefabAddress), "a prefab is no picture");
+            AssertClosed(source, cache, _hash);
+            Assert.IsInstanceOf<ArgumentException>(await ErrorOf(source.LoadAsync<GameObject>(NamelessAddress)));
+            AssertClosed(source, cache, _hash);
+        });
+
+        [UnityTest]
+        public IEnumerator ADamagedDownload_IsAnErrorWithNameAndFile_AndIsFetchedAgain() => UniTask.ToCoroutine(async () =>
+        {
+            string cache = FreshCache();
+            string file = Path.Combine(cache, _hash);
+            Directory.CreateDirectory(cache);
+            File.WriteAllText(file, "this is no bundle");
+            var transport = new CountingTransport();
+            var source = OpenSource(_catalog, transport, cache);
+
+            LogAssert.Expect(LogType.Error, new Regex("Failed to read data for the AssetBundle '" + _hash)); // Unity itself, once
+            var first = source.LoadAsync<GameObject>(PrefabAddress);
+            var second = source.LoadAsync<Material>(Address);
+            var errors = new[] { await ErrorOf(first), await ErrorOf(second) };
+            foreach (var error in errors)
+            {
+                Assert.IsInstanceOf<ContentDeliveryException>(error);
+                StringAssert.Contains("'e2e_bundle'", error.Message);
+                StringAssert.Contains(file, error.Message);
+            }
+            CollectionAssert.IsEmpty(source.SnapshotBundleRows(), "no null is kept as an open bundle");
+            Assert.IsFalse(File.Exists(file), "the damaged file is gone");
+            Assert.AreEqual(0, transport.Calls);
+
+            Assert.IsNotNull(await source.LoadAsync<GameObject>(PrefabAddress), "the next request fetches it");
+            Assert.AreEqual(1, transport.Calls);
+            source.Release(PrefabAddress);
+            AssertClosed(source, cache, _hash);
+        });
+
+        private static async UniTask<Exception> ErrorOf<T>(UniTask<T> load)
+        {
+            try { await load; }
+            catch (Exception e) { return e; }
+            Assert.Fail("it did not fail");
+            return null;
+        }
     }
 }

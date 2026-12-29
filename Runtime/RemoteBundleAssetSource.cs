@@ -26,12 +26,12 @@ namespace PFound.ContentDelivery
         private readonly BundleProvisioner _provisioner;
         // The downloaded-bundle cache root, kept so the concurrent prewarm scheduler can run its disk checks against it.
         private readonly string _cacheDirectory;
-        // Per-address closure held open so Release frees exactly what this load acquired.
-        private readonly Dictionary<string, IReadOnlyList<CatalogBundle>> _held =
-            new Dictionary<string, IReadOnlyList<CatalogBundle>>();
+        // What each load of an address holds open. An address can be loaded several times, and each Release frees one of them.
+        private readonly Dictionary<string, Stack<LoadedBundleRegistry.OpenClosure>> _held =
+            new Dictionary<string, Stack<LoadedBundleRegistry.OpenClosure>>();
         // Scene-bundle closures held resident by ticket id (a scene keeps its bundle loaded while the scene lives).
-        private readonly Dictionary<int, IReadOnlyList<CatalogBundle>> _heldScenes =
-            new Dictionary<int, IReadOnlyList<CatalogBundle>>();
+        private readonly Dictionary<int, LoadedBundleRegistry.OpenClosure> _heldScenes =
+            new Dictionary<int, LoadedBundleRegistry.OpenClosure>();
         private int _nextSceneTicket;
 
         /// <param name="baseUrl">CDN origin for Remote (post-launch-updatable) bundles.</param>
@@ -60,21 +60,30 @@ namespace PFound.ContentDelivery
 
             using var _ = s_loadMarker.Auto();
 
-            var closure = _catalog.GetBundleClosure(entry.Bundle);
-            var bundle = await _registry.AcquireClosureAsync(closure);
-
-            var asset = await LoadFromBundle<T>(bundle, entry.AssetName);
-
-            if (asset == null)
+            var open = await _registry.AcquireClosureAsync(_catalog.GetBundleClosure(entry.Bundle));
+            T asset = null;
+            try
             {
-                // Missing inside the bundle: don't keep the closure resident for a load that yielded
-                // nothing — release and report a miss so the resolve stays retryable.
-                _registry.ReleaseClosure(closure);
-                return null;
+                asset = await LoadFromBundle<T>(open.Primary, entry.AssetName);
             }
-
-            _held[address.Value] = closure;
+            finally
+            {
+                // Missing inside the bundle, or an error: don't keep the closure resident for a load that yielded
+                // nothing. A miss stays retryable.
+                if (asset == null) _registry.ReleaseClosure(open);
+            }
+            if (asset != null) Hold(address, open);
             return asset;
+        }
+
+        private void Hold(AssetAddress address, LoadedBundleRegistry.OpenClosure open)
+        {
+            if (!_held.TryGetValue(address.Value, out var loads))
+            {
+                loads = new Stack<LoadedBundleRegistry.OpenClosure>();
+                _held.Add(address.Value, loads);
+            }
+            loads.Push(open);
         }
 
         /// <summary>Reports the bundles this source currently holds resident (for the memory report).</summary>
@@ -200,11 +209,15 @@ namespace PFound.ContentDelivery
         public UniTask PreloadPhasesSequentialAsync(AssetPhase maxPhaseInclusive) =>
             PreloadPhasesSequentialAsync((int)maxPhaseInclusive);
 
+        /// <summary>
+        /// Gives back what one <see cref="LoadAsync{T}"/> of the address took. An address that was loaded twice stays until it
+        /// is released twice; one release too many changes nothing.
+        /// </summary>
         public void Release(AssetAddress address)
         {
-            if (!address.IsValid || !_held.TryGetValue(address.Value, out var closure)) return;
-            _held.Remove(address.Value);
-            _registry.ReleaseClosure(closure);
+            if (!address.IsValid || !_held.TryGetValue(address.Value, out var loads)) return;
+            _registry.ReleaseClosure(loads.Pop());
+            if (loads.Count == 0) _held.Remove(address.Value);
         }
 
         /// <summary>
@@ -220,27 +233,26 @@ namespace PFound.ContentDelivery
             if (!sceneAddress.IsValid || !_catalog.TryResolveAsset(sceneAddress.Value, out var entry))
                 return SceneBundleTicket.Invalid;
 
-            var closure = _catalog.GetBundleClosure(entry.Bundle);
-            var bundle = await _registry.AcquireClosureAsync(closure);
+            var open = await _registry.AcquireClosureAsync(_catalog.GetBundleClosure(entry.Bundle));
 
-            string scenePath = ResolveScenePath(bundle, entry.AssetName, sceneAddress);
+            string scenePath = ResolveScenePath(open.Primary, entry.AssetName, sceneAddress);
             if (string.IsNullOrEmpty(scenePath))
             {
-                _registry.ReleaseClosure(closure); // no scene in the bundle — don't pin it
+                _registry.ReleaseClosure(open); // no scene in the bundle — don't pin it
                 return SceneBundleTicket.Invalid;
             }
 
             int token = ++_nextSceneTicket;
-            _heldScenes[token] = closure;
+            _heldScenes[token] = open;
             return new SceneBundleTicket(token, scenePath);
         }
 
         /// <summary>Releases the bundle a <see cref="AcquireSceneBundleAsync"/> ticket holds resident. Idempotent.</summary>
         public void ReleaseSceneBundle(SceneBundleTicket ticket)
         {
-            if (!ticket.IsValid || !_heldScenes.TryGetValue(ticket.Token, out var closure)) return;
+            if (!ticket.IsValid || !_heldScenes.TryGetValue(ticket.Token, out var open)) return;
             _heldScenes.Remove(ticket.Token);
-            _registry.ReleaseClosure(closure);
+            _registry.ReleaseClosure(open);
         }
 
         // A scene bundle exposes its scenes as asset paths. Prefer the one whose scene name matches the catalog's

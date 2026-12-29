@@ -84,6 +84,8 @@ namespace PFound.ContentDelivery.Core.Tests
                 Run("Two failures on the way to a catalog are both told", () => Acquire_TellsBothReasons(temp));
                 Run("RankedList puts a later item before its equals, never before a lower rank", () => RankedList_Order());
                 Run("FolderSweep keeps exactly the named files and their .meta files", () => FolderSweep_KeepsOnlyNamed(temp));
+                Run("A damaged bundle that does not open is deleted and fetched again, a whole one stays", () => DeleteDamaged_OnlyWrongBytes(temp));
+                Run("The bundles inside of the app are never deleted", () => DeleteDamaged_NotInsideOfTheApp(temp));
                 Run("SharedLoads: a hundred at once make one load, the last one closes it, once", () => SharedLoads_ManyAtOnce());
                 Run("SharedLoads: an error reaches all, nothing is kept, the next request works", () => SharedLoads_ErrorReachesAll());
                 Run("SharedLoads: what is not there is not kept", () => SharedLoads_NothingFound());
@@ -762,7 +764,12 @@ namespace PFound.ContentDelivery.Core.Tests
             public readonly ConcurrentBag<int> Threads = new ConcurrentBag<int>();
 
             public string Compute(byte[] data) => _inner.Compute(data);
-            public string ComputeFile(string path) => _inner.ComputeFile(path);
+
+            public string ComputeFile(string path)
+            {
+                Threads.Add(Thread.CurrentThread.ManagedThreadId);
+                return _inner.ComputeFile(path);
+            }
 
             public bool Verify(byte[] data, string expectedHash)
             {
@@ -889,6 +896,62 @@ namespace PFound.ContentDelivery.Core.Tests
         {
             try { await task; return false; }
             catch (OperationCanceledException) { return true; }
+        }
+
+        private static void DeleteDamaged_OnlyWrongBytes(string root)
+        {
+            var dir = Fresh(root);
+            byte[] raw = Payload("the bundle as Unity opens it, as Unity opens it, as Unity opens it");
+            byte[] packed = CompressionCodecs.Default.Compress(raw);
+            var bundles = new[]
+            {
+                new CatalogBundle { Name = "plain", Hash = ContentHash.Compute(raw) },
+                new CatalogBundle { Name = "packed", Hash = ContentHash.Compute(packed), UncompressedHash = "1" + ContentHash.Compute(raw).Substring(1), Compression = BundleCompression.Lzma },
+            };
+            var transport = new FakeTransport();
+            transport.Put(Url(bundles[0].Hash), raw);
+            transport.Put(Url(bundles[1].Hash), packed);
+            var hasher = new WatchedHasher();
+            var provisioner = new BundleProvisioner(transport, dir, "https://cdn/", hasher: hasher);
+
+            string path = Wait(provisioner.EnsureBundleAsync(bundles[0]));
+            Assert(!OneThread.Run(() => provisioner.DeleteDamagedAsync(bundles[0])), "the bytes are right, others would not come");
+            Assert(File.Exists(path), "so it stays");
+
+            File.WriteAllBytes(path, Payload("half a bun"));
+            Assert(OneThread.Run(() => provisioner.DeleteDamagedAsync(bundles[0])), "these are not its bytes");
+            Assert(!File.Exists(path), "so it goes");
+            foreach (int thread in hasher.Threads)
+                Assert(thread != Thread.CurrentThread.ManagedThreadId, "reading it does not hold up the thread of the caller");
+
+            AssertEqual(path, Wait(provisioner.EnsureBundleAsync(bundles[0])), "the next request fetches it");
+            AssertEqual(ContentHash.Compute(raw), ContentHash.ComputeFile(path), "whole");
+            AssertEqual(2, transport.Calls, "one download for each time that it was missing");
+
+            Assert(OneThread.Run(() => provisioner.DeleteDamagedAsync(bundles[1])), "what is not there at all is fetched too");
+            string unpacked = Wait(provisioner.EnsureBundleAsync(bundles[1]));
+            Assert(OneThread.Run(() => provisioner.DeleteDamagedAsync(bundles[1])), "a packed one is known by its unpacked bytes, here they are others");
+            Assert(!File.Exists(unpacked), "so it goes too");
+        }
+
+        private static void DeleteDamaged_NotInsideOfTheApp(string root)
+        {
+            var inside = Path.Combine(Fresh(root), "in side", "Android");
+            Directory.CreateDirectory(inside);
+            var bundle = new CatalogBundle { Name = "b", Hash = ContentHash.Compute(Payload("right")), Local = true };
+            string path = Path.Combine(inside, bundle.Hash);
+            File.WriteAllBytes(path, Payload("wrong"));
+            string address = new Uri(inside).AbsoluteUri;
+
+            // An app without a server: the folder inside of it is the origin of the bundles and their cache at once.
+            var local = new BundleProvisioner(new FakeTransport(), inside, string.Empty, address);
+            Assert(!Wait(local.DeleteDamagedAsync(bundle)), "it is what the app was shipped with");
+            var remote = new BundleProvisioner(new FakeTransport(), inside + "/", address);
+            Assert(!Wait(remote.DeleteDamagedAsync(bundle)), "also when the folder stands in for the server");
+            Assert(File.Exists(path), "it stays");
+
+            var downloads = new BundleProvisioner(new FakeTransport(), inside, "https://cdn/", new Uri(Path.Combine(inside, "..", "iOS")).AbsoluteUri);
+            Assert(Wait(downloads.DeleteDamagedAsync(bundle)), "in any other folder it is a download");
         }
 
         // ---- the newest catalog ------------------------------------------------------------------

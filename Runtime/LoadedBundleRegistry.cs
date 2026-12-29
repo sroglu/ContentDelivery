@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using System.IO;
+using System.Threading.Tasks;
 using Cysharp.Threading.Tasks;
 using Unity.Profiling;
 using UnityEngine;
@@ -8,15 +9,37 @@ using PFound.ContentDelivery.Core;
 namespace PFound.ContentDelivery
 {
     /// <summary>
-    /// Ref-counted registry of in-memory <see cref="AssetBundle"/>s, keyed by content hash. A bundle
-    /// (and each of its transitive dependencies) is loaded from disk on first acquire and unloaded only
-    /// when the last holder releases it, so dependencies shared across addresses are loaded once. The
-    /// <see cref="BundleProvisioner"/> guarantees a hash-verified local file before we ever touch
+    /// The bundles that are open in memory, by content hash. A bundle (and each of its transitive dependencies) is opened
+    /// once, however many ask for it at the same time, and unloaded only when the last load that stands on it is released.
+    /// The <see cref="BundleProvisioner"/> guarantees a hash-verified local file before we ever touch
     /// <c>LoadFromFileAsync</c>. Main-thread only.
     /// </summary>
     internal sealed class LoadedBundleRegistry
     {
-        private sealed class Loaded { public AssetBundle Bundle; public int RefCount; public string Name; public long SizeOnDisk; }
+        private sealed class OpenBundle
+        {
+            public readonly AssetBundle Bundle;
+            public readonly string Name;
+            public readonly long SizeOnDisk;
+
+            public OpenBundle(AssetBundle bundle, string name, long sizeOnDisk)
+            {
+                Bundle = bundle;
+                Name = name;
+                SizeOnDisk = sizeOnDisk;
+            }
+        }
+
+        /// <summary>The bundles that one load stands on. They stay open until it is released.</summary>
+        public sealed class OpenClosure
+        {
+            /// <summary>Dependencies first.</summary>
+            public readonly IReadOnlyList<CatalogBundle> Bundles;
+            /// <summary>The last one of them, which owns the requested asset.</summary>
+            public AssetBundle Primary;
+
+            public OpenClosure(IReadOnlyList<CatalogBundle> bundles) { Bundles = bundles; }
+        }
 
         // Provision wraps the engine-free Core download→verify→decompress (where Unity.Profiling can't reach);
         // the load marker wraps the actual AssetBundle.LoadFromFileAsync.
@@ -24,31 +47,39 @@ namespace PFound.ContentDelivery
         private static readonly ProfilerMarker s_loadFileMarker = new(ProfilerCategory.Loading, "ContentDelivery.LoadBundleFile");
 
         private readonly BundleProvisioner _provisioner;
-        private readonly Dictionary<string, Loaded> _loaded = new Dictionary<string, Loaded>();
+        private readonly SharedLoads<string, OpenClosure, OpenBundle> _bundles =
+            new SharedLoads<string, OpenClosure, OpenBundle>((hash, open) => open.Bundle.Unload(false));
 
         public LoadedBundleRegistry(BundleProvisioner provisioner) { _provisioner = provisioner; }
 
         /// <summary>
-        /// Ensures every bundle in <paramref name="closure"/> (dependencies first) is provisioned and
-        /// loaded, taking one reference on each, and returns the loaded primary bundle (the closure's
-        /// last entry — the one that owns the requested asset).
+        /// Ensures every bundle in <paramref name="closure"/> (dependencies first) is provisioned and open. When one of them
+        /// fails, nothing stays open for this load, and the error says which one.
         /// </summary>
-        public async UniTask<AssetBundle> AcquireClosureAsync(IReadOnlyList<CatalogBundle> closure)
+        public async UniTask<OpenClosure> AcquireClosureAsync(IReadOnlyList<CatalogBundle> closure)
         {
-            AssetBundle primary = null;
-            for (int i = 0; i < closure.Count; i++)
-                primary = await AcquireAsync(closure[i]);
-            return primary;
+            var open = new OpenClosure(closure);
+            try
+            {
+                foreach (var bundle in closure)
+                    open.Primary = (await _bundles.Take(bundle.Hash, open, () => OpenAsync(bundle)).GetAsync()).Bundle;
+                return open;
+            }
+            catch
+            {
+                ReleaseClosure(open); // those before the one that failed
+                throw;
+            }
         }
 
-        private async UniTask<AssetBundle> AcquireAsync(CatalogBundle bundle)
+        /// <summary>Gives back what <see cref="AcquireClosureAsync"/> took; a bundle that nobody needs any more is unloaded.</summary>
+        public void ReleaseClosure(OpenClosure open)
         {
-            if (_loaded.TryGetValue(bundle.Hash, out var entry))
-            {
-                entry.RefCount++;
-                return entry.Bundle;
-            }
+            foreach (var bundle in open.Bundles) _bundles.GiveBack(bundle.Hash, open);
+        }
 
+        private async Task<OpenBundle> OpenAsync(CatalogBundle bundle)
+        {
             string path;
             using (s_provisionMarker.Auto())
                 path = await _provisioner.EnsureBundleAsync(bundle);
@@ -56,47 +87,30 @@ namespace PFound.ContentDelivery
             // On-disk size of the loadable file we are about to load (the cheap, always-available size figure).
             long sizeOnDisk = new FileInfo(path).Length;
 
-            AssetBundle ab;
+            AssetBundle opened;
             using (s_loadFileMarker.Auto())
             {
                 var request = AssetBundle.LoadFromFileAsync(path);
                 await request.ToUniTask();
-                ab = request.assetBundle;
+                opened = request.assetBundle;
             }
+            if (opened != null) return new OpenBundle(opened, bundle.Name, sizeOnDisk);
 
-            // A concurrent acquire of the same hash may have populated the slot while we awaited; if so,
-            // keep the first-loaded bundle and discard this duplicate to preserve a single instance.
-            if (_loaded.TryGetValue(bundle.Hash, out entry))
-            {
-                if (ab != null && ab != entry.Bundle) ab.Unload(false);
-                entry.RefCount++;
-                return entry.Bundle;
-            }
-
-            _loaded[bundle.Hash] = new Loaded { Bundle = ab, RefCount = 1, Name = bundle.Name, SizeOnDisk = sizeOnDisk };
-            return ab;
-        }
-
-        /// <summary>Releases one reference on each bundle in <paramref name="closure"/>; unloads at zero.</summary>
-        public void ReleaseClosure(IReadOnlyList<CatalogBundle> closure)
-        {
-            for (int i = 0; i < closure.Count; i++)
-            {
-                var bundle = closure[i];
-                if (!_loaded.TryGetValue(bundle.Hash, out var entry)) continue;
-                if (--entry.RefCount > 0) continue;
-
-                if (entry.Bundle != null) entry.Bundle.Unload(false);
-                _loaded.Remove(bundle.Hash);
-            }
+            // Unity gives no exception, only a null, which would show up somewhere else.
+            bool isGone = await _provisioner.DeleteDamagedAsync(bundle);
+            throw new ContentDeliveryException(
+                $"Unity cannot open the bundle '{bundle.Name}' at '{path}'. " + (isGone
+                    ? "The file was damaged and is deleted, the next request fetches it again."
+                    : "The file stays: its bytes are right, or it belongs to the app."),
+                retryable: isGone);
         }
 
         /// <summary>Snapshots every resident bundle into detached <see cref="BundleMemoryRow"/>s for the report.</summary>
         public IReadOnlyList<BundleMemoryRow> SnapshotMemoryRows()
         {
-            var rows = new List<BundleMemoryRow>(_loaded.Count);
-            foreach (var kv in _loaded)
-                rows.Add(new BundleMemoryRow(kv.Value.Name, kv.Key, kv.Value.RefCount, kv.Value.SizeOnDisk));
+            var rows = new List<BundleMemoryRow>();
+            foreach (var pair in _bundles.Loaded)
+                rows.Add(new BundleMemoryRow(pair.Value.Name, pair.Key, _bundles.CountOf(pair.Key), pair.Value.SizeOnDisk));
             return rows;
         }
     }
