@@ -250,6 +250,13 @@ namespace PFound.ContentDelivery.Tests
             CollectionAssert.IsEmpty(FilesInCache());
         });
 
+        [Test]
+        public void ALimitOfNothing_IsAMistake()
+        {
+            foreach (int milliseconds in new[] { 0, -1 }) // nobody could answer in time, and it does not mean "no limit"
+                Assert.Throws<ArgumentOutOfRangeException>(() => new UnityWebRequestTransport(Milliseconds(milliseconds)));
+        }
+
         // An iPad sends 6 at once and says nothing about the others, which then look as if their server were silent.
         [UnityTest]
         public IEnumerator ManyAtOnce_WaitForTheirTurn_AndThatIsNoSilence() => UniTask.ToCoroutine(async () =>
@@ -259,13 +266,16 @@ namespace PFound.ContentDelivery.Tests
             var transport = new UnityWebRequestTransport(Milliseconds(1000));
             using var cancelled = new CancellationTokenSource();
 
-            var downloads = Enumerable.Range(0, 24).Select(_ => transport.DownloadBytesAsync(server.Url + "pack")).ToArray(); // 4 times 400
+            var downloads = Enumerable.Range(0, 24).Select(i => transport.DownloadToFileAsync(server.Url + "pack", FilePath + i)).ToArray(); // 4 times 400
+            Assert.AreEqual(6, FilesInCache().Length, "who waits has no file open yet");
             var last = transport.DownloadBytesAsync(server.Url + "pack", cancelled.Token);
             cancelled.Cancel();
             Assert.IsInstanceOf<OperationCanceledException>(await ErrorOf(last), "who waits can be cancelled");
             Assert.IsFalse(downloads[0].IsCompleted, "before any other is finished");
 
-            foreach (var download in downloads) Assert.AreEqual(1000, (await download).Length);
+            await Task.WhenAll(downloads);
+            Assert.IsTrue(Directory.GetFiles(_cache).All(file => !file.EndsWith(".tmp") && new FileInfo(file).Length == 1000));
+            Assert.AreEqual(24, FilesInCache().Length);
             Assert.AreEqual(24, server.Calls);
             Assert.AreEqual(6, server.MostAtOnce);
         });
