@@ -63,7 +63,11 @@ namespace PFound.ContentDelivery.Core
             return new Reference(this, entry, owner);
         }
 
-        /// <summary>Gives back one reference of <paramref name="owner"/>. Returns false when he holds none.</summary>
+        /// <summary>
+        /// Gives back one reference of <paramref name="owner"/>. Returns false when he holds none. When he holds two and the
+        /// thing still loads, both get it, because nobody knows which one he means. <see cref="Reference.GiveBack"/> is for a
+        /// certain one.
+        /// </summary>
         public bool GiveBack(TKey key, TOwner owner) => _entries.TryGetValue(key, out var entry) && GiveBack(entry, owner);
 
         /// <summary>Gives back all that <paramref name="owner"/> holds, also on what is still on its way.</summary>

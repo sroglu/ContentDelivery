@@ -100,8 +100,8 @@ namespace PFound.ContentDelivery
         }
 
         /// <summary>
-        /// Releases this handle's reference on the address (ref-counted unload), at any time: while the asset still loads, it
-        /// then comes for nobody. A second call and one on a failed load change nothing.
+        /// Releases this handle's reference on the address (ref-counted unload), at any time: when the asset still loads, this
+        /// handle ends without it. A second call and one on a failed load change nothing.
         /// </summary>
         public void Release()
         {

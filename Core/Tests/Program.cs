@@ -94,6 +94,7 @@ namespace PFound.ContentDelivery.Core.Tests
                 Run("SharedLoads: an error reaches all, nothing is kept, the next request works", () => SharedLoads_ErrorReachesAll());
                 Run("SharedLoads: what is not there is not kept", () => SharedLoads_NothingFound());
                 Run("SharedLoads: given back while it loads is given back", () => SharedLoads_GivenBackWhileLoading());
+                Run("SharedLoads: who holds two gives back one of them, by its reference a certain one", () => SharedLoads_OneOfTwo());
                 Run("SharedLoads: nobody gives back more than he holds", () => SharedLoads_OnlyWhatIsHeld());
                 Run("SharedLoads: an unused thing waits for its closing and can be asked for again", () => SharedLoads_ClosedLater());
             }
@@ -1606,6 +1607,27 @@ namespace PFound.ContentDelivery.Core.Tests
             AssertEqual("thing", Wait(second), "asked for again while it still loads");
             AssertEqual(1, wantedAgain.Loaded, "the load that runs is good enough");
             AssertEqual(0, wantedAgain.Closed, "and it stays open");
+        }
+
+        private static void SharedLoads_OneOfTwo()
+        {
+            var byOwner = new SlowThing();
+            var first = byOwner.Take("a").GetAsync();
+            var second = byOwner.Take("a").GetAsync();
+            byOwner.Loads.GiveBack("key", "a");
+            byOwner.Comes("thing");
+            AssertEqual("thing", Wait(first), "nobody knows which one he meant");
+            AssertEqual("thing", Wait(second), "so both of them have it");
+            AssertEqual(1, byOwner.Loads.CountOf("key"), "with the one that he still holds");
+
+            var byReference = new SlowThing();
+            var ends = byReference.Take("a");
+            var stays = byReference.Take("a");
+            ends.GiveBack();
+            byReference.Comes("thing");
+            AssertEqual(null, Wait(ends.GetAsync()), "this is the one he meant");
+            AssertEqual("thing", Wait(stays.GetAsync()), "and this one he wants");
+            AssertEqual(1, byReference.Loads.CountOf("key"), "and holds");
         }
 
         private static void SharedLoads_OnlyWhatIsHeld()

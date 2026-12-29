@@ -136,12 +136,17 @@ namespace PFound.ContentDelivery
             }
         }
 
+        /// <summary>
+        /// <see cref="UnloadAsset(AssetAddress, AssetLoaderId)"/> for those who have asked without a loader. All of them are
+        /// one owner.
+        /// </summary>
         public static void UnloadAsset(AssetAddress address) => UnloadAsset(address, AssetLoaderId.Global);
 
         /// <summary>
         /// Releases one reference of <paramref name="loader"/> on <paramref name="address"/>. While the asset still loads that
         /// counts too: when nobody else waits for it, it is released as soon as it is there. From a loader that holds nothing
-        /// it changes nothing.
+        /// it changes nothing. When the loader has asked twice, nobody knows which request this is for, and both handles still
+        /// get the asset. To end a certain one, release that handle (<see cref="AsyncAssetLoadHandle{T}.Release"/>).
         /// </summary>
         public static void UnloadAsset(AssetAddress address, AssetLoaderId loader) => UnloadAsset(address, new AssetOwner(loader));
 

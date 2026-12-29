@@ -142,8 +142,9 @@ event Action LowMemoryHandled;
 `AsyncAssetLoadHandle<T>` exposes `Status`, `IsDone` / `IsTerminal`, `Result`, `UniTask Task`,
 `Release()`, and is directly awaitable — the awaiter returns the asset, `null` on a clean miss, and
 rethrows the captured exception on a pipeline failure. `Release()` gives back the reference of this one
-request, once, and it may be called before the asset is there. Use either `Release()` or `UnloadAsset` for a
-request, not both.
+request, once, and it may be called before the asset is there. `UnloadAsset` gives back one reference of the owner,
+and nobody knows which of his requests he means. All who ask without a loader are one owner. Use either `Release()`
+or `UnloadAsset` for a request, not both.
 
 **Scoped loader — `AssetLoader : IDisposable`:**
 ```csharp
@@ -408,6 +409,7 @@ sub-asset selectors for sprite-in-atlas / mesh-in-fbx). An address unknown to th
 | Many ask at the same time for one address, or for assets of one bundle | One load, one download, one opening. Each request has a reference of its own, from the moment it asks |
 | The load fails | All who wait get the error, and nothing is kept: the next request tries again. The log says it once for each address, so for a missing bundle once for each of its assets that somebody wants |
 | Somebody unloads while it still loads | His handle ends without an asset (`Failed`, no `Error`). When nobody else waits, the asset is released as soon as it is there |
+| An owner has asked twice and calls `UnloadAsset` once while it still loads | Both handles get the asset, and he holds one reference. `Release()` ends the handle that it is called on |
 | An address is asked for as another type than it is loaded as | `null`, no reference, and an error in the log that names both types. A base type is fine |
 | A bundle fails after some of its dependencies were opened | They are given back |
 | A source cannot release an asset | An error in the log. The asset counts as released all the same, and the others are released too |

@@ -47,7 +47,8 @@ namespace PFound.ContentDelivery
 
         /// <summary>
         /// Releases one reference that <see cref="LoadAssetAsync{T}(AssetAddress)"/> of this loader took on
-        /// <paramref name="address"/>. What was loaded twice stays until it is released twice.
+        /// <paramref name="address"/>. What was loaded twice stays until it is released twice, and until then both handles have
+        /// it. To end a certain one, release that handle.
         /// </summary>
         public void UnloadAsset(AssetAddress address) => AssetManager.UnloadAsset(address, _loadOwner);
 
