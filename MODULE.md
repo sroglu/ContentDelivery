@@ -81,24 +81,27 @@ All shipped assemblies are `autoReferenced: false` — a consumer references the
 - `ContentDeliveryPaths` — the library's own folder in StreamingAssets and the default cache folder.
 - `ContentPlatform` — active/editor platform folder, the downloaded folder, and the ONE definition of the folder inside of the app: `GetEmbeddedAssetBundlePath` as a path, `GetEmbeddedAssetBundleUrl` as a URL.
 - `ContentMemoryReporter` → `ContentMemoryReport` (`AssetMemoryRow` / `BundleMemoryRow` / `LoaderRef`) — residency diagnostics.
-- `ContentServiceOptions`, `CatalogLoadResult` — `ContentCatalogService` init/acquire types.
+- `ContentServiceOptions`, `CatalogLoadResult` — `ContentCatalogService` init/acquire types. `PointerTimeLimit` and `CatalogTimeLimit` say how long the start waits for the server (§2).
 - `ContentDeliveryInitResult` — outcome of `ContentDeliveryBootstrap.InitializeWithFallbackAsync` (async, fail-soft boot with catalog fallback).
-- `IBundleMemorySource`, `LoadedBundleRegistry` (internal), `SyncBundleRegistry`, `EmbeddedCatalogReader`, `CatalogJson`, `UnityWebRequestTransport` (in `Transport/`).
+- `UnityWebRequestTransport` (in `Transport/`) — the default transport: tells what arrives, stops a request of a silent server, sends 6 at once (§6).
+- `DeviceDiskSpace` — the free room of the device (`IDiskSpace`).
+- `IBundleMemorySource`, `LoadedBundleRegistry` (internal), `SyncBundleRegistry`, `EmbeddedCatalogReader`, `CatalogJson`.
 
 **`PFound.ContentDelivery.Core`**
-- `Catalog` — in-memory address→asset→bundle graph; `TryResolveAsset`, `GetBundleClosure`, `GetPackClosure`, `AssetsUpToPhase`, `AssetsInPhase`, `PhasesUpTo`, `AssetsWithLabel`. Carries build metadata: `ContentHash` (content-integrity id, formerly `Version`), `AppVersion`, `BuildNumber`, `Platform`, `Mode` — mirrored by the catalog file-name tokens, both filled from one config source.
-- `CatalogBundle` / `CatalogAsset` / `CatalogPack` / `BundleCompression` — catalog records.
-- `BundleProvisioner` — download → hash-verify → (LZMA-)decompress → content-addressed disk cache (1×). One download at a time for each bundle; `DeleteDamagedAsync` for a file that does not open.
+- `Catalog` — in-memory address→asset→bundle graph; `TryResolveAsset`, `GetBundleClosure`, `GetPackClosure`, `AssetsUpToPhase`, `AssetsInPhase`, `PhasesUpTo`, `AssetsWithLabel`. Carries build metadata: `ContentHash` (content-integrity id, formerly `Version`), `AppVersion`, `BuildNumber`, `Platform`, `Mode` — mirrored by the catalog file-name tokens, both filled from one config source. `ComputeContentHash` makes the `ContentHash`, for the build and for the check of a download.
+- `CatalogBundle` / `CatalogAsset` / `CatalogPack` / `BundleCompression` — catalog records. `CatalogBundle.SizeBytes` = what a download of the bundle brings, 0 = not known (earlier builds do not say it).
+- `BundleProvisioner` — download → hash-verify → (LZMA-)decompress → content-addressed disk cache (1×). A bundle that is stored as it is goes straight into a file and is checked there. A file has its name only when it is whole and checked (§6). One download at a time for each bundle; `DeleteDamagedAsync` for a file that does not open.
 - `SharedLoads<TKey, TOwner, T>` — things that many ask for and that are loaded once: one load, a reference for each request, one release. `AssetManager` keeps the assets in it and `LoadedBundleRegistry` the open bundles (§4).
-- `DownloadScheduler` (+ `DownloadSchedulerOptions`, `SchedulerProgress`, `SchedulerResult`, `SchedulerConcurrency`) — concurrent multi-bundle provisioning with a **split retry policy** (distinct transient-network vs integrity/corrupt budgets + backoffs), a per-transfer **stall watchdog** (`StallTimeout`), disk precheck, and an optional `DownloadSpeedMeter` feed.
+- `DownloadScheduler` (+ `DownloadSchedulerOptions`, `SchedulerProgress`, `SchedulerResult`, `BundleFailure`, `SchedulerConcurrency`) — concurrent multi-bundle provisioning with a **split retry policy** (distinct transient-network vs integrity/corrupt budgets + backoffs), a per-transfer **stall watchdog** (`StallTimeout`), disk precheck, and an optional `DownloadSpeedMeter` feed. The progress counts the bytes that have arrived, the result names what failed and why.
 - `DownloadSpeedMeter` (`DownloadSpeedRating`) — classifies throughput Good/Bad against a byte/sec threshold and raises transition events (`RatingChanged` / `GoodDetected` / `BadDetected`).
 - `DeferredUnloadQueue<TKey>` — frame-delayed release queue (grace window before unload; `Enqueue` / `Cancel` / `Pump` / `Flush`); backs `AssetManager.DeferredUnloadFrames`.
 - `CatalogContentDownloader` (`CatalogContentResult`) — downloads every missing remote bundle for the active catalog.
-- `IDownloadTransport` — the thin HTTP fetch boundary; `ContentDeliveryException` (`Retryable`) + typed subclasses.
+- `IDownloadTransport` — the thin HTTP fetch boundary; `IDownloadProgressTransport` also tells how many bytes have arrived while a download runs. `ContentDeliveryException` (`Retryable`) + typed subclasses.
+- `IDiskSpace` — how much room is free: `DriveDiskSpace` asks .NET (a computer), `DeviceDiskSpace` of the Unity layer asks the device. `DiskFull` — the one definition of the error of a full disk.
 - `RemoteContentConfig` — (origin, platform folder, catalog file name) coordinates; `IsOffline`, `IsUsable`, URL resolvers.
 - `ContentEnvironments` — dev/staging/prod → CDN origin selection.
 - `IContentHasher` — `Sha256ContentHasher` (Core default) / `XxHash3ContentHasher` (runtime/build default); `ContentHash`.
-- `CatalogCodec` — decodes catalog bytes (binary or JSON); damaged bytes are always a `ContentDeliveryException`.
+- `CatalogCodec` — decodes catalog bytes (binary or JSON); damaged bytes are always a `ContentDeliveryException`. `DecodeChecked` also compares the hashes that a catalog carries (§2).
 - `CatalogAcquirer` (`AcquiredCatalog`) — opens the newest catalog, with the one inside of the app as the fallback (the decisions behind `RemoteCatalogResolver`); `CatalogAcquisitionPlan` / `CatalogSource` — embedded-vs-cached-vs-download decision.
 - `RemoteCatalogPointerReader` (`RemoteCatalogPointer`: the name, or `Error` = why there is none), `AssetBundleLayout`.
 - `FolderSweep` — makes a folder hold exactly the named files (and their `.meta`), for the package inside of the app.
@@ -191,9 +194,10 @@ static UniTask<ContentDeliveryInitResult> InitializeWithFallbackAsync(
 
 **Phased preload — `RemoteBundleAssetSource`:**
 ```csharp
-UniTask PreloadAsync(AssetPhase | int maxPhaseInclusive);                  // bring content up to a phase onto disk
-UniTask PreloadAsync(AssetPhase | int maxPhaseInclusive, IProgress<SchedulerProgress> progress, CancellationToken = default);
-// concurrent (scheduler) fetch + retry with byte-level aggregate progress; the no-progress overloads route here too
+UniTask<SchedulerResult> PreloadAsync(AssetPhase | int maxPhaseInclusive);  // bring content up to a phase onto disk
+UniTask<SchedulerResult> PreloadAsync(AssetPhase | int maxPhaseInclusive, IProgress<SchedulerProgress> progress, CancellationToken = default);
+// concurrent (scheduler) fetch + retry with byte-level aggregate progress; the no-progress overloads route here too.
+// A bundle that fails is no exception: look at Failed / Failures of the result
 UniTask PreloadPhasesSequentialAsync(AssetPhase | int maxPhaseInclusive);  // phase-by-phase, each gated on the last
 ```
 
@@ -220,8 +224,12 @@ static void Disable();                                                 // defaul
 // split retry: transient-network vs integrity(corrupt) get INDEPENDENT budgets/backoffs + a stall watchdog
 int      MaxItemRetries;         TimeSpan RetryBackoff;          // transient (timeout/reset/5xx), exponential
 int      MaxIntegrityRetries;    TimeSpan IntegrityRetryBackoff; // corrupt bytes (hash mismatch / decompress), fixed
-TimeSpan StallTimeout;           // per-attempt watchdog: no completion in the window → cancel + retry as transient
-DownloadSpeedMeter SpeedMeter;   // fed the aggregate bytes/sec each progress tick
+TimeSpan StallTimeout;           // per-attempt watchdog: no byte arrives in the window → cancel + retry as transient
+DownloadSpeedMeter SpeedMeter;   // fed the aggregate bytes/sec each time that a bundle is finished or has failed
+
+// SchedulerProgress: Completed, Failed, Total (bundles); BytesProvisioned (also of bundles on their way), TotalBytes (0 =
+//   not known); Fraction = 0 to 1 for a loading bar. None of them goes back.
+// SchedulerResult: Succeeded, Failed, BytesProvisioned, Paths; Failures = each bundle that failed, with its last error.
 
 var meter = new DownloadSpeedMeter(slowThresholdBytesPerSecond);
 meter.RatingChanged += r => ...;  meter.BadDetected += ...;  meter.GoodDetected += ...;   // fire on transitions only
@@ -317,7 +325,8 @@ carries every metadata token, hash last:
 inside the catalog content (`CatalogBinary` v4) — both filled from the one `CatalogEditorConfig` source,
 so name ⇄ content can't diverge. The **same** `.lzma` bytes are staged into the folder inside of the app
 (embedded) and `publish/` (remote/CDN); there is **no `.json` catalog anywhere**. **Local** bundles ship
-embedded, **Remote** bundles go to `publish/` for upload.
+embedded, **Remote** bundles go to `publish/` for upload. The sizes of the bundles stand at the end of the
+binary form: an app with an earlier reader passes over them, and a catalog without them is still read.
 
 **The folder inside of the app** is `Assets/StreamingAssets/PFoundContent/AssetBundles/<platform>/`. Only
 `ContentPlatform.GetEmbeddedAssetBundlePath()` says so: the build fills this folder, the catalog is read from
@@ -338,16 +347,21 @@ inside of the app first (`EmbeddedCatalogReader`) and then asks the server which
 | The server names the one inside of the app | That one. Nothing is downloaded |
 | The server names another one | The other one, from the cache or from the server |
 | The server names one that is older than the app | The one inside of the app, with a warning |
-| No answer, no such file or a damaged file | The one inside of the app, with a warning that says what happened |
+| No answer in time, no such file or a damaged file | The one inside of the app, with a warning that says what happened |
 | One of these, and the app has no catalog inside | Nothing: the result is a failure with the reason |
 
 The pointer of the server may only name a file, never a path: the app looks for that file in its cache and
 writes it there. A pointer with a path (`../save.dat`) counts as one that names no catalog.
 
-The copy in the cache only saves a download. A damaged copy is fetched again in the same start, and when the new
-one cannot be written (a full disk), the catalog opens all the same. Both are a warning. A damaged download is
-never kept. A damaged catalog inside of the app counts as "not there". Every miss inside of the app is a warning
-with the path.
+The app says how long its start waits for the pointer and then for the catalog: `ContentServiceOptions.PointerTimeLimit`
+and `CatalogTimeLimit`, 10 seconds each without a value.
+
+A catalog from the server or the cache opens only when it is the one that was built. The hash in its name is of all
+its bytes, and its `ContentHash` is of the bundles it names. A damaged download counts as no answer and is never
+kept. The copy in the cache only saves a download, and it gets its name when all of it is written. A damaged copy is
+fetched again in the same start, and when the new one cannot be written (a full disk), the catalog opens all the
+same. Both are a warning. A damaged catalog inside of the app counts as "not there". Every miss inside of the app is
+a warning with the path.
 
 Cache path lives in `ContentDeliveryPaths` (`DefaultCacheDirectory` =
 `persistentDataPath/PFoundContent/cache`). (The old `CatalogFileName = "catalog.json"` const was removed
@@ -428,6 +442,28 @@ loads live project assets instead of yesterday's built bundles, also when the ap
 later. It re-syncs on domain load, on entering Play, and on toggle. Turn it **off** to validate the true
 built-bundle path before shipping.
 
+### 6. When the network or the device does not help
+
+A file in the cache has its name only when all of it is there and its hash is right. Until then it has `.part` or
+`.tmp` behind its name, and nobody opens it.
+
+| What happens | What follows |
+| --- | --- |
+| The server takes the request and says nothing, or falls silent in the middle | `UnityWebRequestTransport` stops a request for which no byte has arrived for 10 seconds (its constructor takes another limit). A slow server that sends something is not stopped |
+| That, a line that breaks, a missing file, wrong bytes | A failed attempt. The unfinished file is deleted and the download begins again, as often as `BundleProvisioner` and the `DownloadSchedulerOptions` say |
+| The app is closed in the middle | The next download of this bundle deletes what is left and begins again |
+| There is no room for all that is missing | Nothing is downloaded, and each missing bundle has failed with a `NotEnoughDiskCapacityException` |
+| The device gets full in the middle | The unfinished file is deleted. The same error, without further attempts |
+| Some bundles of a run fail | The others come. The result names the failed ones with their last error, `PreloadAsync` also in a warning |
+| The caller cancels | `OperationCanceledException`, as soon as all downloads of the run have stopped. Nothing unfinished stays |
+
+Whether there is room is only known beforehand when the catalog knows the sizes and the device says how much is
+free. Otherwise the download begins, and a full device is noticed in the middle.
+
+A loading page can move while one large bundle comes when the transport tells what arrives
+(`IDownloadProgressTransport`, the default one does). With another transport the numbers move at the end of each
+bundle.
+
 ## File Structure
 
 ```
@@ -439,6 +475,8 @@ ContentDelivery/
 │  │  ├─ CatalogBinary.cs · CatalogCodec.cs     # binary/JSON catalog decode
 │  │  ├─ ContentCatalogIndex.cs      # resolution index (alias/sub-asset)
 │  │  ├─ BundleProvisioner.cs        # download → verify → decompress → 1× disk cache
+│  │  ├─ UnfinishedFile.cs           # the other name of a file that is not whole and checked yet
+│  │  ├─ DiskSpace.cs                # how much room is free (IDiskSpace), the error of a full disk (DiskFull)
 │  │  ├─ DownloadScheduler.cs        # concurrent provisioning + split retry (network/integrity) + stall watchdog
 │  │  ├─ DownloadSpeedMeter.cs       # Good/Bad throughput classification + transition events
 │  │  ├─ SharedLoads.cs              # one load and one release for all who ask (assets, open bundles)
@@ -447,7 +485,7 @@ ContentDelivery/
 │  │  ├─ CatalogAcquirer.cs          # opens the newest catalog, falls back to the one inside of the app
 │  │  ├─ CatalogAcquisitionPlan.cs   # embedded vs cached vs download decision (CatalogSource)
 │  │  ├─ RemoteContentConfig.cs · ContentEnvironments.cs · AssetBundleLayout.cs
-│  │  ├─ RemoteCatalogPointerReader.cs
+│  │  ├─ RemoteCatalogPointerReader.cs · TimedDownload.cs   # a download with a time limit (pointer, catalog)
 │  │  ├─ IDownloadTransport.cs · ContentDeliveryExceptions.cs
 │  │  ├─ IContentHasher.cs · ContentHash.cs      # Sha256ContentHasher (Core default)
 │  │  ├─ FolderSweep.cs              # a folder holds exactly the named files (the package inside of the app)
@@ -465,6 +503,7 @@ ContentDelivery/
 │  ├─ ContentDeliveryBootstrap.cs · ContentDeliveryPaths.cs · ContentPlatform.cs
 │  ├─ AssetAddress.cs · UnmanagedAssetAddress.cs · AssetReference.cs · AssetPhase.cs
 │  ├─ XxHash3ContentHasher.cs        # runtime/build default hasher
+│  ├─ DeviceDiskSpace.cs             # asks Android, iOS or macOS how much room is free
 │  ├─ ContentMemoryReporter.cs · ContentMemoryReport.cs
 │  ├─ Transport/UnityWebRequestTransport.cs      # dependency-free default transport
 │  └─ PFound.ContentDelivery.asmdef
@@ -499,13 +538,13 @@ Both source files are wrapped in `#if PFOUND_BESTHTTP`. Assign `DefaultTransport
 
 `AssetManager`, `AssetLoader`, `ContentCatalogService` and the sources are **main-thread only**.
 `DownloadScheduler` and `BundleProvisioner` call the transport only on the thread of their caller, because
-`UnityWebRequest` works on Unity's main thread and nowhere else. Several downloads still run at once: a
-download is waiting, not work. One bundle has one download at a time, also when a preload and a load want it
-together: the second one waits, and then finds the file or gets the error of the first. Only when the first was
-cancelled, the second downloads it. The work on the downloaded bytes (hash check, LZMA decompression, writing the
-cache file) runs on worker threads, under a concurrency gate that doubles as a memory guard. WebGL has no worker
-threads, there it runs on the main thread too. The Core layer is BCL-only and free of Unity types, so its logic is
-unit-testable off-engine.
+`UnityWebRequest` works on Unity's main thread and nowhere else. Several downloads still run at once: a download is
+waiting, not work. One bundle has one download at a time, also when a preload and a load want it together: the second
+one waits, and then finds the file or gets the error of the first. Only when the first was cancelled, the second
+downloads it. The work on the downloaded bytes (hash check, LZMA decompression, writing the cache file) runs on
+worker threads, under a concurrency gate that doubles as a memory guard. Progress is told on the thread of the
+caller. WebGL has no worker threads, there the work runs on the main thread too. The Core layer is BCL-only and free
+of Unity types, so its logic is unit-testable off-engine.
 
 ## Downstream Dependents
 
@@ -524,6 +563,10 @@ the natural caller.
   origin differs.
 - **Deep memory measurement** (`ContentMemoryReporter.Capture(deep: true)`) only yields real runtime
   sizes in the editor / development builds; elsewhere it reports unmeasured (`-1`).
+- **BestHTTP tells no progress** (`BestHttpTransport` is a plain `IDownloadTransport`) and keeps the time limits of
+  that library. A bundle is in memory as a whole while it comes.
+- **WebGL was not tried with the time limits.** A browser has no timers for `Task.Delay`, so the limits for pointer
+  and catalog and the stall watchdog do nothing there. The silence limit of `UnityWebRequestTransport` needs none.
 - **A missing/failed resolve is not cached** — repeated loads of an unknown address re-walk the chain
   each time (intentional: keeps misses retryable). Only those that ask while it runs share it.
 
@@ -531,4 +574,5 @@ the natural caller.
 
 The engine-free catalog/provisioning/scheduling core has a standalone csc/mono runner
 (`Core/Tests/Program.cs`, asmdef `noEngineReferences: true`); the runtime + editor layers have NUnit
-EditMode/PlayMode suites under `Tests/`.
+EditMode/PlayMode suites under `Tests/`. `Tests/TestServer.cs` is a small web server inside of a test: it can be
+slow, fall silent or break off in the middle.

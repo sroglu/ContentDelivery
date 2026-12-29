@@ -32,7 +32,9 @@ var hero = await loader.InstantiateAsync<GameObject>("props/hero");   // never a
 | Scenes from bundles | `ContentSceneLoader.LoadSceneAsync` → `LoadedContentScene` |
 | Bundle-packed SpriteAtlases | `SpriteAtlasBinder.Enable()` (auto via bootstrap) |
 | Memory pressure / grace unload | `AssetManager.DeferredUnloadFrames`, `HandleLowMemory` + `ContentDeliveryRuntime` |
+| Download beforehand | `RemoteBundleAssetSource.PreloadAsync` → `SchedulerResult` (which bundles failed and why); `SchedulerProgress.Fraction` for a loading bar |
 | Download policy | `DownloadSchedulerOptions` (split retry + stall watchdog), `DownloadSpeedMeter` |
+| How long the start waits | `ContentServiceOptions.PointerTimeLimit`, `CatalogTimeLimit`; then the content that the app has |
 | Authoring (editor) | `AssetGroup`, `CatalogEditorConfig` SOs + `PFound/Content Delivery/…` menu |
 | Diagnostics | `ContentMemoryReporter.Capture(deep)` → `ContentMemoryReport` |
 
@@ -44,6 +46,6 @@ var hero = await loader.InstantiateAsync<GameObject>("props/hero");   // never a
 ## Docs
 
 Deep reference: [MODULE.md](MODULE.md) — assemblies, the full API, the IAssetSource chain, the SBP
-build path, editor fast-path, and `PFOUND_BESTHTTP` transport selection.
+build path, editor fast-path, what happens without network or room, and `PFOUND_BESTHTTP` transport selection.
 
 Part of the PFound modular Unity foundation.
