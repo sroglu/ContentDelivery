@@ -1946,7 +1946,7 @@ namespace PFound.ContentDelivery.Core.Tests
                     });
                 }
                 byte[] file = CompressionCodecs.Default.Compress(CatalogBinary.Write(new Catalog(bundles, Array.Empty<CatalogAsset>())));
-                string catalog = CatalogNameVersion.Compose("camp", "1.0", build, "prod", _hasher.Compute(file).Substring(0, 16));
+                string catalog = CatalogNameVersion.Compose("camp", "1.0", build, "prod", _hasher.Compute(file));
                 Server.Files[catalog] = file;
                 return catalog;
             }
