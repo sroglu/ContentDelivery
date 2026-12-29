@@ -199,9 +199,10 @@ namespace PFound.ContentDelivery
         // ---- capability 7: bulk/conditional download orchestration ----
 
         /// <summary>
-        /// Acquires the catalog named by <paramref name="remoteConfig"/> the cheapest way — the embedded copy if it
-        /// already matches, else a cached copy, else a download — decodes it, and initializes the service with it.
-        /// Fail-soft: returns a typed <see cref="CatalogLoadResult"/> instead of throwing on network/IO failure.
+        /// Initializes the service with the newest catalog the app can get: the one the server names, or the one inside of
+        /// the app when the server does not help (<see cref="RemoteCatalogResolver.ResolveAsync"/>). The name in
+        /// <paramref name="remoteConfig"/> only counts when no server names one. Fail-soft: without any catalog it returns a
+        /// <see cref="CatalogLoadResult"/> with the reason instead of throwing.
         /// </summary>
         public static async UniTask<CatalogLoadResult> AcquireCatalogAsync(
             RemoteContentConfig remoteConfig, ContentServiceOptions options, CancellationToken cancellationToken = default)

@@ -67,8 +67,6 @@ namespace PFound.ContentDelivery.Editor
                 return default;
             }
 
-            // Monotonic version stamp: each App Build gets a fresh build number, so CatalogFileName() (used by
-            // StagePackage + the pointer) names a strictly-newer catalog than the last one.
             // Offline packages must be directly loadable from StreamingAssets, so build UNCOMPRESSED (Unity LZ4);
             // online builds keep the LZMA transfer form the runtime decompresses into its cache.
             var compression = config.OfflineBuild ? BundleCompression.None : BundleCompression.Lzma;
@@ -82,7 +80,10 @@ namespace PFound.ContentDelivery.Editor
             Catalog parsed = CatalogJson.Parse(report.CatalogJson);
             if (config.OfflineBuild) parsed = ForceAllLocal(parsed);
 
-            config.CommitBuildNumber(config.ResolveNextBuildNumber());   // finalize the build number first
+            // The number is a part of the catalog's name, so it is settled before anything is named. Normally it is one more
+            // than the last, and an app takes this catalog for the newer one. With ReuseLastBuildNumber it stays the same, and
+            // only the hash at the end of the name tells the builds apart.
+            config.CommitBuildNumber(config.ResolveNextBuildNumber());
 
             // ONE SOURCE: the catalog's content metadata is filled from the SAME config values that compose the file
             // name (CatalogFileName) — so the name tokens and the content fields can never disagree.
