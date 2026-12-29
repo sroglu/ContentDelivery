@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
@@ -64,6 +65,12 @@ namespace PFound.ContentDelivery.Core.Tests
                 Run("Scheduler retries corrupt bytes under the integrity budget then fails", () => Scheduler_IntegrityRetries(temp));
                 Run("Scheduler stall watchdog abandons a hung attempt then succeeds", () => Scheduler_StallWatchdog(temp));
                 Run("Scheduler feeds the speed meter Good/Bad classification", () => Scheduler_FeedsSpeedMeter(temp));
+                Run("Scheduler counts the bytes on their way, up to their sum and never back", () => Scheduler_CountsBytes(temp));
+                Run("Scheduler counts bundles for a loading bar when a size is not known", () => Scheduler_UnknownSizes(temp));
+                Run("Scheduler names the bundles that failed and their last errors", () => Scheduler_NamesFailures(temp));
+                Run("Scheduler downloads all that is missing or nothing when there is no room", () => Scheduler_NoRoom(temp));
+                Run("Scheduler: a cancelled run ends when all its downloads have stopped", () => Scheduler_Cancelled(temp));
+                Run("Scheduler: a slow download is not a stalled one, and a stalled one has ended before the next attempt", () => Scheduler_StallIsSilence(temp));
                 Run("SpeedMeter raises only on Good/Bad transitions (direct rate)", () => SpeedMeter_DirectTransitions());
                 Run("SpeedMeter cumulative sampling honours the check interval", () => SpeedMeter_IntervalGating());
                 Run("DeferredUnloadQueue releases after the frame window", () => DeferredQueue_ReleasesAfterFrames());
@@ -476,6 +483,7 @@ namespace PFound.ContentDelivery.Core.Tests
             public BadLine(IDownloadTransport server) { _server = server; }
 
             public int BytesAtOnce = 10;
+            public TimeSpan Pause; // after each of them
             public int Running => Volatile.Read(ref _running);
 
             /// <summary>For the next download that has none yet.</summary>
@@ -532,7 +540,8 @@ namespace PFound.ContentDelivery.Core.Tests
                         into.Write(all, sent, count);
                         sent += count;
                         if (received != null) received.Report(sent);
-                        await Task.Yield();
+                        if (Pause > TimeSpan.Zero) await Task.Delay(Pause, cancellationToken);
+                        else await Task.Yield();
                     }
                 }
                 finally { Interlocked.Decrement(ref _running); }
@@ -802,7 +811,7 @@ namespace PFound.ContentDelivery.Core.Tests
             var transport = new FakeTransport();
             var bundles = PublishBundles(transport, 1);
             var scheduler = new DownloadScheduler(new BundleProvisioner(transport, dir, "https://cdn/"),
-                new DownloadSchedulerOptions { CacheDirectory = dir, EstimatedTotalBytes = long.MaxValue / 2 });
+                new DownloadSchedulerOptions { EstimatedTotalBytes = long.MaxValue / 2 });
 
             AssertThrows<NotEnoughDiskCapacityException>(
                 () => Wait(scheduler.ProvisionAsync(bundles)), "an impossible disk estimate is rejected up front");
@@ -960,6 +969,202 @@ namespace PFound.ContentDelivery.Core.Tests
             AssertEqual(3, transport.MostAtOnce, "as many at once as allowed");
             AssertEqual(1, transport.Threads.Count, "one thread asked the transport");
             Assert(transport.Threads.Contains(Thread.CurrentThread.ManagedThreadId), "it is the thread of the caller");
+        }
+
+        private sealed class AllProgress : IProgress<SchedulerProgress>
+        {
+            public readonly List<SchedulerProgress> All = new List<SchedulerProgress>();
+            public void Report(SchedulerProgress progress) => All.Add(progress);
+        }
+
+        private static List<CatalogBundle> PublishWithSizes(FakeTransport server, params int[] sizes)
+        {
+            var bundles = new List<CatalogBundle>();
+            foreach (int size in sizes)
+            {
+                byte[] content = Payload(new string((char)('a' + bundles.Count), size));
+                server.Put(Url(ContentHash.Compute(content)), content);
+                bundles.Add(new CatalogBundle { Name = "b" + bundles.Count, Hash = ContentHash.Compute(content), SizeBytes = size });
+            }
+            return bundles;
+        }
+
+        private static void Scheduler_CountsBytes(string root)
+        {
+            foreach (int atOnce in new[] { 1, 3 })
+            {
+                var dir = Fresh(root);
+                var server = new FakeTransport();
+                var bundles = PublishWithSizes(server, 1000, 50, 300, 70);
+                Wait(new BundleProvisioner(server, dir, "https://cdn/").EnsureBundleAsync(bundles[3])); // it is there already
+                // The first one breaks off three times, so that its bytes begin again in the provisioner and in the scheduler.
+                var line = new BadLine(server) { BytesAtOnce = 100 };
+                line.Trouble(700, LineBreaks);
+                if (atOnce == 1) line.Trouble(300, LineBreaks).Trouble(900, LineBreaks);
+                var scheduler = new DownloadScheduler(new BundleProvisioner(line, dir, "https://cdn/", maxAttempts: 2),
+                    new DownloadSchedulerOptions { MaxConcurrency = atOnce, RetryBackoff = TimeSpan.Zero });
+
+                var progress = new AllProgress();
+                var result = OneThread.Run(() => scheduler.ProvisionAsync(bundles, progress));
+
+                AssertEqual(4, result.Succeeded, "all of them");
+                AssertEqual(1420L, result.BytesProvisioned, "every byte once");
+                var before = new SchedulerProgress();
+                foreach (var now in progress.All)
+                {
+                    AssertEqual(1420L, now.TotalBytes, "the sum is known from the beginning");
+                    Assert(now.BytesProvisioned >= before.BytesProvisioned && now.Completed >= before.Completed, "nothing goes back");
+                    Assert(now.Fraction >= before.Fraction && now.Fraction <= 1f, "nor does the bar: " + now.Fraction);
+                    before = now;
+                }
+                AssertEqual(1f, before.Fraction, "the bar is full at the end");
+                AssertEqual(4, before.Completed, "and says so");
+                Assert(progress.All[0].Completed == 0 && progress.All[0].BytesProvisioned <= 300, "it moves before the first one is finished");
+                if (atOnce == 1)
+                    AssertEqual("100 200 300 400 500 600 700 800 900 1000 1000 1050 1050 1150 1250 1350 1350 1420",
+                        string.Join(" ", progress.All.ConvertAll(p => p.BytesProvisioned)), "each byte that is new, and each end");
+            }
+        }
+
+        private static void Scheduler_UnknownSizes(string root)
+        {
+            var server = new FakeTransport();
+            var bundles = PublishWithSizes(server, 200, 200);
+            bundles[1].SizeBytes = 0; // a catalog of an earlier build
+            var scheduler = new DownloadScheduler(new BundleProvisioner(new BadLine(server) { BytesAtOnce = 100 }, Fresh(root), "https://cdn/"),
+                new DownloadSchedulerOptions { Concurrency = SchedulerConcurrency.Sequential });
+
+            var progress = new AllProgress();
+            var result = OneThread.Run(() => scheduler.ProvisionAsync(bundles, progress));
+
+            AssertEqual("100 200 200 300 400 400", string.Join(" ", progress.All.ConvertAll(p => p.BytesProvisioned)), "the bytes are counted all the same");
+            AssertEqual("0 0 0.5 0.5 0.5 1", string.Join(" ", progress.All.ConvertAll(p => p.Fraction.ToString(CultureInfo.InvariantCulture))), "the bar goes by the finished ones");
+            foreach (var p in progress.All) AssertEqual(0L, p.TotalBytes, "nobody knows the sum");
+            AssertEqual(400L, result.BytesProvisioned, "what has arrived");
+            AssertEqual(0f, new SchedulerProgress().Fraction, "of nothing there is nothing to divide");
+        }
+
+        private static void Scheduler_NamesFailures(string root)
+        {
+            var server = new FakeTransport();
+            var bundles = PublishWithSizes(server, 30, 30, 30, 30);
+            bundles[1].Hash = "nobody-has-this";
+            server.Put(Url(bundles[3].Hash), Payload("other bytes than its name says"));
+            var scheduler = new DownloadScheduler(new BundleProvisioner(server, Fresh(root), "https://cdn/", maxAttempts: 2),
+                new DownloadSchedulerOptions { MaxItemRetries = 2, RetryBackoff = TimeSpan.Zero, IntegrityRetryBackoff = TimeSpan.Zero });
+
+            var progress = new AllProgress();
+            var result = OneThread.Run(() => scheduler.ProvisionAsync(bundles, progress));
+
+            AssertEqual("2 2", result.Succeeded + " " + result.Failed, "two of four");
+            Assert(result.Paths[0] != null && result.Paths[1] == null && result.Paths[2] != null && result.Paths[3] == null, "the others are there");
+            AssertEqual(2, result.Failures.Length, "each has its entry");
+            Assert(result.Failures[0].Bundle == bundles[1] && result.Failures[1].Bundle == bundles[3], "in the order of the input");
+            Assert(result.Failures[1].Error.InnerException is HashMismatchException, "with its reason");
+            string line = result.Failures[0].ToString();
+            Assert(line.StartsWith("b1: ") && line.Contains("https://cdn/nobody-has-this") && line.Contains("404"), "a line for a log says all of it, and not: " + line);
+            Assert(progress.All[progress.All.Count - 1].Fraction < 1f, "the bar does not say that all is there");
+
+            var all = OneThread.Run(() => scheduler.ProvisionAsync(new[] { bundles[0] }));
+            AssertEqual(0, all.Failures.Length, "without a failure there is an empty list");
+            AssertEqual(0, OneThread.Run(() => scheduler.ProvisionAsync(new CatalogBundle[0])).Failures.Length, "without a bundle too");
+        }
+
+        private static void Scheduler_NoRoom(string root)
+        {
+            var dir = Fresh(root);
+            var server = new FakeTransport();
+            var bundles = PublishWithSizes(server, 100, 200, 300);
+            var space = new FakeDiskSpace();
+            var line = new BadLine(server);
+            var provisioner = new BundleProvisioner(line, dir, "https://cdn/", diskSpace: space);
+            var scheduler = new DownloadScheduler(provisioner, new DownloadSchedulerOptions { RetryBackoff = TimeSpan.Zero });
+            Wait(provisioner.EnsureBundleAsync(bundles[0]));
+
+            space.Free = 499; // each of them fits, both do not
+            var result = OneThread.Run(() => scheduler.ProvisionAsync(bundles));
+            AssertEqual(1, server.Calls, "nothing was asked for");
+            AssertEqual("1 2", result.Succeeded + " " + result.Failed, "the one that is there needs no room");
+            foreach (var failure in result.Failures)
+                Assert(failure.Error is NotEnoughDiskCapacityException && failure.Error.Message.Contains("500"), "the reason, and not: " + failure);
+
+            space.Free = 500;
+            line.Trouble(20, DiskIsFull); // another app was faster
+            result = OneThread.Run(() => scheduler.ProvisionAsync(bundles));
+            AssertEqual("2 1", result.Succeeded + " " + result.Failed, "one of them still found room");
+            Assert(result.Failures[0].Error is NotEnoughDiskCapacityException, "the reason, and not: " + result.Failures[0]);
+            AssertEqual(3, server.Calls, "it is not tried again");
+
+            result = OneThread.Run(() => scheduler.ProvisionAsync(bundles));
+            AssertEqual(3, result.Succeeded, "as soon as there is room, the rest comes");
+        }
+
+        private static void Scheduler_Cancelled(string root)
+        {
+            // In the middle of three downloads, and in the wait before the next attempt.
+            foreach (bool isWaiting in new[] { false, true })
+            {
+                var dir = Fresh(root);
+                var server = new FakeTransport();
+                var bundles = PublishWithSizes(server, 90, 90, 90, 90, 90);
+                using var cancelled = new CancellationTokenSource();
+                var line = new BadLine(server);
+                if (isWaiting) line.Trouble(0, LineBreaks);
+                async Task StopsLate(CancellationToken cancellationToken)
+                {
+                    try { await IsSilent(cancellationToken); }
+                    finally { await Task.Delay(30); }
+                }
+                line.Trouble(50, StopsLate).Trouble(80, StopsLate).Trouble(0, StopsLate);
+                var scheduler = new DownloadScheduler(new BundleProvisioner(line, dir, "https://cdn/", maxAttempts: 1),
+                    new DownloadSchedulerOptions { MaxConcurrency = 3, RetryBackoff = TimeSpan.FromHours(1) });
+
+                OneThread.Run(async () =>
+                {
+                    var run = scheduler.ProvisionAsync(bundles, null, cancelled.Token);
+                    await Task.Delay(50);
+                    AssertEqual(isWaiting ? 2 : 3, line.Running, "they are in the middle");
+                    cancelled.Cancel();
+                    Assert(!run.IsCompleted, "the downloads need a moment to stop");
+                    Assert(await IsCancelled(run), "the caller has cancelled, so he hears that and nothing of failures");
+                    AssertEqual(0, line.Running, "by then nothing is running any more");
+                    AssertEqual(3, server.Calls, "and nothing new was begun");
+                    AssertEqual("", FilesIn(dir), "nothing half is left");
+                    Assert(await IsCancelled(scheduler.ProvisionAsync(bundles, null, cancelled.Token)), "who is cancelled before begins nothing");
+                    AssertEqual(3, server.Calls, "at all");
+                    return true;
+                });
+            }
+        }
+
+        private static void Scheduler_StallIsSilence(string root)
+        {
+            var options = new DownloadSchedulerOptions { StallTimeout = TimeSpan.FromMilliseconds(600), RetryBackoff = TimeSpan.Zero };
+            var server = new FakeTransport();
+            var bundles = PublishWithSizes(server, 400);
+            var slow = new BadLine(server) { Pause = TimeSpan.FromMilliseconds(20) }; // 40 times
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            var result = OneThread.Run(() =>
+                new DownloadScheduler(new BundleProvisioner(slow, Fresh(root), "https://cdn/"), options).ProvisionAsync(bundles));
+            Assert(clock.Elapsed > options.StallTimeout, "it takes longer than the limit");
+            AssertEqual("1 1", result.Succeeded + " " + server.Calls, "but bytes come all the time, so it goes on");
+
+            options.StallTimeout = TimeSpan.FromMilliseconds(100);
+            options.MaxItemRetries = 2;
+            int mostAtOnce = 0;
+            BadLine silent = null;
+            async Task FallsSilent(CancellationToken cancellationToken)
+            {
+                mostAtOnce = Math.Max(mostAtOnce, silent.Running);
+                try { await IsSilent(cancellationToken); }
+                finally { await Task.Delay(30); }
+            }
+            silent = new BadLine(server).Trouble(50, FallsSilent).Trouble(70, FallsSilent);
+            result = OneThread.Run(() =>
+                new DownloadScheduler(new BundleProvisioner(silent, Fresh(root), "https://cdn/"), options).ProvisionAsync(bundles));
+            AssertEqual("1 3", result.Failed + " " + server.Calls, "both attempts fell silent");
+            Assert(result.Failures[0].Error is NetworkException && result.Failures[0].Error.Message.Contains("'b0' stalled"), "it says so, and not: " + result.Failures[0]);
+            AssertEqual(1, mostAtOnce, "the second one began when the first had ended");
         }
 
         private static void Ensure_ChecksBesideTheCaller(string root)

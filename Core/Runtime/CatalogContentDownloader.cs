@@ -16,14 +16,18 @@ namespace PFound.ContentDelivery.Core
         public readonly long BytesProvisioned;
         /// <summary>True when nothing needed downloading (everything already resident) — the fast exit.</summary>
         public readonly bool Skipped;
+        /// <summary>The bundles that failed, each with its last error; empty when none did.</summary>
+        public readonly BundleFailure[] Failures;
 
-        public CatalogContentResult(int requested, int succeeded, int failed, long bytes, bool skipped)
+        public CatalogContentResult(
+            int requested, int succeeded, int failed, long bytes, bool skipped, BundleFailure[] failures = null)
         {
             Requested = requested;
             Succeeded = succeeded;
             Failed = failed;
             BytesProvisioned = bytes;
             Skipped = skipped;
+            Failures = failures ?? Array.Empty<BundleFailure>();
         }
     }
 
@@ -50,20 +54,21 @@ namespace PFound.ContentDelivery.Core
         /// <param name="remoteConfig">Origin/platform/catalog coordinates; supplies the bundle download URL.</param>
         /// <param name="hasher">Content hasher; MUST match the one the catalog was built with.</param>
         /// <param name="schedulerOptions">Concurrency/retry tuning; null = the scheduler defaults.</param>
+        /// <param name="diskSpace">Says how much room there is; null = .NET is asked, which has no answer on a tablet.</param>
         public CatalogContentDownloader(
             IDownloadTransport transport, string cacheDirectory, RemoteContentConfig remoteConfig,
-            IContentHasher hasher, DownloadSchedulerOptions schedulerOptions = null)
+            IContentHasher hasher, DownloadSchedulerOptions schedulerOptions = null, IDiskSpace diskSpace = null)
         {
             if (transport == null) throw new ArgumentNullException(nameof(transport));
             if (hasher == null) throw new ArgumentNullException(nameof(hasher));
             _provisioner = new BundleProvisioner(
-                transport, cacheDirectory, remoteConfig.ResolveContentUrl(), localBaseUrl: null, hasher: hasher);
-            _schedulerOptions = schedulerOptions ?? new DownloadSchedulerOptions { CacheDirectory = cacheDirectory };
+                transport, cacheDirectory, remoteConfig.ResolveContentUrl(), localBaseUrl: null, hasher: hasher, diskSpace: diskSpace);
+            _schedulerOptions = schedulerOptions;
         }
 
         /// <summary>
         /// Provisions every remote bundle the catalog needs that is not already cached, in pack-grouped then
-        /// standalone order, deduplicated. <paramref name="progress"/> is pushed aggregate counts as bundles land.
+        /// standalone order, deduplicated. <paramref name="progress"/> is pushed the aggregate of the run as bytes arrive.
         /// </summary>
         public async Task<CatalogContentResult> DownloadCatalogContentAsync(
             Catalog catalog,
@@ -79,7 +84,8 @@ namespace PFound.ContentDelivery.Core
             var scheduler = new DownloadScheduler(_provisioner, _schedulerOptions);
             SchedulerResult run = await scheduler.ProvisionAsync(queue, progress, cancellationToken);
 
-            return new CatalogContentResult(queue.Count, run.Succeeded, run.Failed, run.BytesProvisioned, skipped: false);
+            return new CatalogContentResult(
+                queue.Count, run.Succeeded, run.Failed, run.BytesProvisioned, skipped: false, run.Failures);
         }
 
         /// <summary>

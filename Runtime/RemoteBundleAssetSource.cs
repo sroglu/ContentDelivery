@@ -144,8 +144,7 @@ namespace PFound.ContentDelivery
             var queue = BuildPreloadQueue(maxPhaseInclusive);
             if (queue.Count == 0) return; // everything is embedded or already on disk — nothing to fetch
 
-            var scheduler = new DownloadScheduler(
-                _provisioner, new DownloadSchedulerOptions { CacheDirectory = _cacheDirectory });
+            var scheduler = new DownloadScheduler(_provisioner);
             await scheduler.ProvisionAsync(queue, progress, cancellationToken).AsUniTask();
         }
 
