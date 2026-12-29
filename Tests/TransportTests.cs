@@ -127,14 +127,17 @@ namespace PFound.ContentDelivery.Tests
             return File.ReadAllBytes(FilePath);
         }
 
-        // For what the test server has to do. On a busy machine it can be late by seconds.
-        private static async Task Until(Func<bool> isTrue)
+        // On a busy machine the test server can be late by seconds. What does not come at all has to be a failure soon: a test
+        // that hangs keeps the places of its requests, and then all tests after it hang too.
+        private static async Task Until(Func<bool> isTrue, string what)
         {
             for (int i = 0; i < 1500 && !isTrue(); i++) await UniTask.Delay(20);
+            Assert.IsTrue(isTrue(), what);
         }
 
         private static async Task<Exception> ErrorOf(Task task)
         {
+            await Until(() => task.IsCompleted, "it comes to an end");
             try { await task; }
             catch (Exception e) { return e; }
             Assert.Fail("it did not fail");
@@ -249,8 +252,7 @@ namespace PFound.ContentDelivery.Tests
             Assert.IsInstanceOf<OperationCanceledException>(error);
             Assert.Less(sinceThen.Elapsed, Milliseconds(5000));
             CollectionAssert.IsEmpty(FilesInCache());
-            await Until(() => server.Running == 0);
-            Assert.AreEqual(0, server.Running, "the server has noticed it, so the line is closed");
+            await Until(() => server.Running == 0, "the server notices it, because the line is closed");
 
             Assert.IsInstanceOf<OperationCanceledException>(await ErrorOf(Download(new UnityWebRequestTransport(), server.Url + "pack", toFile, null, cancelled.Token)));
             Assert.AreEqual(1, server.Calls, "who is cancelled before does not ask");
@@ -279,7 +281,7 @@ namespace PFound.ContentDelivery.Tests
             var first = Enumerable.Range(0, 6).Select(i => patient.DownloadToFileAsync(server.Url + "silent", FilePath + i, stopFirst.Token)).ToArray();
             var next = impatient.DownloadToFileAsync(server.Url + "silent", FilePath + "next");
             var gone = impatient.DownloadBytesAsync(server.Url + "silent", stopOne.Token);
-            await Until(() => server.Calls >= 6);
+            await Until(() => server.Calls >= 6, "6 ask at once");
             await UniTask.Delay(600);
             Assert.IsFalse(next.IsCompleted || gone.IsCompleted, "they wait longer than a silence may last");
             Assert.AreEqual(6, server.Calls, "and have not asked yet");
@@ -295,8 +297,9 @@ namespace PFound.ContentDelivery.Tests
             Assert.Greater(clock.Elapsed, Milliseconds(299), "his clock begins with his turn");
             foreach (var one in first) Assert.IsInstanceOf<OperationCanceledException>(await ErrorOf(one));
 
-            // However a request ends, the next one gets its place.
-            await Task.WhenAll(Enumerable.Range(0, 12).Select(i => patient.DownloadToFileAsync(server.Url + "pack", FilePath + i)));
+            var others = Task.WhenAll(Enumerable.Range(0, 12).Select(i => patient.DownloadToFileAsync(server.Url + "pack", FilePath + i)));
+            await Until(() => others.IsCompleted, "however a request ends, the next one gets its place");
+            await others;
             Assert.AreEqual(12, FilesInCache().Length);
             Assert.IsTrue(Directory.GetFiles(_cache).All(file => !file.EndsWith(".tmp") && new FileInfo(file).Length == 1000));
         });
