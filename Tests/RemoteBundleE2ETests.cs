@@ -1,6 +1,7 @@
 using System;
 using System.Collections;
 using System.IO;
+using System.Text.RegularExpressions;
 using Cysharp.Threading.Tasks;
 using NUnit.Framework;
 using UnityEditor;
@@ -20,6 +21,7 @@ namespace PFound.ContentDelivery.Tests
     {
         private const string AssetFolder = "Assets/__pf_cd_e2e";
         private const string Address = "mat/red";
+        private const string PrefabAddress = "prefab/tent";
 
         private string _root;
         private string _origin;
@@ -40,13 +42,17 @@ namespace PFound.ContentDelivery.Tests
             var material = new Material(Shader.Find("Unlit/Color")) { name = "Red" };
             string matPath = AssetFolder + "/Red.mat";
             AssetDatabase.CreateAsset(material, matPath);
+            var tent = new GameObject("Tent");
+            string prefabPath = AssetFolder + "/Tent.prefab";
+            PrefabUtility.SaveAsPrefabAsset(tent, prefabPath);
+            UnityEngine.Object.DestroyImmediate(tent);
             AssetDatabase.SaveAssets();
 
             var build = new AssetBundleBuild
             {
                 assetBundleName = "e2e_bundle",
-                assetNames = new[] { matPath },
-                addressableNames = new[] { Address },
+                assetNames = new[] { matPath, prefabPath },
+                addressableNames = new[] { Address, PrefabAddress },
             };
             var manifest = BuildPipeline.BuildAssetBundles(
                 staging, new[] { build }, BuildAssetBundleOptions.ChunkBasedCompression, EditorUserBuildSettings.activeBuildTarget);
@@ -57,8 +63,16 @@ namespace PFound.ContentDelivery.Tests
 
             _catalog = new Catalog(
                 new[] { new CatalogBundle { Name = "e2e_bundle", Hash = hash, Dependencies = Array.Empty<string>() } },
-                new[] { new CatalogAsset { Address = Address, Bundle = "e2e_bundle", AssetName = Address, Phase = 0 } });
+                new[]
+                {
+                    new CatalogAsset { Address = Address, Bundle = "e2e_bundle", AssetName = Address, Phase = 0 },
+                    new CatalogAsset { Address = PrefabAddress, Bundle = "e2e_bundle", AssetName = PrefabAddress, Phase = 0 },
+                });
         }
+
+        // Bundle hash computed with the SHA-256 ContentHash helper above → pin the source to SHA-256.
+        private RemoteBundleAssetSource OpenSource() => new RemoteBundleAssetSource(
+            _catalog, new UnityWebRequestTransport(), _cache, new Uri(_origin).AbsoluteUri, hasher: new Sha256ContentHasher());
 
         [OneTimeTearDown]
         public void Cleanup()
@@ -70,9 +84,7 @@ namespace PFound.ContentDelivery.Tests
         [UnityTest]
         public IEnumerator LoadsRealBundleByAddress_AndMissesUnknown() => UniTask.ToCoroutine(async () =>
         {
-            // Bundle hash computed with the SHA-256 ContentHash helper above → pin the source to SHA-256.
-            var source = new RemoteBundleAssetSource(
-                _catalog, new UnityWebRequestTransport(), _cache, new Uri(_origin).AbsoluteUri, hasher: new Sha256ContentHasher());
+            var source = OpenSource();
 
             var loaded = await source.LoadAsync<Material>(Address);
             Assert.IsNotNull(loaded, "asset should load from the provisioned bundle");
@@ -82,6 +94,23 @@ namespace PFound.ContentDelivery.Tests
             Assert.IsNull(unknown, "address absent from the catalog must miss so a fallback source can try");
 
             source.Release(Address); // unload the bundle so a re-run can load the file again
+        });
+
+        [UnityTest]
+        public IEnumerator AskingForAComponent_IsAnAssertion_BecauseABundleFindsNone() => UniTask.ToCoroutine(async () =>
+        {
+            var source = OpenSource();
+            var said = new Regex(Regex.Escape(PrefabAddress) + ".*Transform");
+
+            LogAssert.Expect(LogType.Assert, said);
+            Assert.IsNull(await source.LoadAsync<Transform>(PrefabAddress), "every GameObject has one, and the bundle does not find it");
+            Assert.IsNotNull(await source.LoadAsync<GameObject>(PrefabAddress), "the prefab is there");
+            source.Release(PrefabAddress);
+
+            // The sync service reads the same bundle, from the cache that the source has filled.
+            var service = ContentCatalogService.Initialize("e2e", _catalog, new ContentServiceOptions { CacheDirectory = _cache });
+            LogAssert.Expect(LogType.Assert, said);
+            Assert.IsNull(service.LoadAsset<Transform>(PrefabAddress));
         });
     }
 }
