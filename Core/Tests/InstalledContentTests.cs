@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -54,6 +55,8 @@ namespace PFound.ContentDelivery.Core.Tests
             Program.Run("Promise: a start without news writes nothing", Promise_WritesNothing);
             Program.Run("Promise: an app that is closed at any moment leaves the content that does not work", Promise_ClosedAnywhere);
 
+            Program.Run("Promises: all of them hold after every step of thousands of lives in which everything goes wrong", Promises_InEveryLife);
+
             Program.Run("InstalledContent, real files: a new content comes, works, and the old one goes", () => RealFiles_NewContent(temp));
             Program.Run("InstalledContent, real files: every state in which an end can leave the note", () => RealFiles_NoteAfterAnEnd(temp));
             Program.Run("InstalledContent, real files: a folder that must not be written", () => RealFiles_NotWritable(temp));
@@ -86,6 +89,7 @@ namespace PFound.ContentDelivery.Core.Tests
             public Func<int, int> CutAt = length => length / 2;       // so many bytes are there in the middle of a write
             public Action<string> Deleting = _ => { };
             public int Writes;
+            public int Refused;                                       // so many of them have not worked
 
             public void Moment()
             {
@@ -109,7 +113,7 @@ namespace PFound.ContentDelivery.Core.Tests
                 Moment();
                 Stored[UnfinishedFile.NameOf(file)] = bytes.Take(CutAt(bytes.Length)).ToArray();
                 Moment();
-                if (Has == Trouble.NoRoom) return false;
+                if (Has == Trouble.NoRoom) return Refuse();
                 Stored[UnfinishedFile.NameOf(file)] = bytes;
                 Moment();
                 return true;
@@ -119,14 +123,20 @@ namespace PFound.ContentDelivery.Core.Tests
             public bool TryFinish(string file)
             {
                 Writes++;
-                if (Has == Trouble.NoFlush || !Stored.TryGetValue(UnfinishedFile.NameOf(file), out byte[] bytes)) return false;
+                if (Has == Trouble.NoFlush || !Stored.TryGetValue(UnfinishedFile.NameOf(file), out byte[] bytes)) return Refuse();
                 Stored.Remove(file);
                 Moment();
-                if (Has == Trouble.NoRename) return false;
+                if (Has == Trouble.NoRename) return Refuse();
                 Stored.Remove(UnfinishedFile.NameOf(file));
                 Stored[file] = bytes;
                 Moment();
                 return true;
+            }
+
+            private bool Refuse()
+            {
+                Refused++;
+                return false;
             }
 
             public void Delete(string file)
@@ -1302,6 +1312,586 @@ namespace PFound.ContentDelivery.Core.Tests
                         AssertEqual(good.Name, tablet.StartWithoutInternet().Chosen, what);
                     }
             AssertEqual(2, most, "the content was tried at all");
+        }
+
+        // ---- the life of a tablet, as chance wants it ---------------------------------------------
+
+        private const string
+            AlwaysComplete = "There is always a content to take, and it is complete",
+            NeverAgain = "Broken content is taken twice at most, once when the app can say it, and is never loaded again",
+            Newest = "The newest content is taken by the start that finds it in time, otherwise by the next one",
+            GoesBack = "The devices go back with the server",
+            Files = "No file in use is deleted, and after the word nothing is left that nobody needs",
+            Quiet = "A start without news writes nothing",
+            NoCircle = "The third start at the latest takes something else than the content that does not work";
+
+        private static void Promises_InEveryLife()
+        {
+            const int Lives = 3000;
+            var broken = new ConcurrentBag<int>();
+            var seen = new ConcurrentDictionary<string, int>();
+            Parallel.For(0, Lives, seed =>
+            {
+                var life = new Life(seed, isTold: false);
+                try { life.Run(); }
+                catch (Exception) { broken.Add(seed); }
+                foreach (var what in life.Seen) seen.AddOrUpdate(what.Key, what.Value, (_, sum) => sum + what.Value);
+            });
+
+            if (!broken.IsEmpty)
+            {
+                var life = new Life(broken.Min(), isTold: true); // the same life once more, and it tells what happens
+                try { life.Run(); }
+                catch (Exception e)
+                {
+                    throw new Exception(broken.Count + " of " + Lives + " lives. " + e + "\nSeed " + broken.Min() + ":\n" + life.History);
+                }
+            }
+
+            // A life in which nothing happens breaks no promise either.
+            foreach (string what in Life.HasToBeSeen)
+                Assert(seen.TryGetValue(what, out int times) && times >= Lives / 30, "this happens too seldom to be tested: " + what);
+        }
+
+        /// <summary>
+        /// One tablet with its owner and its server. The owner publishes fine and broken contents and goes back, the line breaks,
+        /// the disk runs full and damages files, a child closes the app, an update comes from the store: chance decides all of it.
+        /// Beside the rules an account is kept of what has really happened with each content. After every step the promises are
+        /// checked against this account and not against the note.
+        /// </summary>
+        private sealed class Life
+        {
+            private enum Kind { Works, SaysNo, EndsTheApp }
+
+            private sealed class Published : Content
+            {
+                public readonly Kind Kind;
+                public readonly int Version; // of the app that it was made for, 0 when its name does not say it
+                public readonly int Number;  // higher than that of everything before it
+
+                public bool IsWanted;  // the server has named it, it was here, and the server has not gone back since
+                public bool HasWorked; // so its starts are not counted
+                public int Tries;      // starts without that word: so many stand in the note for certain
+                public int MostTries;  // and so many at most, because an end or a full disk can leave it uncertain
+                public bool IsBad;     // for certain
+
+                public Published(string name, IEnumerable<CatalogBundle> bundles, Kind kind, int version, int number) : base(name, bundles)
+                {
+                    Kind = kind;
+                    Version = version;
+                    Number = number;
+                }
+
+                public bool CanBeBad => IsBad || MostTries >= 2;
+
+                public void Forget()
+                {
+                    IsWanted = HasWorked = IsBad = false;
+                    Tries = MostTries = 0;
+                }
+
+                public override string ToString() => Name + " (" + Kind + ")";
+            }
+
+            public static readonly string[] HasToBeSeen =
+            {
+                "new content taken by the start that finds it", "new content taken by a later start", "broken content taken twice",
+                "the app says no", "a damaged file", "a good content damaged", "gone back", "gone back by loading it", "gone back to the app",
+                "never loaded again", "for another app", "not counted, so not taken", "ended in the middle of the note", "only an unfinished note",
+                "a start without news", "cleaned up", "the last good one taken again", "taken back while it runs",
+            };
+
+            public readonly Dictionary<string, int> Seen = new Dictionary<string, int>();
+            private readonly StringBuilder _history = new StringBuilder();
+            private readonly bool _isTold;
+            private readonly Random _random;
+            private readonly Tablet _tablet = new Tablet();
+            private readonly FakeDisk _disk;
+
+            // The owner and his server.
+            private readonly List<Published> _published = new List<Published>(); // the contents of his apps too
+            private int _version = 1;
+            private Published _inTheApp;
+            private Published _named;
+            private Published _namedBefore;
+
+            // The account of what the tablet has to know.
+            private Published _due;      // what the server has said last, as far as it could be followed
+            private Published _lastGood; // the content of the app when there is no other one
+            private bool _isCertain;     // the note was written each time, so the two above stand in it
+            private bool _isSettled;     // what is due has worked, so the same word again is no news
+
+            // This start.
+            private Published _heard;
+            private Published _inUse;
+            private string _loading;
+            private bool _hasBegun;
+            private bool _hasNews;
+
+            public Life(int seed, bool isTold)
+            {
+                _random = new Random(seed);
+                _isTold = isTold;
+                _disk = _tablet.Disk;
+                _disk.CutAt = length => _random.Next(length + 1);
+                _named = _namedBefore = Publish(Kind.Works, _version); // from before the app was built
+                BuildApp();
+            }
+
+            public string History => _history.ToString();
+
+            public void Run()
+            {
+                for (int i = 0; i < 30; i++)
+                {
+                    if (Chance(3)) PublishOrGoBack();
+                    if (Chance(20)) UpdateApp();
+                    if (Chance(5)) DamageFile();
+                    if (Chance(_disk.Has == FakeDisk.Trouble.None ? 10 : 2)) ChangeDisk();
+                    Start();
+                }
+                EndWell();
+            }
+
+            private bool Chance(int oneOf) => _random.Next(oneOf) == 0;
+
+            private void Tell(string what, object about)
+            {
+                if (_isTold) _history.Append(what).Append(' ').Append(about).Append('\n');
+            }
+
+            private void See(string what)
+            {
+                Seen.TryGetValue(what, out int times);
+                Seen[what] = times + 1;
+            }
+
+            // ---- between two starts
+
+            private void PublishOrGoBack()
+            {
+                Published before = _namedBefore;
+                _namedBefore = _named;
+                bool isNew = _published.Count < 20 && Chance(2); // the note does not remember more
+                if (isNew)
+                {
+                    Kind kind = Chance(2) ? Kind.Works : Chance(2) ? Kind.SaysNo : Kind.EndsTheApp;
+                    _named = Publish(kind, Chance(8) ? _version + 1 : Chance(8) ? 0 : _version);
+                }
+                else if (Chance(2)) _named = before;
+                else
+                {
+                    bool isForAny = Chance(20);
+                    List<Published> all = _published.FindAll(content => isForAny || content.Version == _version || content.Version == 0);
+                    _named = all[_random.Next(all.Count)];
+                }
+                Tell(isNew ? "The owner publishes" : "The owner goes back to", _named);
+            }
+
+            private Published Publish(Kind kind, int version)
+            {
+                int number = _published.Count + 1;
+                var bundles = new List<CatalogBundle> { Bundle("only" + number) };
+                foreach (string shared in new[] { "forest", "lake", "river" })
+                    if (Chance(2)) bundles.Add(Bundle(shared));
+                if (Chance(2)) bundles.Add(new CatalogBundle { Name = "size not known", Hash = HashOf("size not known") });
+
+                string name = version > 0 ? CatalogNameVersion.Compose("camp", version + ".0", number, "prod") : "catalog_free" + number + ".lzma";
+                var content = new Published(name, bundles, kind, version, number);
+                _tablet.Add(content);
+                _published.Add(content);
+                return content;
+            }
+
+            private void UpdateApp()
+            {
+                if (!Chance(3)) _version++; // otherwise only the content inside is another one
+                BuildApp();
+            }
+
+            private void BuildApp()
+            {
+                _inTheApp = Publish(Kind.Works, _version);
+                _tablet.AppVersion = _version + ".0";
+                _tablet.InTheApp = _inTheApp;
+                Tell("The store brings the app with", _inTheApp);
+                ForgetAll();
+            }
+
+            // The note is empty now.
+            private void ForgetAll()
+            {
+                foreach (Published content in _published) content.Forget();
+                _inTheApp.IsWanted = _inTheApp.HasWorked = true;
+                _due = _lastGood = _inTheApp;
+                _isCertain = _isSettled = true;
+            }
+
+            private void DamageFile()
+            {
+                if (_disk.Stored.Count == 0) return;
+                string file = _disk.Stored.Keys.ElementAt(_random.Next(_disk.Stored.Count));
+                byte[] bytes = _disk.Stored[file];
+                int damage = _random.Next(3);
+                Tell(damage == 0 ? "The disk loses" : damage == 1 ? "The disk cuts" : "The disk changes", file);
+                if (file.StartsWith(NoteFile.FileName, StringComparison.Ordinal))
+                {
+                    _disk.Stored.Remove(NoteFile.FileName);
+                    _disk.Stored.Remove(UnfinishedFile.NameOf(NoteFile.FileName));
+                    ForgetAll();
+                }
+                else _isSettled = false;
+
+                if (damage == 0 || bytes.Length == 0) _disk.Stored.Remove(file);
+                else if (damage == 1) _disk.Stored[file] = bytes.Take(bytes.Length / 2).ToArray();
+                else _disk.Stored[file] = bytes.Select((value, at) => at == bytes.Length - 1 ? (byte)(value + 1) : value).ToArray();
+            }
+
+            private void ChangeDisk()
+            {
+                bool isWell = _disk.Has == FakeDisk.Trouble.None;
+                _disk.Has = isWell ? (FakeDisk.Trouble)_random.Next(1, 4) : FakeDisk.Trouble.None;
+                Tell("The disk has", _disk.Has);
+            }
+
+            // ---- a start
+
+            private void Start()
+            {
+                _disk.MomentsLeft = Chance(4) ? _random.Next(40) : FakeDisk.NeverEnds;
+                _disk.Writes = _disk.Refused = 0;
+                _hasBegun = false;
+                _hasNews = !_isSettled;
+                _heard = null;
+                _loading = string.Empty;
+                foreach (Published content in _published) content.IsBad |= content.Tries >= 2;
+                try
+                {
+                    Session(_tablet.Open());
+                    Tell("  It is closed.", "");
+                }
+                catch (AppEnded)
+                {
+                    Tell("  The app ends.", "");
+                    if (_disk.Stored.ContainsKey(UnfinishedFile.NameOf(NoteFile.FileName)))
+                        See(_disk.Stored.ContainsKey(NoteFile.FileName) ? "ended in the middle of the note" : "only an unfinished note");
+                }
+                _disk.MomentsLeft = FakeDisk.NeverEnds;
+                _disk.Deleting = _ => { };
+                if (_hasNews) return;
+                Assert(_disk.Writes == 0, Quiet);
+                See("a start without news");
+            }
+
+            private void Session(InstalledContent session)
+            {
+                Tell("A start, chosen is", session.Chosen);
+                CheckFirstChoice(session);
+
+                // The loading page waits for the server, but not for ever. What comes later is for the next start.
+                using IEnumerator<bool> update = Update(session).GetEnumerator();
+                bool goesOn = !Chance(4);
+                while (goesOn && !Chance(10)) goesOn = update.MoveNext();
+                Begin(session);
+                while (goesOn && Chance(2)) goesOn = update.MoveNext();
+                OpenFirstScreen(session);
+                while (goesOn && Chance(2)) goesOn = update.MoveNext();
+                CleanUp(session);
+                while (goesOn && !Chance(10)) goesOn = update.MoveNext();
+            }
+
+            // What the start before has left, and what was damaged since.
+            private void CheckFirstChoice(InstalledContent session)
+            {
+                CheckChoice(session);
+                if (!_isCertain) return;
+
+                Published chosen = Named(session.Chosen);
+                if (_due.IsWanted && !_due.CanBeBad && IsComplete(_due))
+                    Assert(chosen == _due, (_due == _inTheApp || _due == _lastGood ? GoesBack : Newest) + ", and that is " + _due);
+                if (!_due.IsBad || _lastGood.CanBeBad) return;
+                Assert(chosen == (IsComplete(_lastGood) ? _lastGood : _inTheApp), "Then the last content that has worked is taken, " + _lastGood);
+                if (chosen != _inTheApp) See("the last good one taken again");
+            }
+
+            private void CheckChoice(InstalledContent session)
+            {
+                Published chosen = Named(session.Chosen);
+                Assert(IsComplete(chosen), AlwaysComplete);
+                Assert(!chosen.IsBad, NeverAgain);
+                Assert(!_isCertain || chosen.IsWanted, GoesBack + ", and " + chosen + " was taken back");
+            }
+
+            // Each step can be the last one of this session.
+            private IEnumerable<bool> Update(InstalledContent session)
+            {
+                do
+                {
+                    Published named = _named;
+                    if (Ask(session))
+                    {
+                        yield return true;
+                        if (!Load(named.Name, named.File)) yield break;
+                        yield return true;
+                        foreach (CatalogBundle bundle in session.MissingBundles(named.Catalog))
+                        {
+                            if (!Load(bundle.Hash, BytesOf(bundle.Name))) yield break;
+                            yield return true;
+                            if (!Chance(20)) continue;
+                            PublishOrGoBack();
+                            Ask(session); // and the first download goes on
+                        }
+                        Ready(session, named);
+                    }
+                    yield return true;
+                    if (Chance(3)) PublishOrGoBack();
+                }
+                while (Chance(4));
+            }
+
+            /// <summary>Whether what the server names has to be loaded.</summary>
+            private bool Ask(InstalledContent session)
+            {
+                Published named = _named;
+                bool isForAnotherApp = named.Version > 0 && named.Version != _version;
+                bool isOfTheApp = named.Version == _version && named.Number <= _inTheApp.Number; // the one inside or an older one
+                if (!isForAnotherApp && !named.IsBad && (isOfTheApp ? _inTheApp : named) != _due) HearNews();
+
+                ContentVerdict verdict = default;
+                IsWritten(() => verdict = session.Judge(named.Name));
+                Tell("  The server names", named + ": " + verdict);
+                if (isForAnotherApp)
+                {
+                    Assert(verdict == ContentVerdict.ForAnotherApp, "What is made for another app is refused");
+                    See("for another app");
+                    return false;
+                }
+                if (named.IsBad || verdict == ContentVerdict.KnownAsBad)
+                {
+                    Assert(verdict == ContentVerdict.KnownAsBad, NeverAgain);
+                    Assert(named.CanBeBad, Newest + ", and nothing was wrong with " + named);
+                    See("never loaded again");
+                    return false;
+                }
+
+                bool isHere = verdict != ContentVerdict.Load;
+                if (isOfTheApp) Assert(isHere, GoesBack);
+                if (isHere) Assert(isOfTheApp || IsComplete(named), AlwaysComplete);
+                else Assert(!_isCertain || named != _due || !named.IsWanted || !IsComplete(named), "What is due and here is not loaded once more");
+
+                foreach (Published other in _published)
+                    if (IsTakenBack(other, isOfTheApp ? _inTheApp : named)) other.IsWanted = false;
+                if (_hasBegun && !_inUse.IsWanted) See("taken back while it runs");
+                _heard = isOfTheApp ? _inTheApp : named;
+                _loading = isHere ? string.Empty : named.Name;
+                if (isHere)
+                {
+                    if (_heard.Number < _due.Number) See(isOfTheApp ? "gone back to the app" : "gone back");
+                    _heard.IsWanted = true;
+                    _due = _heard;
+                    if (isOfTheApp) _lastGood = _inTheApp;
+                    if (!_hasBegun) Assert(session.Chosen == _heard.Name, GoesBack);
+                }
+                if (!_hasBegun) CheckChoice(session);
+                return !isHere;
+            }
+
+            // The owner has gone back from this one, when he names the other one now.
+            private bool IsTakenBack(Published content, Published named)
+            {
+                if (content == named || content == _inTheApp) return false;
+                if (named == _inTheApp || named == _lastGood) return true;
+                if (content == _lastGood) return false; // the way out until the named one works
+                return content.Version > 0 && named.Version > 0 && content.Number > named.Number;
+            }
+
+            private bool Load(string file, byte[] bytes)
+            {
+                bool isCut = Chance(25);
+                if (isCut) _disk.Stored[UnfinishedFile.NameOf(file)] = bytes.Take(_random.Next(bytes.Length)).ToArray();
+                bool isLoaded = !isCut && _disk.TryWriteUnfinished(file, bytes) && _disk.TryFinish(file);
+                Tell(isLoaded ? "  Loaded is" : isCut ? "  The line breaks at" : "  There is no room for", file);
+                return isLoaded;
+            }
+
+            private void HearNews()
+            {
+                _hasNews = true;
+                _isSettled = false;
+            }
+
+            private void Ready(InstalledContent session, Published loaded)
+            {
+                IsWritten(() => session.Ready(loaded.Name, loaded.Hash));
+                Tell("  Ready is", loaded);
+                if (_loading != loaded.Name || loaded.IsBad) return; // the server names something else by now, or it has failed
+
+                if (loaded.Number < _due.Number) See("gone back by loading it");
+                _loading = string.Empty;
+                loaded.IsWanted = true;
+                loaded.HasWorked &= loaded == _lastGood; // what was forgotten in the meantime is on trial again
+                _due = loaded;
+                if (_hasBegun) return;
+                Assert(session.Chosen == loaded.Name, Newest);
+                CheckChoice(session);
+            }
+
+            /// <summary>Whether the next start will know about it, for certain.</summary>
+            private bool IsWritten(Action call)
+            {
+                bool wasCertain = _isCertain;
+                int refused = _disk.Refused;
+                _isCertain = false; // when the app ends in the middle, nobody knows
+                call();
+                bool isWritten = _disk.Refused == refused;
+                _isCertain = wasCertain && isWritten;
+                return isWritten;
+            }
+
+            private void Begin(InstalledContent session)
+            {
+                Published chosen = Named(session.Chosen);
+                if (!chosen.HasWorked || !_isCertain) chosen.MostTries++;
+                _inUse = Named(session.Begin());
+                _hasBegun = true;
+                Tell("  It begins with", _inUse);
+
+                Assert(IsComplete(_inUse), AlwaysComplete);
+                Assert(!_inUse.IsBad, NeverAgain);
+                if (_disk.Refused == 0) Assert(_inUse == chosen, Newest);
+                else if (_inUse != chosen) See("not counted, so not taken");
+                if (_disk.Refused == 0 && _inUse == _due) // now it has the place of an older one on trial, and that one is forgotten
+                    foreach (Published other in _published) other.IsWanted &= other == _inUse || other == _lastGood || other == _inTheApp;
+                if (!_inUse.HasWorked && (_isCertain || _inUse.Kind != Kind.Works))
+                {
+                    _inUse.Tries++;
+                    Assert(_inUse.Tries <= 2, NoCircle);
+                    if (_inUse.Tries == 2 && _inUse.Kind != Kind.Works) See("broken content taken twice");
+                    if (_inUse.Tries == 1) See(_heard == _inUse ? "new content taken by the start that finds it" : "new content taken by a later start");
+                }
+
+                var files = new HashSet<string>(FilesOf(_inUse));
+                _disk.Deleting = file => Assert(file != NoteFile.FileName && !(files.Contains(file) && _inUse != _inTheApp), Files + ": " + file);
+            }
+
+            private void OpenFirstScreen(InstalledContent session)
+            {
+                if (Chance(8)) throw new AppEnded(); // a child closes it before
+
+                // A good content that a damaged file turns into one that ends the app is left out: its start has no news and writes
+                // nothing, so nobody can know at the next start that it has not come to its end.
+                CatalogBundle[] damaged = _inUse.Catalog.AllBundles.Where(IsDamaged).ToArray();
+                bool endsTheApp = damaged.Length > 0 ? !_inUse.HasWorked && Chance(3) : _inUse.Kind == Kind.EndsTheApp;
+                if (endsTheApp) throw new AppEnded();
+
+                foreach (CatalogBundle bundle in damaged)
+                    if (!Chance(5)) _disk.Stored.Remove(bundle.Hash); // it cannot always be deleted
+                bool saysNo = _inUse.Kind == Kind.SaysNo || (_inUse != _inTheApp && Chance(40));
+                if (damaged.Length > 0 || saysNo) Fail(session, damaged.Length > 0);
+                Work(session);
+            }
+
+            private void Fail(InstalledContent session, bool isDamaged)
+            {
+                Tell(isDamaged ? "  A file is damaged of" : "  It does not work:", _inUse);
+                See(!isDamaged ? "the app says no" : _inUse.HasWorked ? "a good content damaged" : "a damaged file");
+                int tries = Math.Max(_inUse.Tries, 1), mostTries = Math.Max(_inUse.MostTries, 1); // a good one was not counted before
+                bool isBad = !isDamaged || tries >= 2;
+                _inUse.MostTries = 2;
+                HearNews();
+                if (IsWritten(() => Assert(session.Fails(isDamaged), "something has changed")))
+                {
+                    _inUse.HasWorked = false;
+                    _inUse.Tries = tries;
+                    _inUse.MostTries = mostTries;
+                    _inUse.IsBad = isBad;
+                }
+                _inUse = _inTheApp;
+                Assert(session.IsContentOfTheApp, "The session goes on with the content of the app");
+            }
+
+            private void Work(InstalledContent session)
+            {
+                Tell("  It works:", _inUse);
+                _inUse.Tries = 0;
+                IsWritten(session.Works);
+                if (_disk.Refused > 0) return;
+
+                _inUse.HasWorked = true;
+                _inUse.MostTries = 0;
+                if (_inUse != _inTheApp && _inUse.IsWanted) _lastGood = _inUse;
+                if (_inUse != _heard || !_inUse.IsWanted) return;
+
+                // The server names it, and it works: now the note holds nothing else, whatever has happened before.
+                foreach (Published other in _published)
+                    other.IsWanted = other.HasWorked = other == _inUse || other == _inTheApp;
+                _due = _lastGood = _inUse;
+                _isCertain = _isSettled = true;
+            }
+
+            private void CleanUp(InstalledContent session)
+            {
+                var before = new HashSet<string>(_disk.Stored.Keys);
+                session.Sweep();
+                Tell("  It is cleaned up.", "");
+                if (_disk.Refused > 0) return; // the note on the disk is not the one of this session, and the files of both stay
+
+                ContentNote note = _tablet.Note;
+                Published[] noted = new[] { note.Good.Catalog, note.Trial.Catalog, note.Next.Catalog }
+                    .Where(name => !string.IsNullOrEmpty(name)).Select(Named).Append(_inUse).ToArray();
+                bool areBundlesKnown = noted.All(content => content == _inTheApp || IsCatalogHere(content));
+                var needed = new HashSet<string>(noted.SelectMany(FilesOf)) { NoteFile.FileName, _loading };
+                if (_loading.Length > 0 && IsCatalogHere(Named(_loading))) needed.UnionWith(FilesOf(Named(_loading)));
+                before.Remove(UnfinishedFile.NameOf(NoteFile.FileName)); // it has a test of its own
+                foreach (string file in before)
+                {
+                    string name = file.EndsWith(".part", StringComparison.Ordinal) ? file.Substring(0, file.Length - 5) : file;
+                    bool isLeftover = name != file && name != _loading && before.Contains(name);
+                    bool isBundle = name != NoteFile.FileName && !name.StartsWith("catalog", StringComparison.Ordinal);
+                    bool stays = isBundle && !areBundlesKnown || needed.Contains(name) && !isLeftover;
+                    AssertEqual(stays, _disk.Stored.ContainsKey(file), Files + ": " + file);
+                }
+                See("cleaned up");
+            }
+
+            // Whatever has happened, a tablet that is well again gets the next content.
+            private void EndWell()
+            {
+                _disk.Has = FakeDisk.Trouble.None;
+                _named = Publish(Kind.Works, _version);
+                Tell("Everything is well again, and the owner publishes", _named);
+                InstalledContent session = _tablet.Start(_named);
+                AssertEqual(_named.Name, session.Chosen, Newest);
+                session.Works();
+                session.Sweep();
+                AssertFiles(_tablet, FilesOf(_named).Append(NoteFile.FileName), Files);
+                _disk.Writes = 0;
+                _tablet.StartThatWorks(_named);
+                AssertEqual(0, _disk.Writes, Quiet);
+            }
+
+            // ---- what the files are really like
+
+            private Published Named(string name) => _published.Find(content => content.Name == name);
+
+            private bool IsInTheApp(CatalogBundle bundle) => _inTheApp.BundleFiles.Contains(bundle.Hash);
+
+            // Of this content among the downloads.
+            private IEnumerable<string> FilesOf(Published content) =>
+                content == _inTheApp
+                    ? Enumerable.Empty<string>()
+                    : content.Catalog.AllBundles.Where(bundle => !IsInTheApp(bundle)).Select(bundle => bundle.Hash).Append(content.Name);
+
+            private bool IsCatalogHere(Published content) =>
+                _disk.Stored.TryGetValue(content.Name, out byte[] file) && file.SequenceEqual(content.File);
+
+            private bool IsComplete(Published content) =>
+                content == _inTheApp || (IsCatalogHere(content) && content.Catalog.AllBundles.All(bundle =>
+                    IsInTheApp(bundle) ||
+                    (_disk.Stored.TryGetValue(bundle.Hash, out byte[] bytes) && (bundle.SizeBytes == 0 || bytes.Length == bundle.SizeBytes))));
+
+            private bool IsDamaged(CatalogBundle bundle) =>
+                !IsInTheApp(bundle) && _disk.Stored.TryGetValue(bundle.Hash, out byte[] bytes) && !bytes.SequenceEqual(BytesOf(bundle.Name));
         }
 
         // ---- real files --------------------------------------------------------------------------
