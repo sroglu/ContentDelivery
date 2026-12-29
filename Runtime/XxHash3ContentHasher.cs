@@ -15,13 +15,25 @@ namespace PFound.ContentDelivery
     /// </summary>
     public sealed class XxHash3ContentHasher : IContentHasher
     {
+        private const int PieceSize = 1 << 16;
+
         public string Compute(byte[] data)
         {
             if (data == null) throw new ArgumentNullException(nameof(data));
             return Hash(data);
         }
 
-        public string ComputeFile(string path) => Hash(File.ReadAllBytes(path));
+        /// <summary>The same hash as <see cref="Compute"/> of all its bytes, without having them in memory at once.</summary>
+        public unsafe string ComputeFile(string path)
+        {
+            var state = new xxHash3.StreamingState(isHash64: true);
+            var piece = new byte[PieceSize];
+            using (var file = File.OpenRead(path))
+            fixed (byte* p = piece)
+                for (int count = file.Read(piece, 0, PieceSize); count > 0; count = file.Read(piece, 0, PieceSize))
+                    state.Update(p, count);
+            return ToHex(state.DigestHash64());
+        }
 
         public bool Verify(byte[] data, string expectedHash) =>
             string.Equals(Compute(data), expectedHash, StringComparison.OrdinalIgnoreCase);
@@ -31,12 +43,10 @@ namespace PFound.ContentDelivery
             // xxHash3 takes a pointer + length; pin the array (use a 1-byte scratch for the empty case so the
             // fixed pointer is valid — length 0 hashes nothing regardless).
             byte[] pinTarget = data.Length == 0 ? s_empty : data;
-            fixed (byte* p = pinTarget)
-            {
-                uint2 h = xxHash3.Hash64(p, data.Length);
-                return h.x.ToString("x8") + h.y.ToString("x8");
-            }
+            fixed (byte* p = pinTarget) return ToHex(xxHash3.Hash64(p, data.Length));
         }
+
+        private static string ToHex(uint2 hash) => hash.x.ToString("x8") + hash.y.ToString("x8");
 
         private static readonly byte[] s_empty = new byte[1];
     }

@@ -36,15 +36,25 @@ namespace PFound.ContentDelivery.Tests
             Assert.IsFalse(_hasher.Verify(data, _hasher.Compute(Encoding.UTF8.GetBytes("other"))));
         }
 
+        // A file is read in pieces of 64 KB, and the hash itself changes its way at 240 bytes and works in blocks of 1024.
         [Test]
-        public void ComputeFile_EqualsComputeBytes()
+        public void ComputeFile_EqualsComputeBytes_ForEverySize()
         {
-            var data = Encoding.UTF8.GetBytes("file-and-bytes-agree");
+            const int piece = 1 << 16;
             string path = Path.Combine(Application.temporaryCachePath, "pf_cd_hash_" + Guid.NewGuid().ToString("N"));
             try
             {
-                File.WriteAllBytes(path, data);
-                Assert.AreEqual(_hasher.Compute(data), _hasher.ComputeFile(path));
+                foreach (int size in new[]
+                {
+                    0, 1, 16, 17, 128, 129, 240, 241, 255, 256, 257, 319, 320, 321, 1023, 1024, 1025, 1088, 5000,
+                    piece - 1, piece, piece + 1, piece + 63, piece + 64, piece + 65, piece + 256, piece + 257, 2 * piece, 2 * piece + 1, 3000001,
+                })
+                {
+                    var data = new byte[size];
+                    new System.Random(size).NextBytes(data);
+                    File.WriteAllBytes(path, data);
+                    Assert.AreEqual(_hasher.Compute(data), _hasher.ComputeFile(path), size + " bytes");
+                }
             }
             finally
             {
