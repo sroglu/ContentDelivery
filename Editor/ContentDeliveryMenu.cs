@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using UnityEditor;
 using UnityEngine;
 
@@ -8,25 +9,17 @@ namespace PFound.ContentDelivery.Editor
     /// <summary>Editor entry points for the content build. Gathers <see cref="AssetGroup"/>s and applies a build scope.</summary>
     public static class ContentDeliveryMenu
     {
-        private const string OutputFolderName = "ContentBuild";
-
         [MenuItem("PFound/Content Delivery/Build Content (All Groups)")]
         public static void BuildAllGroups() => BuildWithScope(BuildScope.AllGroups);
 
-        [MenuItem("PFound/Content Delivery/Analyze Duplicate Dependencies")]
-        public static void AnalyzeDuplicates()
+        /// <summary>Shows in which bundle every file would lie, without a build.</summary>
+        [MenuItem("PFound/Content Delivery/Plan Content (All Groups, No Build)")]
+        public static void PlanAllGroups()
         {
-            var duplicates = BundleDuplicateAnalyzer.Analyze(LoadAllGroups());
-            if (duplicates.Count == 0)
-            {
-                Debug.Log("[ContentDelivery] No duplicate dependencies — no asset is implicitly pulled into more than one bundle.");
-                return;
-            }
-            var sb = new System.Text.StringBuilder();
-            sb.AppendLine($"[ContentDelivery] {duplicates.Count} duplicated dependenc{(duplicates.Count == 1 ? "y" : "ies")} (each embedded in every listed bundle — make it its own group to place it once):");
-            foreach (var d in duplicates)
-                sb.AppendLine($"  • {d.Asset}  →  {string.Join(", ", d.Bundles)}");
-            Debug.LogWarning(sb.ToString());
+            string list = Path.Combine(CatalogEditorBuildRunner.OutputDirectory, "content-plan.txt");
+            Directory.CreateDirectory(CatalogEditorBuildRunner.OutputDirectory);
+            File.WriteAllText(list, BundleBuildPipeline.Plan(LoadAllGroups()).ToText());
+            EditorUtility.OpenWithDefaultApp(list);
         }
 
         /// <summary>Gathers all groups, narrows them to <paramref name="scope"/>, and builds for the active target.</summary>
@@ -40,16 +33,16 @@ namespace PFound.ContentDelivery.Editor
                 return;
             }
 
-            string outputDir = Path.Combine(Directory.GetParent(Application.dataPath).FullName, OutputFolderName);
-            var report = BundleBuildPipeline.Build(groups, outputDir);
+            var report = BundleBuildPipeline.Build(groups, CatalogEditorBuildRunner.OutputDirectory);
 
-            // Post-process: a duplicate-dependency pass + a JSON build report next to the published bundles.
-            var duplicates = BundleDuplicateAnalyzer.Analyze(groups);
-            string reportPath = ContentBuildReportExporter.Write(report, duplicates, report.PublishDirectory);
+            // Post-process: a JSON build report next to the published bundles, with what still lies in more than one bundle.
+            var copies = report.Layout.Copies
+                .Select(c => new DuplicateDependency { Asset = c.Name, Bundles = c.Bundles.ToArray() }).ToList();
+            string reportPath = ContentBuildReportExporter.Write(report, copies, report.PublishDirectory);
 
             Debug.Log($"[ContentDelivery] Built {report.BundleCount} bundle(s) [{scope}] → {report.PublishDirectory}\nReport: {reportPath}\n" +
-                      "(Raw bundle build — no catalog file is staged here; run App Build to produce the shipped .lzma catalog.)" +
-                      (duplicates.Count > 0 ? $"\n⚠ {duplicates.Count} duplicate dependenc(ies) — see the report or run Analyze Duplicate Dependencies." : ""));
+                      $"Where every file lies: {report.LayoutTextFile}\n" +
+                      "(Raw bundle build — no catalog file is staged here; run App Build to produce the shipped .lzma catalog.)");
         }
 
         /// <summary>The <see cref="AssetGroup"/>s currently selected in the Project window.</summary>

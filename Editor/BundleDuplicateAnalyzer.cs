@@ -4,19 +4,20 @@ using UnityEditor;
 
 namespace PFound.ContentDelivery.Editor
 {
-    /// <summary>One asset pulled implicitly into more than one bundle — duplicated bytes in each (wasted download/disk).</summary>
+    /// <summary>One asset that more than one bundle needs or holds without an address of its own.</summary>
     public sealed class DuplicateDependency
     {
         public string Asset;       // the shared (implicit) dependency asset path
-        public string[] Bundles;   // the bundles that each embed a copy of it
+        public string[] Bundles;   // the bundles that need or hold it
     }
 
     /// <summary>
-    /// Pre-build duplicate/waste analysis: an asset that is NOT explicitly assigned to any bundle but is a
-    /// dependency of explicit assets in two or more bundles gets a copy serialized into each of those bundles.
-    /// This finds those before a build — the same insight as the Addressables "duplicate bundle dependencies"
-    /// rule — using only <see cref="AssetDatabase.GetDependencies(string,bool)"/>, so it runs without a build and
-    /// without SBP internals. (Explicit assets are placed once and referenced, so they are never the waste.)
+    /// A quick look at the common files before a build: assets that are NOT explicitly assigned to any bundle but are
+    /// a dependency of explicit assets in two or more bundles. The build puts them into the shared bundle by itself
+    /// (<see cref="BundlePlanner"/>), so they are no waste, but they tie the bundles together. This uses only
+    /// <see cref="AssetDatabase.GetDependencies(string,bool)"/> and needs no build, but it counts files too that a
+    /// build does not need (a prefab inside of another one). <see cref="BundleBuildPipeline.Plan(IReadOnlyList{AssetGroup})"/>
+    /// says exactly where every file lies.
     /// </summary>
     public static class BundleDuplicateAnalyzer
     {
