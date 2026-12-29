@@ -1,0 +1,313 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Runtime.CompilerServices;
+using System.Text;
+
+// The tests run the rules on a disk of their own, which gets full and stops at any byte of the note.
+[assembly: InternalsVisibleTo("PFound.ContentDelivery.Core.Tests")]
+
+namespace PFound.ContentDelivery.Core
+{
+    /// <summary>A content that this device has loaded, as the note names it. The default value is none.</summary>
+    internal readonly struct NotedContent
+    {
+        public readonly string Catalog; // the file name of its catalog, which is the name of the content
+        public readonly string Hash;    // of that file after the download: a later start sees whether the bytes are the same
+
+        public NotedContent(string catalog, string hash)
+        {
+            Catalog = catalog;
+            Hash = hash;
+        }
+
+        public bool IsNone => string.IsNullOrEmpty(Catalog);
+    }
+
+    /// <summary>
+    /// What a device knows about the contents it has loaded, as plain data. What follows from it is decided in
+    /// <see cref="InstalledContent"/>. As a text it has lines with key=value like the pointer files.
+    /// </summary>
+    internal sealed class ContentNote
+    {
+        // So many starts and so many bad contents are remembered, then the oldest fall out: the note must not grow for ever.
+        private const int Remembered = 20;
+
+        public readonly string AppVersion;
+        public readonly string CatalogInTheApp; // empty when the app has none
+
+        // They stand in a line: the server has named each of them after the one before it. No content stands at two places.
+        public NotedContent Good;  // the last one that has worked
+        public NotedContent Trial; // has to show that it works
+        public NotedContent Next;  // complete, waits for its first start
+
+        // A content stands here once for each start that has taken it and has not said that it works. By its name and not as a
+        // number beside the trial: it can lose its place in the line and come back, and must not have new starts then.
+        private readonly List<string> _tried = new List<string>();
+        private readonly List<string> _bad = new List<string>();
+
+        public ContentNote(string appVersion, string catalogInTheApp)
+        {
+            AppVersion = appVersion;
+            CatalogInTheApp = catalogInTheApp;
+        }
+
+        /// <summary>What was taken and has not worked since, once for each start, the oldest first.</summary>
+        public IReadOnlyList<string> Tried => _tried;
+
+        /// <summary>What does not work on this device, the oldest first.</summary>
+        public IReadOnlyList<string> Bad => _bad;
+
+        public int StartsOf(string catalog) => _tried.FindAll(tried => tried == catalog).Count;
+
+        public void AddStart(string catalog) => Remember(_tried, catalog);
+
+        public void TakeBackLastStart() => _tried.RemoveAt(_tried.Count - 1);
+
+        public void ForgetStarts(string catalog) => _tried.RemoveAll(tried => tried == catalog);
+
+        public bool IsBad(string catalog) => _bad.Contains(catalog);
+
+        public void CallBad(string catalog)
+        {
+            ForgetStarts(catalog);
+            Forget(catalog);
+            Remember(_bad, catalog);
+        }
+
+        /// <summary>The content with this name, wherever it stands in the line; none when it does not.</summary>
+        public NotedContent Find(string catalog) =>
+            Good.Catalog == catalog ? Good : Trial.Catalog == catalog ? Trial : Next.Catalog == catalog ? Next : default;
+
+        /// <summary>Takes the content out of the line, wherever it stands.</summary>
+        public void Forget(string catalog)
+        {
+            if (Good.Catalog == catalog) Good = default;
+            if (Trial.Catalog == catalog) Trial = default;
+            if (Next.Catalog == catalog) Next = default;
+        }
+
+        private static void Remember(List<string> list, string catalog)
+        {
+            list.Add(catalog);
+            if (list.Count > Remembered) list.RemoveAt(0);
+        }
+
+        public string ToText()
+        {
+            var text = new StringBuilder();
+            Add("app", AppVersion);
+            Add("appCatalog", CatalogInTheApp);
+            AddContent("good", Good);
+            AddContent("trial", Trial);
+            AddContent("next", Next);
+            foreach (string catalog in _tried) Add("tried", catalog);
+            foreach (string catalog in _bad) Add("bad", catalog);
+            return text.ToString();
+
+            void Add(string key, string value) => text.Append(key).Append('=').Append(value).Append('\n');
+
+            void AddContent(string key, NotedContent content)
+            {
+                if (content.IsNone) return;
+                Add(key, content.Catalog);
+                Add(key + "Hash", content.Hash);
+            }
+        }
+
+        /// <summary>
+        /// Never fails. Another version of this library may have written the text: what it says more is passed over, and what
+        /// it does not say is empty.
+        /// </summary>
+        public static ContentNote FromText(string text)
+        {
+            var values = new Dictionary<string, string>(StringComparer.Ordinal);
+            var tried = new List<string>();
+            var bad = new List<string>();
+            foreach (string line in text.Split('\n'))
+            {
+                int divider = line.IndexOf('='); // the first one: a name can hold more of them
+                if (divider < 0) continue;
+                string key = line.Substring(0, divider), value = line.Substring(divider + 1);
+                if (key == "tried") tried.Add(value);
+                else if (key == "bad") bad.Add(value);
+                else values[key] = value;
+            }
+
+            var note = new ContentNote(Value("app"), Value("appCatalog"))
+            {
+                Good = new NotedContent(Value("good"), Value("goodHash")),
+                Trial = new NotedContent(Value("trial"), Value("trialHash")),
+                Next = new NotedContent(Value("next"), Value("nextHash")),
+            };
+            note._tried.AddRange(tried);
+            note._bad.AddRange(bad);
+            return note;
+
+            string Value(string key) => values.TryGetValue(key, out string value) ? value : string.Empty;
+        }
+    }
+
+    /// <summary>
+    /// The note on the disk. The app can end at any moment, also while it writes. The next start then reads the old note or the
+    /// new one, never something between them and never none. The last line is the hash of all lines before it, so a note that
+    /// was cut off or damaged is not taken for a whole one.
+    /// </summary>
+    internal sealed class NoteFile
+    {
+        // Neither the name of a catalog nor a hash, so it is never taken for a file of a content.
+        public const string FileName = "installed-content.txt";
+
+        private const string HashKey = "hash=";
+        private const string NotKnown = ""; // no note has this text
+
+        private readonly IDownloadsFolder _folder;
+        private string _onDisk = NotKnown; // the text that the next start would find
+        private bool _isUnfinished;        // the newest whole note does not have its name yet
+
+        public NoteFile(IDownloadsFolder folder) { _folder = folder; }
+
+        /// <summary>
+        /// The note of the last start. An empty one when there is none or a damaged one, and when it was written for another
+        /// version of the app or with another catalog in it: after an update from the store the content of the app wins.
+        /// </summary>
+        public ContentNote Read(string appVersion, string catalogInTheApp)
+        {
+            // A file gets its name in two steps, first the old one goes. When the app has ended between them, only the
+            // unfinished note is there, and it is whole.
+            bool isThere = TryRead(FileName, out string text);
+            _isUnfinished = !isThere && TryRead(UnfinishedFile.NameOf(FileName), out text);
+
+            ContentNote note = isThere || _isUnfinished ? ContentNote.FromText(text) : new ContentNote(appVersion, catalogInTheApp);
+            if (note.AppVersion != appVersion || note.CatalogInTheApp != catalogInTheApp)
+                note = new ContentNote(appVersion, catalogInTheApp);
+            _onDisk = note.ToText(); // an old note is as good as an empty one, so it does not have to be replaced
+            return note;
+        }
+
+        private bool TryRead(string file, out string text)
+        {
+            text = string.Empty;
+            if (!_folder.TryRead(file, out byte[] bytes)) return false;
+            string all = Encoding.UTF8.GetString(bytes);
+            int end = all.LastIndexOf(HashKey, StringComparison.Ordinal);
+            if (end < 0) return false;
+            text = all.Substring(0, end);
+            return all == WithHash(text);
+        }
+
+        /// <summary>
+        /// Writes the note when it has changed. False when that does not work, because the device is full or the folder must not
+        /// be written.
+        /// </summary>
+        public bool TryWrite(ContentNote note)
+        {
+            string text = note.ToText();
+            if (text == _onDisk) return true;
+
+            // The unfinished one is the only whole note. It gets its name before it is written over, or a second end at the wrong
+            // moment would leave none.
+            if (_isUnfinished && !_folder.TryFinish(FileName)) return false;
+            _isUnfinished = false;
+
+            if (!_folder.TryWriteUnfinished(FileName, Encoding.UTF8.GetBytes(WithHash(text)))) return false;
+            _isUnfinished = true;
+            _onDisk = NotKnown;
+            if (!_folder.TryFinish(FileName)) return false;
+            _isUnfinished = false;
+            _onDisk = text;
+            return true;
+        }
+
+        /// <summary>Takes away what a write that was cut off has left. When only the unfinished note is whole, it stays.</summary>
+        public void DeleteLeftover()
+        {
+            if (!_isUnfinished) _folder.Delete(UnfinishedFile.NameOf(FileName));
+        }
+
+        private static string WithHash(string text) => text + HashKey + ContentHash.Compute(Encoding.UTF8.GetBytes(text)) + "\n";
+    }
+
+    /// <summary>
+    /// The folder of the downloads, as far as the note and the rules need it. What does not work there is an answer and no
+    /// exception, because a start goes on without it.
+    /// </summary>
+    internal interface IDownloadsFolder
+    {
+        /// <summary>False when the file is not there or cannot be read.</summary>
+        bool TryRead(string file, out byte[] bytes);
+
+        /// <summary>False when the file is not there.</summary>
+        bool TryGetSize(string file, out long bytes);
+
+        /// <summary>The names of all files that lie directly in the folder.</summary>
+        IReadOnlyList<string> Files();
+
+        /// <summary>Writes a file under its unfinished name, see <see cref="UnfinishedFile"/>.</summary>
+        bool TryWriteUnfinished(string file, byte[] bytes);
+
+        /// <summary>Gives an unfinished file its name, in place of an older one.</summary>
+        bool TryFinish(string file);
+
+        /// <summary>What cannot be deleted stays.</summary>
+        void Delete(string file);
+    }
+
+    internal sealed class DownloadsFolder : IDownloadsFolder
+    {
+        private readonly string _path;
+
+        public DownloadsFolder(string path) { _path = path; }
+
+        public bool TryRead(string file, out byte[] bytes)
+        {
+            byte[] read = Array.Empty<byte>();
+            bool isRead = File.Exists(PathOf(file)) && Try(() => read = File.ReadAllBytes(PathOf(file)));
+            bytes = read;
+            return isRead;
+        }
+
+        public bool TryGetSize(string file, out long bytes)
+        {
+            var info = new FileInfo(PathOf(file));
+            bytes = info.Exists ? info.Length : 0;
+            return info.Exists;
+        }
+
+        public IReadOnlyList<string> Files()
+        {
+            var names = new List<string>();
+            if (!Directory.Exists(_path)) return names; // nothing was ever loaded
+            Try(() =>
+            {
+                foreach (string path in Directory.GetFiles(_path)) names.Add(Path.GetFileName(path));
+            });
+            return names;
+        }
+
+        public bool TryWriteUnfinished(string file, byte[] bytes) => Try(() =>
+        {
+            Directory.CreateDirectory(_path);
+            File.WriteAllBytes(UnfinishedFile.NameOf(PathOf(file)), bytes);
+        });
+
+        public bool TryFinish(string file) => Try(() => UnfinishedFile.Finish(PathOf(file)));
+
+        public void Delete(string file) => Try(() => File.Delete(PathOf(file)));
+
+        private string PathOf(string file) => Path.Combine(_path, file);
+
+        private static bool Try(Action work)
+        {
+            try
+            {
+                work();
+                return true;
+            }
+            catch (Exception e) when (e is IOException || e is UnauthorizedAccessException)
+            {
+                return false;
+            }
+        }
+    }
+}
