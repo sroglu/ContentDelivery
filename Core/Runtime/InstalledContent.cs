@@ -145,16 +145,17 @@ namespace PFound.ContentDelivery.Core
             // owner has gone back to that time.
             bool isOlder = IsNewer(CatalogNameVersion.Parse(_note.CatalogInTheApp), named);
             bool hasGoneBack = isInTheApp || isOlder ? ForgetAll() : ForgetWhatCameAfter(catalog, named);
-            if (hasGoneBack)
-            {
-                if (!_hasBegun) Choose();
-                _file.TryWrite(_note);
-            }
 
             // The chosen one was complete when it was chosen, that saves a look at its files in every start.
             NotedContent noted = _note.Find(catalog);
-            bool isHere = isInTheApp || isOlder || (!noted.IsNone && catalog == _chosen.Catalog) || _files.IsComplete(noted);
+            bool isChosen = !noted.IsNone && catalog == _chosen.Catalog;
+            bool isHere = isInTheApp || isOlder || isChosen || _files.IsComplete(noted);
             _loading = isHere ? string.Empty : catalog;
+
+            // It can also be here and not chosen because its last file has come a moment ago.
+            if (!_hasBegun && (hasGoneBack || (isHere && !isChosen))) Choose();
+            if (hasGoneBack) _file.TryWrite(_note);
+
             if (!isHere) return ContentVerdict.Load;
             return isOlder ? ContentVerdict.OlderThanTheApp : hasGoneBack ? ContentVerdict.WentBack : ContentVerdict.NothingNew;
         }
@@ -214,8 +215,9 @@ namespace PFound.ContentDelivery.Core
             if (catalog != _loading || _note.IsBad(catalog)) return;
 
             _loading = string.Empty;
-            _note.Forget(catalog); // it stands there already when only a file of it was missing
-            _note.Next = new NotedContent(catalog, hash);
+            // It has a place in the note already when only a file of it was missing, and keeps that: a good content that has got a
+            // lost bundle back is still the last one that has worked.
+            _note.Add(new NotedContent(catalog, hash));
             if (!_hasBegun) Choose();
             _file.TryWrite(_note);
         }

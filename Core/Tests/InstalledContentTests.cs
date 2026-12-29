@@ -187,7 +187,9 @@ namespace PFound.ContentDelivery.Core.Tests
             public Content Make(int build, params string[] bundles) =>
                 Make("catalog_camp_v1.0_b" + build + "_prod_" + (build % 16).ToString("x") + "0.lzma", bundles.Select(Bundle));
 
-            public Content Make(string name, IEnumerable<CatalogBundle> bundles) => _contents[name] = new Content(name, bundles);
+            public Content Make(string name, IEnumerable<CatalogBundle> bundles) => Add(new Content(name, bundles));
+
+            public Content Add(Content content) => _contents[content.Name] = content;
 
             /// <summary>As the next start does it.</summary>
             public InstalledContent Open()
@@ -753,13 +755,26 @@ namespace PFound.ContentDelivery.Core.Tests
             AssertEqual(second.Name, tablet.Open().Chosen, "the next one takes it");
             AssertEqual(first.Name, tablet.Note.Good.Catalog, "and has a way back");
 
+            // The app asks the server once more when the last file has come, and only then it says that all is ready.
+            tablet = new Tablet();
+            tablet.StartThatWorks(first = tablet.Make(4));
+            byte[] lake = tablet.Disk.Stored[HashOf("lake4")];
+            tablet.Disk.Stored.Remove(HashOf("lake4"));
+            session = tablet.Open();
+            AssertEqual(ContentVerdict.Load, session.Judge(first.Name), "a bundle is gone");
+            tablet.Disk.Stored[HashOf("lake4")] = lake;
+            AssertEqual(ContentVerdict.NothingNew, session.Judge(first.Name), "it is here again");
+            AssertEqual(first.Name, session.Chosen, "so it is taken");
+            session.Ready(first.Name, first.Hash);
+            AssertEqual(first.Name, session.Begin(), "and nothing takes it away again");
+
             // It is ready, says the caller. The disk says something else.
             session = tablet.Open();
             Content third = tablet.Make(6);
             session.Judge(third.Name);
             tablet.Disk.Stored[third.Name] = third.File;
             session.Ready(third.Name, third.Hash);
-            AssertEqual(second.Name, session.Chosen, "a bundle is missing");
+            AssertEqual(first.Name, session.Chosen, "a bundle is missing");
             AssertThrows<ArgumentException>(() => session.Ready(third.Name, ""), "without a hash no start could see a damage");
         }
 
@@ -817,6 +832,15 @@ namespace PFound.ContentDelivery.Core.Tests
             session.Works();
             note = tablet.Note;
             Assert(note.Good.Catalog == second.Name && note.Tried.Count == 0 && note.Bad.Count == 0, "nothing is held against it");
+
+            // It loses a bundle and gets it back. It is still the last one that has worked, so there is a way back from the next one.
+            tablet.Disk.Stored.Remove(HashOf("lake5"));
+            session = tablet.Start(second);
+            Assert(session.Chosen == second.Name && !session.IsOnTrial, "it does not have to show again that it works");
+            session.Works();
+            Content broken = tablet.Make(6);
+            for (int start = 0; start < 2; start++) AssertEqual(broken.Name, tablet.Start(broken).Chosen, "and the app ends");
+            AssertEqual(second.Name, tablet.Open().Chosen, "and not the content of the app");
         }
 
         private static void Fails_IsBad()
@@ -940,21 +964,31 @@ namespace PFound.ContentDelivery.Core.Tests
 
         private static void Sweep_OnlyUnfinishedNote()
         {
-            // The app has ended between the two steps in which the note gets its name, and this start has nothing to write.
-            var tablet = new Tablet();
-            Content good = tablet.Make(4);
-            tablet.StartThatWorks(good);
+            // The app has ended before the new note had its name. The old one is gone or damaged, and this start has nothing to write.
             string unfinished = UnfinishedFile.NameOf(NoteFile.FileName);
-            tablet.Disk.Stored[unfinished] = tablet.Disk.Stored[NoteFile.FileName];
-            tablet.Disk.Stored.Remove(NoteFile.FileName);
-
-            for (int start = 0; start < 2; start++)
+            foreach (bool isDamaged in new[] { false, true })
             {
-                InstalledContent session = tablet.StartWithoutInternet();
-                AssertEqual(good.Name, session.Chosen, "it is read, start " + start);
-                session.Works();
-                session.Sweep();
-                AssertFiles(tablet, new[] { unfinished, good.Name, HashOf("lake4") }, "and it stays, start " + start);
+                var tablet = new Tablet();
+                Content good = tablet.Make(4);
+                tablet.StartThatWorks(good);
+                tablet.Disk.Stored[unfinished] = tablet.Disk.Stored[NoteFile.FileName];
+                tablet.Disk.Stored.Remove(NoteFile.FileName);
+                if (isDamaged) tablet.Disk.Stored[NoteFile.FileName] = new byte[9];
+
+                string[] expected = tablet.Disk.Stored.Keys.ToArray();
+                for (int start = 0; start < 2; start++)
+                {
+                    InstalledContent session = tablet.StartWithoutInternet();
+                    AssertEqual(good.Name, session.Chosen, "it is read, start " + start + ", damaged: " + isDamaged);
+                    session.Works();
+                    session.Sweep();
+                    AssertFiles(tablet, expected, "and it stays, start " + start + ", damaged: " + isDamaged);
+                }
+
+                // Nobody needs it when it was written for another app.
+                tablet.AppVersion = "1.1";
+                tablet.StartThatWorks(tablet.InTheApp);
+                AssertFiles(tablet, isDamaged ? new[] { NoteFile.FileName } : new string[0], "after an update, damaged: " + isDamaged);
             }
         }
 

@@ -79,6 +79,14 @@ namespace PFound.ContentDelivery.Core
         public NotedContent Find(string catalog) =>
             Good.Catalog == catalog ? Good : Trial.Catalog == catalog ? Trial : Next.Catalog == catalog ? Next : default;
 
+        /// <summary>Puts the content at the end of the line. When it stands in the line already, it keeps its place.</summary>
+        public void Add(NotedContent content)
+        {
+            if (Good.Catalog == content.Catalog) Good = content;
+            else if (Trial.Catalog == content.Catalog) Trial = content;
+            else Next = content;
+        }
+
         /// <summary>Takes the content out of the line, wherever it stands.</summary>
         public void Forget(string catalog)
         {
@@ -163,7 +171,7 @@ namespace PFound.ContentDelivery.Core
 
         private readonly IDownloadsFolder _folder;
         private string _onDisk = NotKnown; // the text that the next start would find
-        private bool _isUnfinished;        // the newest whole note does not have its name yet
+        private bool _isUnfinished;        // the only whole note does not have its name yet
 
         public NoteFile(IDownloadsFolder folder) { _folder = folder; }
 
@@ -180,7 +188,10 @@ namespace PFound.ContentDelivery.Core
 
             ContentNote note = isThere || _isUnfinished ? ContentNote.FromText(text) : new ContentNote(appVersion, catalogInTheApp);
             if (note.AppVersion != appVersion || note.CatalogInTheApp != catalogInTheApp)
+            {
                 note = new ContentNote(appVersion, catalogInTheApp);
+                _isUnfinished = false; // not worth keeping
+            }
             _onDisk = note.ToText(); // an old note is as good as an empty one, so it does not have to be replaced
             return note;
         }
