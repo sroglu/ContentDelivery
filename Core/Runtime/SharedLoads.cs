@@ -1,0 +1,176 @@
+using System;
+using System.Collections.Generic;
+using System.Threading.Tasks;
+
+namespace PFound.ContentDelivery.Core
+{
+    /// <summary>
+    /// Things that many ask for and that are loaded once: an asset by its address, a bundle by its hash. The first request
+    /// starts the load, those that come while it runs wait for the same one. Each takes a reference for its owner at once,
+    /// and the thing is closed once, when its last reference is given back. One that is given back before the thing is there
+    /// counts too. An error, or that there is no such thing, reaches all who wait, and nothing is kept of it: the next
+    /// request tries again. All calls have to come from one thread.
+    /// </summary>
+    /// <typeparam name="TOwner">Who holds references. He can hold several on one thing and gives back no more than he holds.</typeparam>
+    public sealed class SharedLoads<TKey, TOwner, T> where T : class
+    {
+        internal sealed class Entry
+        {
+            public readonly TKey Key;
+            public readonly Dictionary<TOwner, int> References = new Dictionary<TOwner, int>();
+            public Task<T> Load;
+            public T Thing; // null until it is there
+
+            public Entry(TKey key) { Key = key; }
+        }
+
+        private static readonly Dictionary<TOwner, int> s_nobody = new Dictionary<TOwner, int>();
+
+        private readonly Dictionary<TKey, Entry> _entries = new Dictionary<TKey, Entry>();
+        private readonly Action<TKey, T> _close;
+        private readonly Action<TKey> _unused;
+
+        /// <param name="close">Closes a thing that nobody holds any more.</param>
+        /// <param name="unused">
+        /// Called when a thing that is there has lost its last reference. It calls <see cref="CloseUnused"/>, now or later.
+        /// Null closes at once.
+        /// </param>
+        public SharedLoads(Action<TKey, T> close, Action<TKey> unused = null)
+        {
+            _close = close ?? throw new ArgumentNullException(nameof(close));
+            _unused = unused ?? CloseUnused;
+        }
+
+        /// <summary>
+        /// Takes a reference on <paramref name="key"/> for <paramref name="owner"/>. <paramref name="load"/> is only called
+        /// when the thing is neither there nor on its way. Its result is null when there is no such thing.
+        /// </summary>
+        public Reference Take(TKey key, TOwner owner, Func<Task<T>> load)
+        {
+            if (load == null) throw new ArgumentNullException(nameof(load));
+            bool isFirst = !_entries.TryGetValue(key, out var entry);
+            if (isFirst)
+            {
+                entry = new Entry(key);
+                _entries.Add(key, entry);
+            }
+            entry.References.TryGetValue(owner, out int held);
+            entry.References[owner] = held + 1;
+            if (isFirst) entry.Load = LoadAsync(entry, load); // can end at once, and then somebody has to hold it already
+            return new Reference(this, entry, owner);
+        }
+
+        /// <summary>Gives back one reference of <paramref name="owner"/>. Returns false when he holds none.</summary>
+        public bool GiveBack(TKey key, TOwner owner) => _entries.TryGetValue(key, out var entry) && GiveBack(entry, owner);
+
+        /// <summary>Gives back all that <paramref name="owner"/> holds, also on what is still on its way.</summary>
+        public void GiveBackAll(TOwner owner)
+        {
+            var held = new List<Entry>();
+            foreach (var entry in _entries.Values)
+                if (entry.References.ContainsKey(owner)) held.Add(entry);
+            foreach (var entry in held) Drop(entry, owner);
+        }
+
+        /// <summary>Closes the thing when nobody holds it. When somebody has asked for it again, nothing happens.</summary>
+        public void CloseUnused(TKey key)
+        {
+            if (!_entries.TryGetValue(key, out var entry) || !IsUnused(entry)) return;
+            _entries.Remove(key);
+            _close(key, entry.Thing);
+        }
+
+        /// <summary>Is it there? Not yet, as long as it loads.</summary>
+        public bool IsLoaded(TKey key) => _entries.TryGetValue(key, out var entry) && entry.Thing != null;
+
+        /// <summary>Everything that is there.</summary>
+        public IEnumerable<KeyValuePair<TKey, T>> Loaded
+        {
+            get
+            {
+                foreach (var entry in _entries.Values)
+                    if (entry.Thing != null) yield return new KeyValuePair<TKey, T>(entry.Key, entry.Thing);
+            }
+        }
+
+        /// <summary>Who holds how many references on it. Also while it loads.</summary>
+        public IReadOnlyDictionary<TOwner, int> OwnersOf(TKey key) =>
+            _entries.TryGetValue(key, out var entry) ? entry.References : s_nobody;
+
+        /// <summary>How many references all owners hold on it together. Also while it loads.</summary>
+        public int CountOf(TKey key)
+        {
+            int count = 0;
+            foreach (var owner in OwnersOf(key)) count += owner.Value;
+            return count;
+        }
+
+        private async Task<T> LoadAsync(Entry entry, Func<Task<T>> load)
+        {
+            try
+            {
+                entry.Thing = await load();
+            }
+            finally
+            {
+                // Before those who wait hear of it: the first of them can ask again at once.
+                if (entry.Thing == null) _entries.Remove(entry.Key);
+            }
+            if (IsUnused(entry)) _unused(entry.Key);
+            return entry.Thing;
+        }
+
+        private bool GiveBack(Entry entry, TOwner owner)
+        {
+            if (!entry.References.TryGetValue(owner, out int held)) return false;
+            if (held > 1) entry.References[owner] = held - 1;
+            else Drop(entry, owner);
+            return true;
+        }
+
+        private void Drop(Entry entry, TOwner owner)
+        {
+            entry.References.Remove(owner);
+            if (IsUnused(entry)) _unused(entry.Key);
+        }
+
+        // What still loads is not unused yet, there is nothing to close. The end of the load looks again.
+        private static bool IsUnused(Entry entry) => entry.Thing != null && entry.References.Count == 0;
+
+        /// <summary>What one request took. It can be given back once.</summary>
+        public sealed class Reference
+        {
+            private readonly SharedLoads<TKey, TOwner, T> _loads;
+            private readonly Entry _entry;
+            private readonly TOwner _owner;
+            private bool _isGivenBack;
+
+            internal Reference(SharedLoads<TKey, TOwner, T> loads, Entry entry, TOwner owner)
+            {
+                _loads = loads;
+                _entry = entry;
+                _owner = owner;
+            }
+
+            /// <summary>Was it given back, by itself or because its owner has given back all that he held?</summary>
+            public bool IsGivenBack => _isGivenBack || !_entry.References.ContainsKey(_owner);
+
+            /// <summary>
+            /// Waits for the load. Null when there is no such thing, and when the reference was given back in the meantime: then
+            /// the thing can be closed already. Throws what the load has thrown.
+            /// </summary>
+            public async Task<T> GetAsync()
+            {
+                var thing = await _entry.Load;
+                return IsGivenBack ? null : thing;
+            }
+
+            public void GiveBack()
+            {
+                if (_isGivenBack) return;
+                _isGivenBack = true;
+                _loads.GiveBack(_entry, _owner);
+            }
+        }
+    }
+}
