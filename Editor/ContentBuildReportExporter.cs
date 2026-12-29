@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using UnityEngine;
 
 namespace PFound.ContentDelivery.Editor
@@ -8,8 +9,9 @@ namespace PFound.ContentDelivery.Editor
     /// <summary>
     /// Post-process over a finished build: serializes the <see cref="ContentBuildReport"/> (per-bundle sizes +
     /// routing + the catalog version) and any <see cref="DuplicateDependency"/> findings to a JSON report file,
-    /// so a build's output is auditable from CI or by hand. The full catalog JSON is intentionally NOT embedded
-    /// (it already lives next to the bundles); the report is a summary. Editor-only.
+    /// so a build's output is auditable from CI or by hand. The build itself has none of these findings: it shares a file
+    /// that two bundles need, or stops. What has to lie in several bundles stands in a field of its own. The full catalog
+    /// JSON is intentionally NOT embedded (it already lives next to the bundles); the report is a summary. Editor-only.
     /// </summary>
     public static class ContentBuildReportExporter
     {
@@ -33,6 +35,7 @@ namespace PFound.ContentDelivery.Editor
             public string streamingAssetsDirectory;
             public BundleDto[] bundles;
             public DuplicateDto[] duplicateDependencies;
+            public DuplicateDto[] unavoidableCopies; // scripts and parts of Unity
         }
 
         /// <summary>Serializes the report (+ optional duplicate findings) to the JSON document <see cref="Write"/> writes.</summary>
@@ -60,6 +63,9 @@ namespace PFound.ContentDelivery.Editor
                     dupDtos[i] = new DuplicateDto { asset = duplicates[i].Asset, bundles = duplicates[i].Bundles };
             }
 
+            // Only a report that comes from a build has a layout.
+            var copies = report.Layout == null ? Array.Empty<LayoutCopies>() : report.Layout.Copies;
+
             var dto = new ReportDto
             {
                 catalogVersion = report.CatalogVersion,
@@ -71,6 +77,7 @@ namespace PFound.ContentDelivery.Editor
                 streamingAssetsDirectory = report.StreamingAssetsDirectory,
                 bundles = bundleDtos,
                 duplicateDependencies = dupDtos,
+                unavoidableCopies = copies.Select(c => new DuplicateDto { asset = c.Name, bundles = c.Bundles.ToArray() }).ToArray(),
             };
             return JsonUtility.ToJson(dto, prettyPrint);
         }

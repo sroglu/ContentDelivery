@@ -429,6 +429,14 @@ namespace PFound.ContentDelivery.Tests
         }
 
         [Test]
+        public void ReportAsJson_NamesTheCopies_AndTheFieldForMistakesStaysEmpty()
+        {
+            string json = ContentBuildReportExporter.ToJson(Build(BundleCompression.None, Forest_Seaside_Camp()), prettyPrint: false);
+            StringAssert.Contains("\"duplicateDependencies\":[]", json);
+            StringAssert.Contains("{\"asset\":\"Material 'Sprites-Default' of Unity\",\"bundles\":[\"forest\",\"seaside\"]}", json);
+        }
+
+        [Test]
         public void GroupWithoutEntries_MakesNoBundle()
         {
             var empty = Group("empty");

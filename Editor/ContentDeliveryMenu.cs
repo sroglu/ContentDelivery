@@ -1,6 +1,5 @@
 using System.Collections.Generic;
 using System.IO;
-using System.Linq;
 using UnityEditor;
 using UnityEngine;
 
@@ -35,10 +34,8 @@ namespace PFound.ContentDelivery.Editor
 
             var report = BundleBuildPipeline.Build(groups, CatalogEditorBuildRunner.OutputDirectory);
 
-            // Post-process: a JSON build report next to the published bundles, with what still lies in more than one bundle.
-            var copies = report.Layout.Copies
-                .Select(c => new DuplicateDependency { Asset = c.Name, Bundles = c.Bundles.ToArray() }).ToList();
-            string reportPath = ContentBuildReportExporter.Write(report, copies, report.PublishDirectory);
+            // Post-process: a JSON build report next to the published bundles.
+            string reportPath = ContentBuildReportExporter.Write(report, null, report.PublishDirectory);
 
             Debug.Log($"[ContentDelivery] Built {report.BundleCount} bundle(s) [{scope}] → {report.PublishDirectory}\nReport: {reportPath}\n" +
                       $"Where every file lies: {report.LayoutTextFile}\n" +
