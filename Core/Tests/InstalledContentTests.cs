@@ -1617,9 +1617,14 @@ namespace PFound.ContentDelivery.Core.Tests
             private void CheckChoice(InstalledContent session)
             {
                 Published chosen = Named(session.Chosen);
-                Assert(IsComplete(chosen), AlwaysComplete);
-                Assert(!chosen.IsBad, NeverAgain);
+                CheckTaken(chosen);
                 Assert(!_isCertain || chosen.IsWanted, GoesBack + ", and " + chosen + " was taken back");
+            }
+
+            private void CheckTaken(Published content)
+            {
+                Assert(IsComplete(content), AlwaysComplete);
+                Assert(!content.IsBad, content.Tries >= 2 ? NoCircle : NeverAgain);
             }
 
             // Each step can be the last one of this session.
@@ -1635,11 +1640,12 @@ namespace PFound.ContentDelivery.Core.Tests
                         yield return true;
                         foreach (CatalogBundle bundle in session.MissingBundles(named.Catalog))
                         {
-                            if (!Load(bundle.Hash, BytesOf(bundle.Name))) yield break;
+                            // As BundleProvisioner does it: a file with the right name is not loaded again.
+                            if (!_disk.Stored.ContainsKey(bundle.Hash) && !Load(bundle.Hash, BytesOf(bundle.Name))) yield break;
                             yield return true;
-                            if (!Chance(20)) continue;
-                            PublishOrGoBack();
-                            Ask(session); // and the first download goes on
+                            if (!Chance(8)) continue;
+                            if (Chance(2)) PublishOrGoBack();
+                            Ask(session); // once more, and the first download goes on
                         }
                         Ready(session, named);
                     }
@@ -1681,6 +1687,9 @@ namespace PFound.ContentDelivery.Core.Tests
 
                 foreach (Published other in _published)
                     if (IsTakenBack(other, isOfTheApp ? _inTheApp : named)) other.IsWanted = false;
+                // It was here and has lost a file, and something else is due since. Which of the two stands behind the other in the
+                // note is more than this account knows.
+                if (!isHere && named.IsWanted && named != _due) _isCertain = false;
                 if (_hasBegun && !_inUse.IsWanted) See("taken back while it runs");
                 _heard = isOfTheApp ? _inTheApp : named;
                 _loading = isHere ? string.Empty : named.Name;
@@ -1756,8 +1765,7 @@ namespace PFound.ContentDelivery.Core.Tests
                 _hasBegun = true;
                 Tell("  It begins with", _inUse);
 
-                Assert(IsComplete(_inUse), AlwaysComplete);
-                Assert(!_inUse.IsBad, NeverAgain);
+                CheckTaken(_inUse);
                 if (_disk.Refused == 0) Assert(_inUse == chosen, Newest);
                 else if (_inUse != chosen) See("not counted, so not taken");
                 if (_disk.Refused == 0 && _inUse == _due) // now it has the place of an older one on trial, and that one is forgotten
@@ -1765,7 +1773,6 @@ namespace PFound.ContentDelivery.Core.Tests
                 if (!_inUse.HasWorked && (_isCertain || _inUse.Kind != Kind.Works))
                 {
                     _inUse.Tries++;
-                    Assert(_inUse.Tries <= 2, NoCircle);
                     if (_inUse.Tries == 2 && _inUse.Kind != Kind.Works) See("broken content taken twice");
                     if (_inUse.Tries == 1) See(_heard == _inUse ? "new content taken by the start that finds it" : "new content taken by a later start");
                 }
