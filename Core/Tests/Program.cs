@@ -64,7 +64,8 @@ namespace PFound.ContentDelivery.Core.Tests
                 Run("CatalogBinary rejects non-catalog bytes", () => CatalogBinary_RejectsBadMagic());
                 Run("Scheduler asks the transport on its caller's thread only, several at a time, also for retries", () => Scheduler_StaysOnCallersThread(temp));
                 Run("EnsureBundle checks and unpacks beside the caller's thread", () => Ensure_ChecksBesideTheCaller(temp));
-                Run("EnsureBundle of one bundle by many at once stores it once and fails nobody", () => Ensure_SameBundleAtOnce(temp));
+                Run("EnsureBundle of one bundle by many at once fetches it once and fails nobody", () => Ensure_SameBundleAtOnce(temp));
+                Run("EnsureBundle waits for the download that runs, and takes over when that one ends without the bundle", () => Ensure_TakesTurns(temp));
                 Run("CatalogCodec says of every damaged file that it is damaged", () => CatalogCodec_DamagedFile());
                 Run("A catalog name says its version, whatever its game and its hash look like", () => CatalogName_SaysItsVersion());
                 Run("A catalog is newer by the version of the app first, then by its number", () => CatalogName_Order());
@@ -835,8 +836,59 @@ namespace PFound.ContentDelivery.Core.Tests
 
             foreach (string path in new HashSet<string>(paths))
                 AssertEqual(ContentHash.Compute(raw), ContentHash.Compute(File.ReadAllBytes(path)), "complete and right");
-            AssertEqual(2, hasher.Threads.Count, "each bundle was checked and stored once, the others found it");
+            AssertEqual(2, transport.Calls, "each bundle was fetched once, the others found it");
+            AssertEqual(2, hasher.Threads.Count, "and checked once");
             AssertEqual(2, Directory.GetFiles(dir).Length, "two bundles and nothing half written");
+        }
+
+        private static void Ensure_TakesTurns(string root)
+        {
+            var dir = Fresh(root);
+            var transport = new FakeTransport { HangFirst = 1 };
+            var bundles = PublishBundles(transport, 2);
+            var provisioner = new BundleProvisioner(transport, dir, "https://cdn/", maxAttempts: 1);
+
+            OneThread.Run(async () =>
+            {
+                using var first = new CancellationTokenSource();
+                using var second = new CancellationTokenSource();
+                var hangs = provisioner.EnsureBundleAsync(bundles[0], first.Token);
+                var leaves = provisioner.EnsureBundleAsync(bundles[0], second.Token);
+                var waits = provisioner.EnsureBundleAsync(bundles[0]);
+                var other = provisioner.EnsureBundleAsync(bundles[1]);
+
+                Assert(File.Exists(await other), "another bundle does not wait");
+                second.Cancel();
+                Assert(await IsCancelled(leaves), "who waits can leave");
+                Assert(!hangs.IsCompleted, "and the download goes on");
+                AssertEqual(2, transport.Calls, "one for each bundle");
+
+                first.Cancel();
+                Assert(await IsCancelled(hangs), "now the download is cancelled");
+                Assert(File.Exists(await waits), "so the one who still waits fetches it himself");
+                AssertEqual(3, transport.Calls, "with one download");
+                return true;
+            });
+
+            dir = Fresh(root);
+            transport = new FakeTransport { FailFirst = 1 };
+            bundles = PublishBundles(transport, 1);
+            provisioner = new BundleProvisioner(new SlowTransport(transport), dir, "https://cdn/", maxAttempts: 1);
+            OneThread.Run(async () =>
+            {
+                var fails = provisioner.EnsureBundleAsync(bundles[0]);
+                var waits = provisioner.EnsureBundleAsync(bundles[0]);
+                Assert(File.Exists(await waits), "the failure of the one before is not his");
+                Assert(fails.IsFaulted, "that one has failed");
+                AssertEqual(2, transport.Calls, "two attempts, one after the other");
+                return fails.Exception;
+            });
+        }
+
+        private static async Task<bool> IsCancelled(Task task)
+        {
+            try { await task; return false; }
+            catch (OperationCanceledException) { return true; }
         }
 
         // ---- the newest catalog ------------------------------------------------------------------

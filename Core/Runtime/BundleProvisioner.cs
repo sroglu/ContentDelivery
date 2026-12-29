@@ -27,8 +27,9 @@ namespace PFound.ContentDelivery.Core
         // Bounds how many bundles are checked and unpacked at once (CPU-bound + holds a working buffer each) — a
         // count-based mem/CPU guard; leaves a core for the main thread.
         private readonly SemaphoreSlim _storeGate = new SemaphoreSlim(Math.Max(1, Environment.ProcessorCount - 1));
-        // One lock for each cache file. Static, because a preload and a load can use two provisioners on the same cache.
-        private static readonly ConcurrentDictionary<string, object> s_storing = new ConcurrentDictionary<string, object>();
+        // The cache files that are fetched just now, each with a task that ends when that is done. Static, because a preload
+        // and a load can use two provisioners on the same cache.
+        private static readonly ConcurrentDictionary<string, Task> s_turns = new ConcurrentDictionary<string, Task>();
 
         /// <param name="baseUrl">Origin for Remote (CDN) bundles.</param>
         /// <param name="localBaseUrl">
@@ -59,7 +60,8 @@ namespace PFound.ContentDelivery.Core
         /// object with retry, verifies it against <see cref="CatalogBundle.Hash"/>, then materializes the RAW bundle:
         /// uncompressed content is written as-is; compressed content is stream-decompressed in-flight (the compressed
         /// blob is never persisted → the cache stays 1×). The transport is only called on the thread of the caller; the
-        /// work on the downloaded bytes is done beside it.
+        /// work on the downloaded bytes is done beside it. When a bundle is asked for while its download runs, that one is
+        /// waited for, and only when it fails or is cancelled a new one begins.
         /// </summary>
         public async Task<string> EnsureBundleAsync(CatalogBundle bundle, CancellationToken cancellationToken = default)
         {
@@ -67,6 +69,37 @@ namespace PFound.ContentDelivery.Core
             // Atomic writes mean a present file is complete; trust the content-addressed name (no per-launch re-hash).
             if (File.Exists(loadable)) return loadable;
 
+            await InTurnAsync(loadable, async () =>
+            {
+                if (!File.Exists(loadable)) await DownloadAsync(bundle, loadable, cancellationToken);
+            }, cancellationToken);
+            return loadable;
+        }
+
+        // One after the other for each cache file. A SemaphoreSlim would wake the next one through another thread, and a browser
+        // has none.
+        private static async Task InTurnAsync(string loadablePath, Func<Task> work, CancellationToken cancellationToken)
+        {
+            var turn = new TaskCompletionSource<bool>();
+            while (!s_turns.TryAdd(loadablePath, turn.Task))
+            {
+                if (s_turns.TryGetValue(loadablePath, out var before))
+                    await Task.WhenAny(before, Task.Delay(Timeout.Infinite, cancellationToken));
+                cancellationToken.ThrowIfCancellationRequested();
+            }
+            try
+            {
+                await work();
+            }
+            finally
+            {
+                s_turns.TryRemove(loadablePath, out _);
+                turn.SetResult(true);
+            }
+        }
+
+        private async Task DownloadAsync(CatalogBundle bundle, string loadablePath, CancellationToken cancellationToken)
+        {
             // Local content ships in the build (StreamingAssets origin); remote content comes from the CDN.
             string origin = bundle.Local && !string.IsNullOrEmpty(_localBaseUrl) ? _localBaseUrl : _baseUrl;
             string url = CombineUrl(origin, bundle.Hash);
@@ -77,8 +110,8 @@ namespace PFound.ContentDelivery.Core
                 try
                 {
                     byte[] stored = await _transport.DownloadBytesAsync(url, cancellationToken);
-                    await StoreBesideCallerAsync(bundle, stored, loadable, cancellationToken);
-                    return loadable;
+                    await StoreBesideCallerAsync(bundle, stored, loadablePath, cancellationToken);
+                    return;
                 }
                 catch (OperationCanceledException)
                 {
@@ -121,32 +154,28 @@ namespace PFound.ContentDelivery.Core
         /// Uncompressed content is the bundle itself. Compressed content is decompressed by streaming the in-memory
         /// blob straight into the cache file (input + output streamed → low peak memory) — the compressed blob is
         /// never written to disk, so the cache is 1×. Before that a disk-capacity precheck runs against the uncompressed
-        /// size the LZMA header declares. When the same bundle was asked for twice, the first one stores it and the other
-        /// one finds it.
+        /// size the LZMA header declares.
         /// </summary>
         private void Store(CatalogBundle bundle, byte[] stored, string loadablePath)
         {
-            lock (s_storing.GetOrAdd(loadablePath, _ => new object()))
+            if (File.Exists(loadablePath)) return; // an app can fill the folder by itself, with what it has inside
+            if (!_hasher.Verify(stored, bundle.Hash)) throw new HashMismatchException(bundle.Name);
+
+            if (bundle.Compression == BundleCompression.None)
             {
-                if (File.Exists(loadablePath)) return;
-                if (!_hasher.Verify(stored, bundle.Hash)) throw new HashMismatchException(bundle.Name);
+                WriteCache(loadablePath, file => file.Write(stored, 0, stored.Length));
+                return;
+            }
 
-                if (bundle.Compression == BundleCompression.None)
-                {
-                    WriteCache(loadablePath, file => file.Write(stored, 0, stored.Length));
-                    return;
-                }
-
-                EnsureDiskCapacity(Lzma.ReadUncompressedLength(stored), bundle.Name);
-                try
-                {
-                    using (var packed = new MemoryStream(stored, false))
-                        WriteCache(loadablePath, file => Lzma.DecompressInto(packed, file));
-                }
-                catch (Exception e)
-                {
-                    throw new DecompressionFailedException("Failed to decompress bundle '" + bundle.Name + "'.", e);
-                }
+            EnsureDiskCapacity(Lzma.ReadUncompressedLength(stored), bundle.Name);
+            try
+            {
+                using (var packed = new MemoryStream(stored, false))
+                    WriteCache(loadablePath, file => Lzma.DecompressInto(packed, file));
+            }
+            catch (Exception e)
+            {
+                throw new DecompressionFailedException("Failed to decompress bundle '" + bundle.Name + "'.", e);
             }
         }
 
