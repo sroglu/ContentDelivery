@@ -65,7 +65,8 @@ namespace PFound.ContentDelivery.Core.Tests
                 Run("Scheduler asks the transport on its caller's thread only, several at a time, also for retries", () => Scheduler_StaysOnCallersThread(temp));
                 Run("EnsureBundle checks and unpacks beside the caller's thread", () => Ensure_ChecksBesideTheCaller(temp));
                 Run("EnsureBundle of one bundle by many at once fetches it once and fails nobody", () => Ensure_SameBundleAtOnce(temp));
-                Run("EnsureBundle waits for the download that runs, and takes over when that one ends without the bundle", () => Ensure_TakesTurns(temp));
+                Run("EnsureBundle waits for the download that runs, and takes over when that one is cancelled", () => Ensure_TakesTurns(temp));
+                Run("EnsureBundle of one bundle by many at once: an error reaches all, and the next request tries again", () => Ensure_ErrorReachesAll(temp));
                 Run("CatalogCodec says of every damaged file that it is damaged", () => CatalogCodec_DamagedFile());
                 Run("A catalog name says its version, whatever its game and its hash look like", () => CatalogName_SaysItsVersion());
                 Run("A catalog is newer by the version of the app first, then by its number", () => CatalogName_Order());
@@ -87,6 +88,7 @@ namespace PFound.ContentDelivery.Core.Tests
                 Run("A damaged bundle that does not open is deleted and fetched again, a whole one stays", () => DeleteDamaged_OnlyWrongBytes(temp));
                 Run("A bundle that cannot be read is deleted too, but not when the app has too many files open", () => DeleteDamaged_NotReadable(temp));
                 Run("A damaged bundle that cannot be deleted stays, and the reason is told", () => DeleteDamaged_NotDeletable(temp));
+                Run("A deletion and a download that wait for each other keep their errors for themselves", () => DeleteDamaged_KeepsItsErrors(temp));
                 Run("The bundles inside of the app are never deleted", () => DeleteDamaged_NotInsideOfTheApp(temp));
                 Run("SharedLoads: a hundred at once make one load, the last one closes it, once", () => SharedLoads_ManyAtOnce());
                 Run("SharedLoads: an error reaches all, nothing is kept, the next request works", () => SharedLoads_ErrorReachesAll());
@@ -878,19 +880,34 @@ namespace PFound.ContentDelivery.Core.Tests
                 AssertEqual(3, transport.Calls, "with one download");
                 return true;
             });
+        }
 
-            dir = Fresh(root);
-            transport = new FakeTransport { FailFirst = 1 };
-            bundles = PublishBundles(transport, 1);
-            provisioner = new BundleProvisioner(new SlowTransport(transport), dir, "https://cdn/", maxAttempts: 1);
+        private static void Ensure_ErrorReachesAll(string root)
+        {
+            var dir = Fresh(root);
+            var transport = new FakeTransport { FailFirst = 3 };
+            var bundle = PublishBundles(transport, 1)[0];
+            var slow = new SlowTransport(transport);
+            var preload = new BundleProvisioner(slow, dir, "https://cdn/"); // three attempts for each download
+            var load = new BundleProvisioner(slow, dir, "https://cdn/");
+
             OneThread.Run(async () =>
             {
-                var fails = provisioner.EnsureBundleAsync(bundles[0]);
-                var waits = provisioner.EnsureBundleAsync(bundles[0]);
-                Assert(File.Exists(await waits), "the failure of the one before is not his");
-                Assert(fails.IsFaulted, "that one has failed");
-                AssertEqual(2, transport.Calls, "two attempts, one after the other");
-                return fails.Exception;
+                var all = new List<Task<string>>();
+                for (int i = 0; i < 6; i++) all.Add((i % 2 == 0 ? preload : load).EnsureBundleAsync(bundle));
+                var errors = new HashSet<Exception>();
+                foreach (var one in all)
+                {
+                    try { await one; }
+                    catch (RetryCountExceededException e) { errors.Add(e); }
+                }
+                Assert(all.TrueForAll(one => one.IsFaulted), "nobody gets a bundle");
+                AssertEqual(1, errors.Count, "one error for all");
+                AssertEqual(3, transport.Calls, "nobody has tried it again behind the others and kept them waiting");
+
+                Assert(File.Exists(await load.EnsureBundleAsync(bundle)), "the next request works");
+                AssertEqual(4, transport.Calls, "with a download of its own");
+                return true;
             });
         }
 
@@ -936,16 +953,16 @@ namespace PFound.ContentDelivery.Core.Tests
             Assert(!File.Exists(unpacked), "so it goes too");
         }
 
-        /// <summary>The storage gives no byte of a file: it is broken, or somebody has locked the file.</summary>
-        private sealed class NotReadable : IContentHasher
+        /// <summary>Reads a file as the test says: from a storage that is broken, or that somebody has locked.</summary>
+        private sealed class FakeReader : IContentHasher
         {
             private readonly Sha256ContentHasher _inner = new Sha256ContentHasher();
-            private readonly Exception _error;
+            private readonly Func<string, string> _read;
 
-            public NotReadable(Exception error) { _error = error; }
+            public FakeReader(Func<string, string> read) { _read = read; }
 
             public string Compute(byte[] data) => _inner.Compute(data);
-            public string ComputeFile(string path) => throw _error;
+            public string ComputeFile(string path) => _read(path);
             public bool Verify(byte[] data, string expectedHash) => _inner.Verify(data, expectedHash);
         }
 
@@ -955,7 +972,7 @@ namespace PFound.ContentDelivery.Core.Tests
             {
                 var transport = new FakeTransport();
                 var bundle = PublishBundles(transport, 1)[0];
-                var provisioner = new BundleProvisioner(transport, Fresh(root), "https://cdn/", hasher: new NotReadable(error));
+                var provisioner = new BundleProvisioner(transport, Fresh(root), "https://cdn/", hasher: new FakeReader(_ => throw error));
                 string path = Wait(provisioner.EnsureBundleAsync(bundle));
 
                 var (retryable, why) = Wait(provisioner.DeleteDamagedAsync(bundle));
@@ -969,7 +986,7 @@ namespace PFound.ContentDelivery.Core.Tests
             var content = new FakeTransport();
             var whole = PublishBundles(content, 1)[0];
             var busy = new BundleProvisioner(content, Fresh(root), "https://cdn/",
-                hasher: new NotReadable(new IOException("Too many open files", unchecked((int)0x80070004))));
+                hasher: new FakeReader(_ => throw new IOException("Too many open files", unchecked((int)0x80070004))));
             string stays = Wait(busy.EnsureBundleAsync(whole));
             var end = Wait(busy.DeleteDamagedAsync(whole));
             Assert(File.Exists(stays), "without internet a whole bundle would be lost");
@@ -996,6 +1013,38 @@ namespace PFound.ContentDelivery.Core.Tests
             finally { File.SetAttributes(dir, FileAttributes.Normal); }
 
             Assert(Wait(provisioner.DeleteDamagedAsync(bundle)).Retryable, "the next one who cannot open it tries again");
+        }
+
+        private static void DeleteDamaged_KeepsItsErrors(string root)
+        {
+            var transport = new FakeTransport { FailFirst = 1 };
+            var bundle = PublishBundles(transport, 1)[0];
+            var provisioner = new BundleProvisioner(new SlowTransport(transport), Fresh(root), "https://cdn/", maxAttempts: 1,
+                hasher: new FakeReader(path =>
+                {
+                    File.Delete(path);
+                    throw new InvalidOperationException("a mistake in the code");
+                }));
+
+            OneThread.Run(async () =>
+            {
+                var download = provisioner.EnsureBundleAsync(bundle);
+                var (retryable, why) = await provisioner.DeleteDamagedAsync(bundle);
+                Assert(download.IsFaulted, "the download has failed");
+                Assert(retryable && why.Contains("is gone"), "the deletion tells only of the file, and not: " + why);
+                return download.Exception;
+            });
+
+            string damaged = Wait(provisioner.EnsureBundleAsync(bundle));
+            OneThread.Run(async () =>
+            {
+                var deletion = provisioner.DeleteDamagedAsync(bundle);
+                Assert(SpinWait.SpinUntil(() => !File.Exists(damaged), 5000), "it works beside this thread");
+                // Its turn is not over yet, for that it needs this thread.
+                AssertEqual(damaged, await provisioner.EnsureBundleAsync(bundle), "who waited for a deletion fetches the bundle");
+                Assert(deletion.IsFaulted, "however that ended");
+                return deletion.Exception;
+            });
         }
 
         private static void DeleteDamaged_NotInsideOfTheApp(string root)

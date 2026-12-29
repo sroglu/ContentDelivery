@@ -31,9 +31,10 @@ namespace PFound.ContentDelivery.Core
         // Bounds how many bundles are checked and unpacked at once (CPU-bound + holds a working buffer each) — a
         // count-based mem/CPU guard; leaves a core for the main thread.
         private readonly SemaphoreSlim _storeGate = new SemaphoreSlim(Math.Max(1, Environment.ProcessorCount - 1));
-        // The cache files that are fetched or deleted just now, each with a task that ends when that is done. Static, because
-        // a preload and a load can use two provisioners on the same cache.
-        private static readonly ConcurrentDictionary<string, Task> s_turns = new ConcurrentDictionary<string, Task>();
+        // The cache files that are fetched or deleted just now, each with a task that ends when that is done. Its result is the
+        // download, for those who waited for it. Static, because a preload and a load can use two provisioners on the same
+        // cache.
+        private static readonly ConcurrentDictionary<string, Task<Task>> s_turns = new ConcurrentDictionary<string, Task<Task>>();
 
         /// <param name="baseUrl">Origin for Remote (CDN) bundles.</param>
         /// <param name="localBaseUrl">
@@ -65,7 +66,8 @@ namespace PFound.ContentDelivery.Core
         /// uncompressed content is written as-is; compressed content is stream-decompressed in-flight (the compressed
         /// blob is never persisted → the cache stays 1×). The transport is only called on the thread of the caller; the
         /// work on the downloaded bytes is done beside it. When a bundle is asked for while its download runs, that one is
-        /// waited for, and only when it fails or is cancelled a new one begins.
+        /// waited for, and when it fails, all who waited get its error. Only when it is cancelled, the next of them begins a
+        /// new one.
         /// </summary>
         public async Task<string> EnsureBundleAsync(CatalogBundle bundle, CancellationToken cancellationToken = default)
         {
@@ -73,7 +75,7 @@ namespace PFound.ContentDelivery.Core
             // Atomic writes mean a present file is complete; trust the content-addressed name (no per-launch re-hash).
             if (File.Exists(loadable)) return loadable;
 
-            await InTurnAsync(loadable, async () =>
+            await InTurnAsync(loadable, isDownload: true, async () =>
             {
                 if (!File.Exists(loadable)) await DownloadAsync(bundle, loadable, cancellationToken);
             }, cancellationToken);
@@ -81,24 +83,29 @@ namespace PFound.ContentDelivery.Core
         }
 
         // One after the other for each cache file. A SemaphoreSlim would wake the next one through another thread, and a browser
-        // has none.
-        private static async Task InTurnAsync(string loadablePath, Func<Task> work, CancellationToken cancellationToken)
+        // has none. A download that waited for another one ends with the error of that one. With attempts of its own it would
+        // tell the same much later, and the last of many after all the attempts of the others.
+        private static async Task InTurnAsync(string loadablePath, bool isDownload, Func<Task> work, CancellationToken cancellationToken)
         {
-            var turn = new TaskCompletionSource<bool>();
+            var turn = new TaskCompletionSource<Task>();
             while (!s_turns.TryAdd(loadablePath, turn.Task))
             {
-                if (s_turns.TryGetValue(loadablePath, out var before))
-                    await Task.WhenAny(before, Task.Delay(Timeout.Infinite, cancellationToken));
+                if (!s_turns.TryGetValue(loadablePath, out var before)) continue; // it is over just now
+                await Task.WhenAny(before, Task.Delay(Timeout.Infinite, cancellationToken));
                 cancellationToken.ThrowIfCancellationRequested();
+                if (isDownload && before.Result.IsFaulted) await before.Result;
             }
+
+            Task running = Task.CompletedTask;
             try
             {
-                await work();
+                running = work();
+                await running;
             }
             finally
             {
                 s_turns.TryRemove(loadablePath, out _);
-                turn.SetResult(true);
+                turn.SetResult(isDownload ? running : Task.CompletedTask);
             }
         }
 
@@ -146,7 +153,8 @@ namespace PFound.ContentDelivery.Core
             if (IsTheCache(_localBaseUrl) || IsTheCache(_baseUrl)) return (false, "The file belongs to the app and stays.");
             string path = GetCachePath(bundle);
             (bool, string) end = default;
-            await InTurnAsync(path, () => RunBesideCaller(() => end = DeleteWhenDamaged(path), CancellationToken.None), CancellationToken.None);
+            await InTurnAsync(path, isDownload: false,
+                () => RunBesideCaller(() => end = DeleteWhenDamaged(path), CancellationToken.None), CancellationToken.None);
             return end;
         }
 
