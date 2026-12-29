@@ -18,6 +18,10 @@ namespace PFound.ContentDelivery.Core
     /// </summary>
     public sealed class BundleProvisioner
     {
+        // The app can open no file at all then, so that says nothing about the one that it wanted. It is the number of Windows,
+        // and Unity gives the same one on every system.
+        private const int TooManyOpenFiles = unchecked((int)0x80070004);
+
         private readonly IDownloadTransport _transport;
         private readonly IContentHasher _hasher;
         private readonly string _cacheDirectory;
@@ -131,17 +135,19 @@ namespace PFound.ContentDelivery.Core
 
         /// <summary>
         /// For a bundle whose file cannot be opened. A file with other bytes than its name says is deleted, so that the next
-        /// <see cref="EnsureBundleAsync"/> fetches it again. One with the right bytes stays: a download would bring the same
-        /// ones, and without internet none at all. The files of a cache that is itself the place the bundles come from stay
-        /// too, they are no downloads. An app without a server opens the bundles inside of it like that.
+        /// <see cref="EnsureBundleAsync"/> fetches it again. So is one that cannot be read, unless only the app has too many
+        /// files open. One with the right bytes stays: a download would bring the same ones, and without internet none at all.
+        /// The files of a cache that is itself the place the bundles come from stay too, they are no downloads. An app without
+        /// a server opens the bundles inside of it like that.
         /// </summary>
-        /// <returns>Whether the file is gone.</returns>
-        public async Task<bool> DeleteDamagedAsync(CatalogBundle bundle)
+        /// <returns>Whether the next request can work, and a sentence for the error: what became of the file.</returns>
+        public async Task<(bool Retryable, string Why)> DeleteDamagedAsync(CatalogBundle bundle)
         {
-            if (IsTheCache(_localBaseUrl) || IsTheCache(_baseUrl)) return false;
+            if (IsTheCache(_localBaseUrl) || IsTheCache(_baseUrl)) return (false, "The file belongs to the app and stays.");
             string path = GetCachePath(bundle);
-            await InTurnAsync(path, () => RunBesideCaller(() => DeleteWhenDamaged(path), CancellationToken.None), CancellationToken.None);
-            return !File.Exists(path);
+            (bool, string) end = default;
+            await InTurnAsync(path, () => RunBesideCaller(() => end = DeleteWhenDamaged(path), CancellationToken.None), CancellationToken.None);
+            return end;
         }
 
         private bool IsTheCache(string origin) =>
@@ -151,18 +157,36 @@ namespace PFound.ContentDelivery.Core
         private static string FullPath(string folder) =>
             Path.GetFullPath(folder).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
 
-        private void DeleteWhenDamaged(string path)
+        // What cannot be read is of no use, and nothing else would ever take it away. When it was only for a moment, that costs
+        // one more download.
+        private (bool Retryable, string Why) DeleteWhenDamaged(string path)
         {
+            if (!File.Exists(path)) return (true, "The file is gone, the next request fetches it again.");
+
+            string damage = "has wrong bytes";
             try
             {
-                bool isWhole = string.Equals(_hasher.ComputeFile(path), Path.GetFileName(path), StringComparison.OrdinalIgnoreCase);
-                if (!isWhole) File.Delete(path);
+                if (string.Equals(_hasher.ComputeFile(path), Path.GetFileName(path), StringComparison.OrdinalIgnoreCase))
+                    return (false, "The file has the right bytes and stays.");
             }
-            catch (Exception e) when (e is IOException || e is UnauthorizedAccessException)
+            catch (Exception e) when (IsFileError(e))
             {
-                // It cannot be read or not be deleted, so it stays. The caller hears that and has the first error to tell.
+                if (e.HResult == TooManyOpenFiles) return (true, "The file cannot be read now (" + e.Message + ") and stays.");
+                damage = "cannot be read (" + e.Message + ")";
+            }
+
+            try
+            {
+                File.Delete(path);
+                return (true, "The file " + damage + " and is deleted, the next request fetches it again.");
+            }
+            catch (Exception e) when (IsFileError(e))
+            {
+                return (false, "The file " + damage + " and cannot be deleted: " + e.Message);
             }
         }
+
+        private static bool IsFileError(Exception e) => e is IOException || e is UnauthorizedAccessException;
 
         // Hashing, unpacking and writing a large bundle takes longer than a frame, and the thread of the caller may be the
         // one that draws.

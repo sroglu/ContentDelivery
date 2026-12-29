@@ -97,12 +97,8 @@ namespace PFound.ContentDelivery
             if (opened != null) return new OpenBundle(opened, bundle.Name, sizeOnDisk);
 
             // Unity gives no exception, only a null, which would show up somewhere else.
-            bool isGone = await _provisioner.DeleteDamagedAsync(bundle);
-            throw new ContentDeliveryException(
-                $"Unity cannot open the bundle '{bundle.Name}' at '{path}'. " + (isGone
-                    ? "The file was damaged and is deleted, the next request fetches it again."
-                    : "The file stays: its bytes are right, or it belongs to the app."),
-                retryable: isGone);
+            var (retryable, why) = await _provisioner.DeleteDamagedAsync(bundle);
+            throw new ContentDeliveryException($"Unity cannot open the bundle '{bundle.Name}' at '{path}'. {why}", retryable);
         }
 
         /// <summary>Snapshots every resident bundle into detached <see cref="BundleMemoryRow"/>s for the report.</summary>

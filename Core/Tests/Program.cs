@@ -85,6 +85,8 @@ namespace PFound.ContentDelivery.Core.Tests
                 Run("RankedList puts a later item before its equals, never before a lower rank", () => RankedList_Order());
                 Run("FolderSweep keeps exactly the named files and their .meta files", () => FolderSweep_KeepsOnlyNamed(temp));
                 Run("A damaged bundle that does not open is deleted and fetched again, a whole one stays", () => DeleteDamaged_OnlyWrongBytes(temp));
+                Run("A bundle that cannot be read is deleted too, but not when the app has too many files open", () => DeleteDamaged_NotReadable(temp));
+                Run("A damaged bundle that cannot be deleted stays, and the reason is told", () => DeleteDamaged_NotDeletable(temp));
                 Run("The bundles inside of the app are never deleted", () => DeleteDamaged_NotInsideOfTheApp(temp));
                 Run("SharedLoads: a hundred at once make one load, the last one closes it, once", () => SharedLoads_ManyAtOnce());
                 Run("SharedLoads: an error reaches all, nothing is kept, the next request works", () => SharedLoads_ErrorReachesAll());
@@ -915,11 +917,11 @@ namespace PFound.ContentDelivery.Core.Tests
             var provisioner = new BundleProvisioner(transport, dir, "https://cdn/", hasher: hasher);
 
             string path = Wait(provisioner.EnsureBundleAsync(bundles[0]));
-            Assert(!OneThread.Run(() => provisioner.DeleteDamagedAsync(bundles[0])), "the bytes are right, others would not come");
+            Assert(!OneThread.Run(() => provisioner.DeleteDamagedAsync(bundles[0])).Retryable, "the bytes are right, others would not come");
             Assert(File.Exists(path), "so it stays");
 
             File.WriteAllBytes(path, Payload("half a bun"));
-            Assert(OneThread.Run(() => provisioner.DeleteDamagedAsync(bundles[0])), "these are not its bytes");
+            Assert(OneThread.Run(() => provisioner.DeleteDamagedAsync(bundles[0])).Retryable, "these are not its bytes");
             Assert(!File.Exists(path), "so it goes");
             foreach (int thread in hasher.Threads)
                 Assert(thread != Thread.CurrentThread.ManagedThreadId, "reading it does not hold up the thread of the caller");
@@ -928,10 +930,72 @@ namespace PFound.ContentDelivery.Core.Tests
             AssertEqual(ContentHash.Compute(raw), ContentHash.ComputeFile(path), "whole");
             AssertEqual(2, transport.Calls, "one download for each time that it was missing");
 
-            Assert(OneThread.Run(() => provisioner.DeleteDamagedAsync(bundles[1])), "what is not there at all is fetched too");
+            Assert(OneThread.Run(() => provisioner.DeleteDamagedAsync(bundles[1])).Retryable, "what is not there at all is fetched too");
             string unpacked = Wait(provisioner.EnsureBundleAsync(bundles[1]));
-            Assert(OneThread.Run(() => provisioner.DeleteDamagedAsync(bundles[1])), "a packed one is known by its unpacked bytes, here they are others");
+            Assert(OneThread.Run(() => provisioner.DeleteDamagedAsync(bundles[1])).Retryable, "a packed one is known by its unpacked bytes, here they are others");
             Assert(!File.Exists(unpacked), "so it goes too");
+        }
+
+        /// <summary>The storage gives no byte of a file: it is broken, or somebody has locked the file.</summary>
+        private sealed class NotReadable : IContentHasher
+        {
+            private readonly Sha256ContentHasher _inner = new Sha256ContentHasher();
+            private readonly Exception _error;
+
+            public NotReadable(Exception error) { _error = error; }
+
+            public string Compute(byte[] data) => _inner.Compute(data);
+            public string ComputeFile(string path) => throw _error;
+            public bool Verify(byte[] data, string expectedHash) => _inner.Verify(data, expectedHash);
+        }
+
+        private static void DeleteDamaged_NotReadable(string root)
+        {
+            foreach (var error in new Exception[] { new IOException("a broken block"), new UnauthorizedAccessException("not for you") })
+            {
+                var transport = new FakeTransport();
+                var bundle = PublishBundles(transport, 1)[0];
+                var provisioner = new BundleProvisioner(transport, Fresh(root), "https://cdn/", hasher: new NotReadable(error));
+                string path = Wait(provisioner.EnsureBundleAsync(bundle));
+
+                var (retryable, why) = Wait(provisioner.DeleteDamagedAsync(bundle));
+                Assert(retryable && !File.Exists(path), "what nobody can read is of no use");
+                Assert(why.Contains("cannot be read (" + error.Message + ")"), "the reason is told, and not: " + why);
+                AssertEqual(path, Wait(provisioner.EnsureBundleAsync(bundle)), "the next request works");
+                AssertEqual(2, transport.Calls, "it has fetched it again");
+            }
+
+            // This error says nothing about the file, only that the app has to close some others first.
+            var content = new FakeTransport();
+            var whole = PublishBundles(content, 1)[0];
+            var busy = new BundleProvisioner(content, Fresh(root), "https://cdn/",
+                hasher: new NotReadable(new IOException("Too many open files", unchecked((int)0x80070004))));
+            string stays = Wait(busy.EnsureBundleAsync(whole));
+            var end = Wait(busy.DeleteDamagedAsync(whole));
+            Assert(File.Exists(stays), "without internet a whole bundle would be lost");
+            Assert(end.Retryable, "it opens as soon as others are closed");
+            Assert(end.Why.Contains("Too many open files"), "the reason is told, and not: " + end.Why);
+        }
+
+        private static void DeleteDamaged_NotDeletable(string root)
+        {
+            var dir = Fresh(root);
+            var transport = new FakeTransport();
+            var bundle = PublishBundles(transport, 1)[0];
+            var provisioner = new BundleProvisioner(transport, dir, "https://cdn/");
+            string path = Wait(provisioner.EnsureBundleAsync(bundle));
+            File.WriteAllBytes(path, Payload("half a bun"));
+
+            File.SetAttributes(dir, FileAttributes.ReadOnly); // takes the right to delete in it
+            try
+            {
+                var (retryable, why) = Wait(provisioner.DeleteDamagedAsync(bundle));
+                Assert(!retryable && File.Exists(path), "it is still there");
+                Assert(why.Contains("has wrong bytes and cannot be deleted: Access to the path"), "the reason is told, and not: " + why);
+            }
+            finally { File.SetAttributes(dir, FileAttributes.Normal); }
+
+            Assert(Wait(provisioner.DeleteDamagedAsync(bundle)).Retryable, "the next one who cannot open it tries again");
         }
 
         private static void DeleteDamaged_NotInsideOfTheApp(string root)
@@ -945,13 +1009,13 @@ namespace PFound.ContentDelivery.Core.Tests
 
             // An app without a server: the folder inside of it is the origin of the bundles and their cache at once.
             var local = new BundleProvisioner(new FakeTransport(), inside, string.Empty, address);
-            Assert(!Wait(local.DeleteDamagedAsync(bundle)), "it is what the app was shipped with");
+            Assert(!Wait(local.DeleteDamagedAsync(bundle)).Retryable, "it is what the app was shipped with");
             var remote = new BundleProvisioner(new FakeTransport(), inside + "/", address);
-            Assert(!Wait(remote.DeleteDamagedAsync(bundle)), "also when the folder stands in for the server");
+            Assert(!Wait(remote.DeleteDamagedAsync(bundle)).Retryable, "also when the folder stands in for the server");
             Assert(File.Exists(path), "it stays");
 
             var downloads = new BundleProvisioner(new FakeTransport(), inside, "https://cdn/", new Uri(Path.Combine(inside, "..", "iOS")).AbsoluteUri);
-            Assert(Wait(downloads.DeleteDamagedAsync(bundle)), "in any other folder it is a download");
+            Assert(Wait(downloads.DeleteDamagedAsync(bundle)).Retryable, "in any other folder it is a download");
         }
 
         // ---- the newest catalog ------------------------------------------------------------------

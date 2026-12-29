@@ -275,8 +275,10 @@ namespace PFound.ContentDelivery.Tests
             foreach (var error in errors)
             {
                 Assert.IsInstanceOf<ContentDeliveryException>(error);
+                Assert.IsTrue(((ContentDeliveryException)error).Retryable);
                 StringAssert.Contains("'e2e_bundle'", error.Message);
                 StringAssert.Contains(file, error.Message);
+                StringAssert.Contains("has wrong bytes and is deleted", error.Message);
             }
             CollectionAssert.IsEmpty(source.SnapshotBundleRows(), "no null is kept as an open bundle");
             Assert.IsFalse(File.Exists(file), "the damaged file is gone");
@@ -286,6 +288,25 @@ namespace PFound.ContentDelivery.Tests
             Assert.AreEqual(1, transport.Calls);
             source.Release(PrefabAddress);
             AssertClosed(source, cache, _hash);
+        });
+
+        [UnityTest]
+        public IEnumerator AWholeFileThatUnityRefuses_StaysAndTheErrorSaysSo() => UniTask.ToCoroutine(async () =>
+        {
+            string cache = FreshCache();
+            string published = Path.Combine(_root, "no_bundle");
+            File.WriteAllText(published, "this is no bundle, and it was published like that");
+            string hash = ContentHash.ComputeFile(published);
+            File.Copy(published, Path.Combine(_origin, hash));
+            var source = OpenSource(CatalogOf(Bundle("e2e_bundle", hash)), new UnityWebRequestTransport(), cache);
+
+            LogAssert.Expect(LogType.Error, new Regex("Failed to read data for the AssetBundle '" + hash));
+            var error = (ContentDeliveryException)await ErrorOf(source.LoadAsync<GameObject>(PrefabAddress));
+
+            StringAssert.Contains("has the right bytes and stays", error.Message);
+            Assert.IsFalse(error.Retryable, "a second download would bring the same");
+            Assert.IsTrue(File.Exists(Path.Combine(cache, hash)));
+            CollectionAssert.IsEmpty(source.SnapshotBundleRows());
         });
 
         private static async UniTask<Exception> ErrorOf<T>(UniTask<T> load)
