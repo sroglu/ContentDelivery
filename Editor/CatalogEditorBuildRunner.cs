@@ -75,11 +75,7 @@ namespace PFound.ContentDelivery.Editor
             var report = KeepThrough(ref config, () =>
                 BundleBuildPipeline.Build(groups, OutputDirectory, target, hasher: null, compression: compression));
 
-            // Offline forces every bundle Local (the offline catalog has zero remote entries); otherwise the
-            // pipeline's catalog passes through.
             Catalog parsed = CatalogJson.Parse(report.CatalogJson);
-            if (config.OfflineBuild)
-                foreach (var bundle in parsed.AllBundles) bundle.Local = true;
 
             // The number is a part of the catalog's name, so it is settled before anything is named. Normally it is one more
             // than the last, and an app takes this catalog for the newer one. With ReuseLastBuildNumber it stays the same, and
@@ -147,6 +143,10 @@ namespace PFound.ContentDelivery.Editor
         {
             string embeddedDir = report.StreamingAssetsDirectory;
             Directory.CreateDirectory(embeddedDir);
+
+            // Offline there is no server, so the catalog says of every bundle that it ships with the app.
+            if (config.OfflineBuild)
+                foreach (var bundle in catalog.AllBundles) bundle.Local = true;
 
             // ONE catalog file, produced HERE — the single catalog-file producer for the whole pipeline. PFound binary
             // form, LZMA-compressed, named with its content hash last: catalog_<gameId>_v<ver>_b<build>_<dev|prod>_<hash>.lzma.

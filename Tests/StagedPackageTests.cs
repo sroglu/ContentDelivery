@@ -62,8 +62,8 @@ namespace PFound.ContentDelivery.Tests
             var catalog = new Catalog(
                 new[]
                 {
-                    new CatalogBundle { Name = "a", Hash = "local", Local = true },
-                    new CatalogBundle { Name = "b", Hash = "remote", Local = offline },
+                    new CatalogBundle { Name = "a", Hash = "local", Local = true, SizeBytes = 5 },
+                    new CatalogBundle { Name = "b", Hash = "remote", Local = false, SizeBytes = 6 },
                 },
                 Array.Empty<CatalogAsset>());
             CatalogEditorBuildRunner.StagePackage(report, catalog, _config);
@@ -84,7 +84,9 @@ namespace PFound.ContentDelivery.Tests
         {
             Stage(offline: false);
 
-            string catalog = OpenAsTheApp().FileName;
+            var opened = OpenAsTheApp();
+            Assert.AreEqual("a", opened.Catalog.AllBundles.Single(bundle => bundle.Local).Name, "the other one comes from the server");
+            string catalog = opened.FileName;
             CollectionAssert.AreEquivalent(new[] { "local", catalog, Pointer, Pointer + ".meta" }, FilesIn(_inside));
             CollectionAssert.AreEquivalent(
                 new[] { "remote", catalog, AssetBundleLayout.RemoteCatalogPointerFileName }, FilesIn(_publish));
@@ -99,7 +101,10 @@ namespace PFound.ContentDelivery.Tests
             CollectionAssert.AreEquivalent(
                 new[] { "local", "remote", opened.FileName, Pointer, Pointer + ".meta" }, FilesIn(_inside));
             foreach (var bundle in opened.Catalog.AllBundles)
-                Assert.IsTrue(bundle.Local && File.Exists(Path.Combine(_inside, bundle.Hash)), bundle.Name);
+            {
+                Assert.IsTrue(bundle.Local, bundle.Name + ": there is no server to ask");
+                Assert.AreEqual(new FileInfo(Path.Combine(_inside, bundle.Hash)).Length, bundle.SizeBytes, bundle.Name);
+            }
         }
 
         [TestCase(true, false)]
