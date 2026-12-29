@@ -48,6 +48,7 @@ namespace PFound.ContentDelivery.Core.Tests
                 Run("EnsureBundle: a line that breaks in the middle, once and always", () => Ensure_LineBreaks(temp));
                 Run("EnsureBundle: wrong bytes, once and always", () => Ensure_WrongBytes(temp));
                 Run("EnsureBundle: no room is told before the download, or as soon as the disk is full, and not tried again", () => Ensure_NoRoom(temp));
+                Run("EnsureBundle: the right bytes that are no archive are damaged, and neither too large nor worth a second attempt", () => Ensure_NoArchive(temp));
                 Run("EnsureBundle: cancelled in the middle, it has stopped and leaves nothing", () => Ensure_CancelledInTheMiddle(temp));
                 Run("EnsureBundle: what an earlier run has left is deleted and never used", () => Ensure_Leftovers(temp));
                 Run("EnsureBundle: a file that the app puts there while the download runs is not touched", () => Ensure_AppBringsItFirst(temp));
@@ -1470,6 +1471,24 @@ namespace PFound.ContentDelivery.Core.Tests
             var error = Catch<NotEnoughDiskCapacityException>(() => Wait(unpacks.EnsureBundleAsync(packed)), "one byte is missing");
             Assert(error.Message.Contains("10000"), "it says what it needs, and not: " + error.Message);
             AssertEqual("", FilesIn(folder), "nothing was begun");
+        }
+
+        // The build has packed it wrongly, or not at all. In what it says of its size stands anything then.
+        private static void Ensure_NoArchive(string root)
+        {
+            foreach (byte[] stored in new[] { Payload("short"), Payload("UnityFS\0 a bundle that nobody has packed") })
+                foreach (long? free in new long?[] { null, 1L << 40 })
+                {
+                    var dir = Fresh(root);
+                    var server = new FakeTransport();
+                    var bundle = new CatalogBundle { Name = "b", Hash = ContentHash.Compute(stored), UncompressedHash = "unpacked", Compression = BundleCompression.Lzma };
+                    server.Put(Url(bundle.Hash), stored);
+                    var provisioner = new BundleProvisioner(server, dir, "https://cdn/", diskSpace: new FakeDiskSpace { Free = free });
+
+                    AssertThrows<DecompressionFailedException>(() => Wait(provisioner.EnsureBundleAsync(bundle)), stored.Length + " bytes, room: " + free);
+                    AssertEqual(1, server.Calls, "the next download would bring the same bytes");
+                    AssertEqual("", FilesIn(dir), "nothing stays");
+                }
         }
 
         private static void Ensure_CancelledInTheMiddle(string root)

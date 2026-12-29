@@ -136,8 +136,9 @@ namespace PFound.ContentDelivery.Core
         {
             if (bundles == null) throw new ArgumentNullException(nameof(bundles));
 
-            _provisioner.EnsureRoom(_options.EstimatedTotalBytes, "The content");
-            Exception noRoom = FindLackOfRoom(bundles);
+            Exception tooLarge = _provisioner.FindLackOfRoom(_options.EstimatedTotalBytes, "The content");
+            if (tooLarge != null) throw tooLarge;
+            Exception noRoom = _provisioner.FindLackOfRoom(SizeOfMissing(bundles), "The missing content");
 
             var run = new Run(bundles, progress, _options.SpeedMeter);
             int atOnce = _options.Concurrency == SchedulerConcurrency.Sequential ? 1 : Math.Max(1, _options.MaxConcurrency);
@@ -149,20 +150,12 @@ namespace PFound.ContentDelivery.Core
             return run.GetResult();
         }
 
-        private Exception FindLackOfRoom(IReadOnlyList<CatalogBundle> bundles)
+        private long SizeOfMissing(IReadOnlyList<CatalogBundle> bundles)
         {
-            long missing = 0;
+            long bytes = 0;
             foreach (var bundle in bundles)
-                if (IsMissing(bundle)) missing += bundle.SizeBytes;
-            try
-            {
-                _provisioner.EnsureRoom(missing, "The missing content");
-                return null;
-            }
-            catch (NotEnoughDiskCapacityException e)
-            {
-                return e;
-            }
+                if (IsMissing(bundle)) bytes += bundle.SizeBytes;
+            return bytes;
         }
 
         private bool IsMissing(CatalogBundle bundle) => !File.Exists(_provisioner.GetCachePath(bundle));
@@ -172,10 +165,15 @@ namespace PFound.ContentDelivery.Core
         {
             while (!cancellationToken.IsCancellationRequested && run.TryTakeNext(out Item item))
             {
+                if (noRoom != null && IsMissing(item.Bundle))
+                {
+                    run.HasFailed(item, noRoom);
+                    continue;
+                }
+
                 string path;
                 try
                 {
-                    if (noRoom != null && IsMissing(item.Bundle)) throw noRoom;
                     path = await ProvisionWithRetryAsync(item, cancellationToken);
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)

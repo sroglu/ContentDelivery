@@ -138,7 +138,8 @@ namespace PFound.ContentDelivery.Core
                 cancellationToken.ThrowIfCancellationRequested();
                 try
                 {
-                    EnsureRoom(bundle.SizeBytes, "The bundle '" + bundle.Name + "'");
+                    var noRoom = FindLackOfRoom(bundle.SizeBytes, "The bundle '" + bundle.Name + "'");
+                    if (noRoom != null) throw noRoom;
                     Directory.CreateDirectory(_cacheDirectory);
                     if (bundle.Compression == BundleCompression.None)
                         await FetchPlainAsync(bundle, url, loadablePath, received, cancellationToken);
@@ -198,26 +199,30 @@ namespace PFound.ContentDelivery.Core
                 : await _transport.DownloadBytesAsync(url, cancellationToken);
             if (received != null) received.Report(stored.Length);
 
-            // How large it is unpacked stands in what has arrived. The room is asked here: Android only answers the caller's thread.
-            bool isKnown = _diskSpace.TryGetFree(_cacheDirectory, out long free);
+            // The room is asked here, because Android only answers the caller's thread.
+            if (!_diskSpace.TryGetFree(_cacheDirectory, out long free)) free = long.MaxValue;
             await StoreBesideCallerAsync(() =>
             {
                 if (!_hasher.Verify(stored, bundle.Hash)) throw new HashMismatchException(bundle.Name);
-                if (isKnown) EnsureFits(Lzma.ReadUncompressedLength(stored), free, "The bundle '" + bundle.Name + "', unpacked,");
-                Unpack(bundle, stored, UnfinishedFile.NameOf(loadablePath));
+                Unpack(bundle, stored, UnfinishedFile.NameOf(loadablePath), free);
                 Finish(loadablePath);
             }, cancellationToken);
         }
 
-        private static void Unpack(CatalogBundle bundle, byte[] stored, string path)
+        private static void Unpack(CatalogBundle bundle, byte[] stored, string path, long free)
         {
             try
             {
+                // The archive says how large it is unpacked. The codec counts that in an int, so what says more is no archive, and
+                // not one that is too large for the device.
+                int unpacked = checked((int)Lzma.ReadUncompressedLength(stored));
+                if (free < unpacked) throw LackOfRoom("The bundle '" + bundle.Name + "', unpacked,", unpacked, free);
+
                 using (var packed = new MemoryStream(stored, false))
                 using (var file = new FileStream(path, FileMode.Create, FileAccess.Write))
                     Lzma.DecompressInto(packed, file);
             }
-            catch (Exception e) when (!IsFileError(e))
+            catch (Exception e) when (!(IsFileError(e) || e is NotEnoughDiskCapacityException))
             {
                 throw new DecompressionFailedException("Failed to decompress bundle '" + bundle.Name + "'.", e);
             }
@@ -230,18 +235,14 @@ namespace PFound.ContentDelivery.Core
         }
 
         /// <summary>
-        /// Refuses what does not fit on the device, before it is downloaded. Nothing is refused when the size (0) or the free
-        /// room is not known.
+        /// The error for something that does not fit on the device, so that it can be told before the download. Null when it fits,
+        /// and when the size (0) or the free room is not known.
         /// </summary>
-        internal void EnsureRoom(long needed, string what)
-        {
-            if (needed > 0 && _diskSpace.TryGetFree(_cacheDirectory, out long free)) EnsureFits(needed, free, what);
-        }
+        internal Exception FindLackOfRoom(long needed, string what) =>
+            needed > 0 && _diskSpace.TryGetFree(_cacheDirectory, out long free) && free < needed ? LackOfRoom(what, needed, free) : null;
 
-        private static void EnsureFits(long needed, long free, string what)
-        {
-            if (free < needed) throw new NotEnoughDiskCapacityException(what + " needs " + needed + " bytes, and only " + free + " are free.");
-        }
+        private static Exception LackOfRoom(string what, long needed, long free) =>
+            new NotEnoughDiskCapacityException(what + " needs " + needed + " bytes, and only " + free + " are free.");
 
         /// <summary>
         /// For a bundle whose file cannot be opened. A file with other bytes than its name says is deleted, so that the next
