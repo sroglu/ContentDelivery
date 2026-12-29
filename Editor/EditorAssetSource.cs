@@ -27,6 +27,7 @@ namespace PFound.ContentDelivery.Editor
             // Unknown here = not authored in any group → let a lower-priority source try (clean fall-through).
             if (!address.IsValid || !_addressToPath.TryGetValue(address.Value, out var path))
                 return UniTask.FromResult<T>(null);
+            RemoteBundleAssetSource.AssertNoComponent<T>(address.Value); // AssetDatabase would find it, the app would not
 
             // Sub-asset addresses ("main[sub]") pick the representation named `sub` from the asset file,
             // mirroring how the bundle path resolves them (same TrySplitSubAsset selector).

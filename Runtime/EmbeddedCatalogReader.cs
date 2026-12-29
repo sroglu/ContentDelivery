@@ -32,7 +32,7 @@ namespace PFound.ContentDelivery
     /// <summary>
     /// Reads the catalog shipped inside the build. Two hops: the small pointer file
     /// (<see cref="AssetBundleLayout.EmbeddedCatalogPointerFileName"/> in
-    /// <c>StreamingAssets/AssetBundles/&lt;platform&gt;/</c>) names the catalog
+    /// <see cref="ContentPlatform.GetEmbeddedAssetBundlePath"/>) names the catalog
     /// file, then that catalog's bytes are read and decoded via <see cref="CatalogCodec"/> (PFound binary/JSON,
     /// optionally LZMA — see the catalog-format decision). Platform-safe: on platforms whose StreamingAssets is a
     /// jar/URL (Android) it fetches with <see cref="UnityWebRequest"/>; elsewhere it uses <see cref="File"/>.

@@ -29,7 +29,7 @@ namespace PFound.ContentDelivery.Editor
         public int BundleCount;
         public int LocalBundleCount;      // bundles routed to StreamingAssets (ship in the build)
         public int RemoteBundleCount;     // bundles routed to publish/ (uploaded to the CDN)
-        public string StreamingAssetsDirectory; // where Local bundles were written (the runner stages them onward)
+        public string StreamingAssetsDirectory; // the folder inside of the app, where Local bundles were written
         public string CatalogVersion;     // content-derived hash stamped into the catalog (its ContentHash)
         public BundleReportEntry[] Bundles; // per-bundle summary (name, hash, stored size, routing)
     }
@@ -119,22 +119,21 @@ namespace PFound.ContentDelivery.Editor
 
             string catalogJson = CatalogBuilder.ToJson(addresses, built, packs, version);
 
-            // Publish (remote origin / CDN): only Remote bundles need uploading. Local bundles ship in the
-            // build, so they go to StreamingAssets instead. The catalog is written to BOTH: StreamingAssets so
-            // the app boots offline from shipped content, and publish/ so a newer catalog can override remotely.
+            // Publish (remote origin / CDN): only Remote bundles need uploading. Local bundles ship in the build, so they
+            // go straight into the folder the app reads them from; written anywhere else first, they would ship twice.
             string publish = Path.Combine(outputDirectory, "publish");
             if (Directory.Exists(publish)) Directory.Delete(publish, true);
             Directory.CreateDirectory(publish);
 
-            string streamingContent = ContentDeliveryPaths.StreamingAssetsContentDirectory;
-            Directory.CreateDirectory(streamingContent);
+            string insideApp = ContentPlatform.GetEmbeddedAssetBundlePath(ContentPlatform.EditorPlatformFolder(target));
 
             int localCount = 0, remoteCount = 0;
             var entries = new BundleReportEntry[built.Count];
             for (int i = 0; i < built.Count; i++)
             {
                 byte[] stored = storedBytes[built[i].Name];
-                string dest = built[i].Local ? streamingContent : publish;
+                string dest = built[i].Local ? insideApp : publish;
+                Directory.CreateDirectory(dest);
                 File.WriteAllBytes(Path.Combine(dest, built[i].Hash), stored);
                 if (built[i].Local) localCount++; else remoteCount++;
                 entries[i] = new BundleReportEntry
@@ -160,7 +159,7 @@ namespace PFound.ContentDelivery.Editor
                 BundleCount = built.Count,
                 LocalBundleCount = localCount,
                 RemoteBundleCount = remoteCount,
-                StreamingAssetsDirectory = streamingContent,
+                StreamingAssetsDirectory = insideApp,
                 CatalogVersion = version,
                 Bundles = entries,
             };

@@ -1,5 +1,6 @@
 using System.Collections;
 using System.Collections.Generic;
+using System.Text.RegularExpressions;
 using Cysharp.Threading.Tasks;
 using NUnit.Framework;
 using UnityEditor;
@@ -72,6 +73,18 @@ namespace PFound.ContentDelivery.Tests
 
             var unknown = await source.LoadAsync<Material>("not/authored");
             Assert.IsNull(unknown, "an address absent from the map misses so the chain can fall through");
+        });
+
+        [UnityTest]
+        public IEnumerator Resolve_AsComponent_IsAnAssertion() => UniTask.ToCoroutine(async () =>
+        {
+            // The project would serve it, a bundle would not: without the assertion only a build shows the mistake.
+            var source = new EditorAssetSource(EditorAddressMap.Build(new[] { _group }));
+
+            LogAssert.Expect(LogType.Assert, new Regex(Regex.Escape(Address) + ".*Transform"));
+            await source.LoadAsync<Transform>(Address);
+
+            await source.LoadAsync<Transform>("not/authored"); // not its business: Resources can serve a component
         });
 
         [UnityTest]

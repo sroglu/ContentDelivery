@@ -36,8 +36,9 @@ namespace PFound.ContentDelivery
 
         /// <param name="baseUrl">CDN origin for Remote (post-launch-updatable) bundles.</param>
         /// <param name="localBaseUrl">
-        /// Origin for Local (build-shipped) bundles; null defaults to the StreamingAssets content URL, where the
-        /// build pipeline writes Local bundles. Remote-only catalogs can ignore it.
+        /// Origin for Local (build-shipped) bundles; null defaults to the folder inside of the app
+        /// (<see cref="ContentPlatform.GetEmbeddedAssetBundleUrl"/>), where the build puts them. Remote-only catalogs can
+        /// ignore it.
         /// </param>
         /// <param name="hasher">Content hasher; null = xxHash3. MUST match the hasher the catalog was built with.</param>
         public RemoteBundleAssetSource(
@@ -47,7 +48,7 @@ namespace PFound.ContentDelivery
             _catalog = catalog;
             _cacheDirectory = cacheDirectory;
             _provisioner = new BundleProvisioner(
-                transport, cacheDirectory, baseUrl, localBaseUrl ?? ContentDeliveryPaths.StreamingAssetsContentUrl,
+                transport, cacheDirectory, baseUrl, localBaseUrl ?? ContentPlatform.GetEmbeddedAssetBundleUrl(),
                 hasher: hasher ?? new XxHash3ContentHasher());
             _registry = new LoadedBundleRegistry(_provisioner);
         }
@@ -86,6 +87,7 @@ namespace PFound.ContentDelivery
         /// </summary>
         private static async UniTask<T> LoadFromBundle<T>(AssetBundle bundle, string assetName) where T : Object
         {
+            AssertNoComponent<T>(assetName);
             if (TrySplitSubAsset(assetName, out string mainName, out string subName))
             {
                 var subRequest = bundle.LoadAssetWithSubAssetsAsync<T>(mainName);
@@ -99,6 +101,13 @@ namespace PFound.ContentDelivery
             await request.ToUniTask();
             return request.asset as T;
         }
+
+        // A bundle knows an asset by its main type. Asked for a component of a prefab (Transform, Animator, …) it returns
+        // null without a word, and the null shows up somewhere else. The open project does find components, so without this
+        // check the mistake is only seen in a build. Every source that serves the content of a bundle calls it.
+        internal static void AssertNoComponent<T>(string assetName) where T : Object =>
+            Debug.Assert(!typeof(Component).IsAssignableFrom(typeof(T)),
+                $"[ContentDelivery] '{assetName}' is asked for as {typeof(T).Name}. A bundle does not find components: load the GameObject and take the component from the instance.");
 
         // "main[sub]" → ("main","sub"); anything else → false. A trailing ']' with a non-empty selector is required.
         internal static bool TrySplitSubAsset(string assetName, out string main, out string sub)

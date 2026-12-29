@@ -55,7 +55,7 @@ namespace PFound.ContentDelivery
         /// <param name="catalogUrl">Catalog location; null = the catalog shipped in StreamingAssets.</param>
         /// <param name="cacheDirectory">Disk cache for provisioned bundles; null = the default under persistentDataPath.</param>
         /// <param name="transport">Download transport; null = <see cref="DefaultTransport"/>.</param>
-        /// <param name="localBaseUrl">Origin for Local bundles; null = the StreamingAssets content URL.</param>
+        /// <param name="localBaseUrl">Origin for Local bundles; null = the folder inside of the app.</param>
         /// <param name="hasher">Content hasher; null = xxHash3. MUST match the hasher the catalog was built with.</param>
         public static async UniTask<RemoteBundleAssetSource> InitializeAsync(
             string remoteBaseUrl,
@@ -69,8 +69,7 @@ namespace PFound.ContentDelivery
             cacheDirectory = cacheDirectory ?? ContentDeliveryPaths.DefaultCacheDirectory;
 
             // Catalog: an explicit URL is fetched + decoded (any PFound form); otherwise the SINGLE embedded catalog
-            // (AssetBundles/<platform>, pointer-named .lzma) — the same source the fail-soft path uses. There is no
-            // separate PFoundContent/catalog.json anymore (the runner is the one catalog-file producer).
+            // (pointer-named .lzma, inside of the app) — the same source the fail-soft path uses.
             Catalog catalog;
             if (catalogUrl != null)
             {
@@ -140,10 +139,11 @@ namespace PFound.ContentDelivery
             // ResolveContentUrl(), NOT OriginUrl: bundles live under <origin>/AssetBundles/<platform>/, and
             // RemoteContentConfig is the one place that knows it — the catalog fetch above already goes through
             // it (GetCatalogUrl). Handing the provisioner the bare origin drops those two segments and every
-            // Remote bundle 404s, which the provisioner reports as a retry-exhausted null far from here. This is
-            // the remote twin of the Local-origin defect; keep both roots derived, never re-spelled.
+            // Remote bundle 404s, which the provisioner reports as a retry-exhausted null far from here. The Local origin
+            // had the same defect once; keep both derived, never re-spelled, and of the platform the catalog is for.
             var source = new RemoteBundleAssetSource(
-                result.Catalog, transport, cacheDirectory, remoteConfig.ResolveContentUrl(), localBaseUrl: null, hasher);
+                result.Catalog, transport, cacheDirectory, remoteConfig.ResolveContentUrl(),
+                ContentPlatform.GetEmbeddedAssetBundleUrl(platform), hasher);
             AssetManager.RegisterSource(source);
 
             // Engine-lifecycle wiring: the frame pump for deferred unload + the Application.lowMemory hook, and

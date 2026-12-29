@@ -108,6 +108,7 @@ namespace PFound.ContentDelivery
         public T LoadAsset<T>(AssetAddress address, int count = 1) where T : UnityEngine.Object
         {
             if (!_index.TryResolve(address.Value, out var resolved)) return null;
+            RemoteBundleAssetSource.AssertNoComponent<T>(address.Value);
 
             var closure = _index.Catalog.GetBundleClosure(resolved.Bundle);
             AssetBundle primary = _registry.AcquireClosure(closure, count);

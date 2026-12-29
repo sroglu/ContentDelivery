@@ -32,7 +32,7 @@ namespace PFound.ContentDelivery.Core
 
         /// <param name="baseUrl">Origin for Remote (CDN) bundles.</param>
         /// <param name="localBaseUrl">
-        /// Origin for <c>Local</c> (build-shipped) bundles — the StreamingAssets content directory as a fetchable
+        /// Origin for <c>Local</c> (build-shipped) bundles — the content folder inside of the app as a fetchable
         /// URL. Null falls back to <paramref name="baseUrl"/>, so a remote-only catalog needs only the one origin.
         /// </param>
         /// <param name="hasher">Content hasher; null = SHA-256. MUST match the hasher the catalog was built with.</param>

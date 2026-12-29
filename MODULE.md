@@ -78,8 +78,8 @@ All shipped assemblies are `autoReferenced: false` — a consumer references the
 - `ContentDeliveryRuntime` — optional `MonoBehaviour` host (hidden, `DontDestroyOnLoad`): pumps the deferred-unload queue each frame and forwards `Application.lowMemory` to `AssetManager.HandleLowMemory`. `Install()` / `Uninstall()`.
 - `SpriteAtlasBinder` — late-binds bundle-packed `SpriteAtlas`es (Include-in-Build off) by hooking `SpriteAtlasManager.atlasRequested` and loading the atlas from its bundle. `Enable(resolver)` / `Disable()`.
 - `ContentSceneLoader` (+ `SceneBundleTicket`, `LoadedContentScene`) — loads a scene packed in a content bundle: makes the bundle resident, drives `SceneManager` by the in-bundle scene path, and unloads scene + bundle together.
-- `ContentDeliveryPaths` — well-known StreamingAssets / cache locations.
-- `ContentPlatform` — active/editor platform folder + embedded/remote bundle path resolution.
+- `ContentDeliveryPaths` — the library's own folder in StreamingAssets and the default cache folder.
+- `ContentPlatform` — active/editor platform folder, the downloaded folder, and the ONE definition of the folder inside of the app: `GetEmbeddedAssetBundlePath` as a path, `GetEmbeddedAssetBundleUrl` as a URL.
 - `ContentMemoryReporter` → `ContentMemoryReport` (`AssetMemoryRow` / `BundleMemoryRow` / `LoaderRef`) — residency diagnostics.
 - `ContentServiceOptions`, `CatalogLoadResult` — `ContentCatalogService` init/acquire types.
 - `ContentDeliveryInitResult` — outcome of `ContentDeliveryBootstrap.InitializeWithFallbackAsync` (async, fail-soft boot with catalog fallback).
@@ -301,10 +301,15 @@ producer (`BundleBuildPipeline` builds the document in-memory but writes no cata
 carries every metadata token, hash last:
 `catalog_<gameId>_v<appVersion>_b<build>_<dev|prod>_<hash>.lzma`, and the same metadata is serialized
 inside the catalog content (`CatalogBinary` v4) — both filled from the one `CatalogEditorConfig` source,
-so name ⇄ content can't diverge. The **same** `.lzma` bytes are staged into
-`Assets/StreamingAssets/AssetBundles/<platform>/` (embedded) and `publish/` (remote/CDN); there is **no
-`.json` catalog anywhere**. **Local** bundles ship embedded, **Remote** bundles go to `publish/` for
-upload. A stale-catalog sweep keeps exactly one catalog in the embedded folder.
+so name ⇄ content can't diverge. The **same** `.lzma` bytes are staged into the folder inside of the app
+(embedded) and `publish/` (remote/CDN); there is **no `.json` catalog anywhere**. **Local** bundles ship
+embedded, **Remote** bundles go to `publish/` for upload. A stale-catalog sweep keeps exactly one catalog in
+the embedded folder.
+
+**The folder inside of the app** is `Assets/StreamingAssets/PFoundContent/AssetBundles/<platform>/`. Only
+`ContentPlatform.GetEmbeddedAssetBundlePath()` says so: the build fills this folder, the catalog is read from
+it, and Local bundles come from it. Never spell the path a second time. When two places disagree, Local bundles
+are missing on a device, and the editor does not show it.
 
 **Pointer-driven resolution** (embedded + remote): each staged catalog is named by a pointer file, so the
 runtime never predicts the hash-stamped name — `embedded-catalog-pointer.txt` (StreamingAssets) and
@@ -373,6 +378,10 @@ dependency closure** (`GetBundleClosure`, dependencies-first) via `BundleProvisi
 through `LoadedBundleRegistry`, and pulls the asset out by its in-bundle name (including `main[sub]`
 sub-asset selectors for sprite-in-atlas / mesh-in-fbx). An address unknown to the catalog returns
 `null` so the fallback can serve it.
+
+**Never ask for a component.** A bundle finds an asset by its main type only, so `LoadAssetAsync<Transform>`
+returns nothing in a build, while the open project finds it. In the editor and in development builds this is an
+assertion. Load the `GameObject` and take the component from the instance.
 
 ### 5. Editor fast-path (iteration)
 

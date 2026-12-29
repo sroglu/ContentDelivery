@@ -20,7 +20,7 @@ handle.Release();
 
 // Scope a screen/system's loads so they all drop at once:
 using var loader = new AssetLoader("MainMenu");
-var hero = await loader.InstantiateAsync<Transform>("props/hero");
+var hero = await loader.InstantiateAsync<GameObject>("props/hero");   // never a component: a bundle does not find it
 ```
 
 | Surface | Type |

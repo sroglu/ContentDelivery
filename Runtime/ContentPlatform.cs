@@ -1,3 +1,4 @@
+using System;
 using System.IO;
 using UnityEngine;
 using PFound.ContentDelivery.Core;
@@ -30,9 +31,24 @@ namespace PFound.ContentDelivery
         public static string GetRemoteAssetBundlePath(string platformFolder = null) =>
             Path.Combine(Application.persistentDataPath, AssetBundleLayout.AssetBundlesFolder, platformFolder ?? ActivePlatformFolder());
 
-        /// <summary>streamingAssetsPath/AssetBundles/&lt;platform&gt; — where build-embedded (local) bundles ship.</summary>
+        /// <summary>
+        /// streamingAssetsPath/PFoundContent/AssetBundles/&lt;platform&gt; — the content inside of the app: its catalog and
+        /// its Local bundles. This is the ONE definition of that folder. The build fills it, the catalog is read from it and
+        /// Local bundles come from it (<see cref="GetEmbeddedAssetBundleUrl"/>). Never spell it a second time: when two
+        /// places disagree, the bundles are missing on a device, and the editor, which reads the project, shows nothing.
+        /// </summary>
         public static string GetEmbeddedAssetBundlePath(string platformFolder = null) =>
-            Path.Combine(Application.streamingAssetsPath, AssetBundleLayout.AssetBundlesFolder, platformFolder ?? ActivePlatformFolder());
+            Path.Combine(ContentDeliveryPaths.StreamingAssetsContentDirectory, AssetBundleLayout.AssetBundlesFolder, platformFolder ?? ActivePlatformFolder());
+
+        /// <summary>
+        /// The same folder as the URL a download transport needs, which makes it the origin of Local bundles. Inside of an
+        /// Android package and in a browser the path is a URL already.
+        /// </summary>
+        public static string GetEmbeddedAssetBundleUrl(string platformFolder = null)
+        {
+            string path = GetEmbeddedAssetBundlePath(platformFolder);
+            return path.Contains("://") ? path : new Uri(path).AbsoluteUri;
+        }
 
         /// <summary>
         /// Whether real shippable bundles are embedded for <paramref name="platformFolder"/>: scans the embedded

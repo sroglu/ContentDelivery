@@ -9,9 +9,9 @@ namespace PFound.ContentDelivery.Editor
 {
     /// <summary>
     /// One-click Build / Clear for the app-driven content package, driven by a <see cref="CatalogEditorConfig"/>.
-    /// It reuses the existing <see cref="BundleBuildPipeline"/> (SBP) for the heavy build, then stages the
-    /// <c>StreamingAssets/AssetBundles/&lt;platform&gt;/</c> embedded layout the runtime reader consumes: the
-    /// build-embedded bundles, the catalog under the config's file name, and the embedded-catalog pointer file
+    /// It reuses the existing <see cref="BundleBuildPipeline"/> (SBP) for the heavy build, then stages the package inside
+    /// of the app (<see cref="ContentPlatform.GetEmbeddedAssetBundlePath"/>) that the runtime reads: the build-embedded
+    /// bundles, the catalog under the config's file name, and the embedded-catalog pointer file
     /// (<see cref="AssetBundleLayout.EmbeddedCatalogPointerFileName"/>).
     /// The <see cref="CatalogEditorConfig.OfflineBuild"/> switch forces every bundle Local (uncompressed so
     /// it is directly <c>LoadFromFile</c>-able) and rewrites the catalog to zero remote entries. Editor-only.
@@ -72,8 +72,13 @@ namespace PFound.ContentDelivery.Editor
             // online builds keep the LZMA transfer form the runtime decompresses into its cache.
             var compression = config.OfflineBuild ? BundleCompression.None : BundleCompression.Lzma;
 
-            string outputDir = OutputDirectory;
-            var report = BundleBuildPipeline.Build(groups, outputDir, config.BuildPlatform.ToBuildTarget(), hasher: null, compression: compression);
+            // The bundle build can unload every asset that only a local variable holds, the config too (seen in batch mode).
+            // It would be a destroyed object afterwards, so it is taken from its file again. Saved before, the file says
+            // what this build started with.
+            string configPath = AssetDatabase.GetAssetPath(config);
+            AssetDatabase.SaveAssetIfDirty(config);
+            var report = BundleBuildPipeline.Build(groups, OutputDirectory, config.BuildPlatform.ToBuildTarget(), hasher: null, compression: compression);
+            if (!config) config = AssetDatabase.LoadAssetAtPath<CatalogEditorConfig>(configPath);
 
             // Offline forces every bundle Local (the offline catalog has zero remote entries); otherwise the
             // pipeline's catalog passes through.
@@ -107,7 +112,7 @@ namespace PFound.ContentDelivery.Editor
         /// <summary>Removes the staged embedded package for a platform (bundles + catalog + pointer).</summary>
         public static void ClearEmbedded(string platformFolder)
         {
-            string dir = Path.Combine(Application.streamingAssetsPath, AssetBundleLayout.AssetBundlesFolder, platformFolder);
+            string dir = ContentPlatform.GetEmbeddedAssetBundlePath(platformFolder);
             if (Directory.Exists(dir)) Directory.Delete(dir, true);
             string meta = dir + ".meta";
             if (File.Exists(meta)) File.Delete(meta);
@@ -121,16 +126,13 @@ namespace PFound.ContentDelivery.Editor
         // its pointer in the embedded package, and (online) the same catalog into the publish/CDN dir.
         private static void StageEmbeddedPackage(ContentBuildReport report, Catalog catalog, CatalogEditorConfig config)
         {
-            string embeddedDir = Path.Combine(Application.streamingAssetsPath, AssetBundleLayout.AssetBundlesFolder, config.PlatformFolder());
+            string embeddedDir = ContentPlatform.GetEmbeddedAssetBundlePath(config.PlatformFolder());
             Directory.CreateDirectory(embeddedDir);
 
-            foreach (var entry in report.Bundles)
-            {
-                // Offline promotes every bundle to embedded; online embeds only the Local ones.
-                if (!config.OfflineBuild && !entry.Local) continue;
-                string source = Path.Combine(entry.Local ? report.StreamingAssetsDirectory : report.PublishDirectory, entry.Hash);
-                if (File.Exists(source)) File.Copy(source, Path.Combine(embeddedDir, entry.Hash), true);
-            }
+            // Offline promotes every bundle to embedded. The Local ones are there already, the pipeline has put them there.
+            if (config.OfflineBuild)
+                foreach (var entry in report.Bundles)
+                    if (!entry.Local) File.Copy(Path.Combine(report.PublishDirectory, entry.Hash), Path.Combine(embeddedDir, entry.Hash), true);
 
             // Clear stale catalog artifacts first (old hash names / formats, or a legacy builder's catalog left in
             // this shared folder) so the embedded package holds EXACTLY ONE catalog — the one the pointer names.
