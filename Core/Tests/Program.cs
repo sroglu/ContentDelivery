@@ -2171,13 +2171,19 @@ namespace PFound.ContentDelivery.Core.Tests
 
         private static void Acquire_Cancellation(string root)
         {
-            using (var cancelled = new CancellationTokenSource())
-            {
-                var hanging = new FakeTransport { HangFirst = 1 };
-                cancelled.CancelAfter(20);
-                AssertThrows<OperationCanceledException>(
-                    () => Acquire(hanging, Fresh(root), cancellationToken: cancelled.Token), "the caller gives up");
-            }
+            var server = ServerNaming(NewerName);
+            server.Put(ServerFolder + NewerName, CatalogFile("newer"));
+            foreach (int answers in new[] { 0, 1 }) // while the pointer comes, and while the catalog comes
+                using (var cancelled = new CancellationTokenSource())
+                {
+                    var line = new BadLine(server);
+                    for (int i = 0; i < answers; i++) line.Trouble(int.MaxValue, null);
+                    line.Trouble(20, stop => { cancelled.Cancel(); return IsSilent(stop); });
+                    var cache = Fresh(root);
+                    AssertThrows<OperationCanceledException>(
+                        () => Acquire(line, cache, cancellationToken: cancelled.Token), "the caller gives up after " + answers + " answers");
+                    AssertEqual("", FilesIn(cache), "nothing is kept");
+                }
 
             AssertShippedOpens(Acquire(new GivingUpTransport(), Fresh(root), nameInConfig: NewerName), "gave up", "the transport gives up");
         }
@@ -2235,6 +2241,16 @@ namespace PFound.ContentDelivery.Core.Tests
             using (var cancelled = new CancellationTokenSource(20))
                 AssertThrows<OperationCanceledException>(
                     () => Acquire(new DeafTransport(server, 0), Fresh(root), cancellationToken: cancelled.Token), "the caller does not wait for the limit");
+
+            // Who shares out his time can have none left for this.
+            foreach (var none in new[] { TimeSpan.Zero, TimeSpan.FromSeconds(-5) })
+            {
+                int calls = server.Calls;
+                AssertShippedOpens(Acquire(server, Fresh(root), pointerTimeLimit: none), "no time is left", "for the pointer: " + none);
+                AssertEqual(calls, server.Calls, "then nobody is asked");
+                AssertShippedOpens(Acquire(server, Fresh(root), catalogTimeLimit: none), "no time is left", "for the catalog: " + none);
+                AssertEqual(calls + 1, server.Calls, "only for the pointer");
+            }
 
             var watch = System.Diagnostics.Stopwatch.StartNew();
             var one = new RemoteCatalogPointerReader(new DeafTransport(server, 0), soon);

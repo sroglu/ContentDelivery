@@ -12,11 +12,14 @@ namespace PFound.ContentDelivery.Core
 
         /// <summary>
         /// When the time is over, the download is cancelled and that is a <see cref="NetworkException"/>. Only a cancellation by
-        /// the caller is one. Neither of them waits for a transport that does not listen.
+        /// the caller is one. Neither of them waits for a transport that does not listen. A limit of nothing or less is a time that
+        /// was over before: nobody is asked.
         /// </summary>
         public static async Task<byte[]> GetBytesAsync(
             IDownloadTransport transport, string url, TimeSpan limit, CancellationToken cancellationToken)
         {
+            if (limit <= TimeSpan.Zero) throw new NetworkException("no time is left for it");
+
             using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             Task<byte[]> download = transport.DownloadBytesAsync(url, stop.Token);
             await Task.WhenAny(download, Task.Delay(limit, stop.Token));
