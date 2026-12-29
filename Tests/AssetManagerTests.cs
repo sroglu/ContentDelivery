@@ -1,4 +1,5 @@
 using System.Collections;
+using System.Text.RegularExpressions;
 using Cysharp.Threading.Tasks;
 using NUnit.Framework;
 using UnityEngine;
@@ -72,6 +73,8 @@ namespace PFound.ContentDelivery.Tests
         public IEnumerator SourceThrows_IsFailed_AndAwaitRethrows() => UniTask.ToCoroutine(async () =>
         {
             AssetManager.RegisterSource(new ThrowingAssetSource());
+            // Who awaits the task sees no error, so the reason has to be in the log.
+            LogAssert.Expect(LogType.Error, new Regex("Load failed for 'boom' as TestAsset: .*source failure for boom"));
 
             var handle = AssetManager.LoadAssetAsync<TestAsset>("boom");
             await handle.Task; // the bridge completes on the terminal state without throwing
