@@ -572,7 +572,9 @@ the natural caller.
 
 ## Testing
 
+A test that needs a server has a small one of its own (`Tests/TestServer.cs`): it can be slow, fall silent or break off
+in the middle.
+
 The engine-free catalog/provisioning/scheduling core has a standalone csc/mono runner
 (`Core/Tests/Program.cs`, asmdef `noEngineReferences: true`); the runtime + editor layers have NUnit
-EditMode/PlayMode suites under `Tests/`. `Tests/TestServer.cs` is a small web server inside of a test: it can be
-slow, fall silent or break off in the middle.
+EditMode/PlayMode suites under `Tests/`.

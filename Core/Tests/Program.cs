@@ -50,6 +50,7 @@ namespace PFound.ContentDelivery.Core.Tests
                 Run("EnsureBundle: no room is told before the download, or as soon as the disk is full, and not tried again", () => Ensure_NoRoom(temp));
                 Run("EnsureBundle: cancelled in the middle, it has stopped and leaves nothing", () => Ensure_CancelledInTheMiddle(temp));
                 Run("EnsureBundle: what an earlier run has left is deleted and never used", () => Ensure_Leftovers(temp));
+                Run("EnsureBundle: a file that the app puts there while the download runs is not touched", () => Ensure_AppBringsItFirst(temp));
                 Run("EnsureBundle: a transport that gives up by itself has failed and is not cancelled", () => Ensure_TransportGivesUp(temp));
                 Run("EnsureBundle tells how much has arrived, also without a transport that can be watched", () => Ensure_TellsWhatArrives(temp));
                 Run("The free room is asked for the disk of the folder, and a full disk is known by its error", () => DiskSpace_OfTheFolder(temp));
@@ -71,6 +72,7 @@ namespace PFound.ContentDelivery.Core.Tests
                 Run("Scheduler downloads all that is missing or nothing when there is no room", () => Scheduler_NoRoom(temp));
                 Run("Scheduler: a cancelled run ends when all its downloads have stopped", () => Scheduler_Cancelled(temp));
                 Run("Scheduler: a slow download is not a stalled one, and a stalled one has ended before the next attempt", () => Scheduler_StallIsSilence(temp));
+                Run("The content of a catalog is downloaded, without what the app has inside, and the result names what failed", () => Content_OfACatalog(temp));
                 Run("SpeedMeter raises only on Good/Bad transitions (direct rate)", () => SpeedMeter_DirectTransitions());
                 Run("SpeedMeter cumulative sampling honours the check interval", () => SpeedMeter_IntervalGating());
                 Run("DeferredUnloadQueue releases after the frame window", () => DeferredQueue_ReleasesAfterFrames());
@@ -880,6 +882,16 @@ namespace PFound.ContentDelivery.Core.Tests
             var result = Wait(scheduler.ProvisionAsync(bundles));
             AssertEqual(3, result.Succeeded, "all provisioned");
             Assert(wentBad, "the speed meter was fed and classified the (sub-threshold) rate as Bad");
+
+            // The first bytes come after a wait for the server. A fast connection does not begin as a bad one because of that.
+            var line = new BadLine(transport) { BytesAtOnce = 1000 }.Trouble(0, _ => Task.Delay(50));
+            var good = new DownloadSpeedMeter(100000);
+            bool hasChanged = false;
+            good.RatingChanged += _ => hasChanged = true;
+            result = Wait(new DownloadScheduler(new BundleProvisioner(line, dir, "https://cdn/"), new DownloadSchedulerOptions { SpeedMeter = good })
+                .ProvisionAsync(PublishWithSizes(transport, 1000000)));
+            Assert(result.Succeeded == 1 && good.LastBytesPerSecond > 100000, "it was fast: " + good.LastBytesPerSecond);
+            Assert(!hasChanged, "and never told as a slow one");
         }
 
         /// <summary>As the main thread of Unity: what was awaited comes back to the one thread that runs the loop.</summary>
@@ -1027,6 +1039,14 @@ namespace PFound.ContentDelivery.Core.Tests
                     AssertEqual("100 200 300 400 500 600 700 800 900 1000 1000 1050 1050 1150 1250 1350 1350 1420",
                         string.Join(" ", progress.All.ConvertAll(p => p.BytesProvisioned)), "each byte that is new, and each end");
             }
+
+            // Wrong bytes can be more than the bundle has. The bar does not go over its end, and does not come back from there.
+            var liar = new FakeTransport { CorruptFirst = 1 };
+            var both = PublishWithSizes(liar, 20, 80);
+            var bytes = new AllProgress();
+            Wait(new DownloadScheduler(new BundleProvisioner(new BadLine(liar), Fresh(root), "https://cdn/"),
+                new DownloadSchedulerOptions { Concurrency = SchedulerConcurrency.Sequential }).ProvisionAsync(both, bytes));
+            AssertEqual("10 20 20 30 40 50 60 70 80 90 100 100", string.Join(" ", bytes.All.ConvertAll(p => p.BytesProvisioned)), "more than 20 came at first");
         }
 
         private static void Scheduler_UnknownSizes(string root)
@@ -1071,6 +1091,36 @@ namespace PFound.ContentDelivery.Core.Tests
             var all = OneThread.Run(() => scheduler.ProvisionAsync(new[] { bundles[0] }));
             AssertEqual(0, all.Failures.Length, "without a failure there is an empty list");
             AssertEqual(0, OneThread.Run(() => scheduler.ProvisionAsync(new CatalogBundle[0])).Failures.Length, "without a bundle too");
+        }
+
+        private static void Content_OfACatalog(string root)
+        {
+            var server = new FakeTransport();
+            var bundles = new List<CatalogBundle>();
+            foreach (string name in new[] { "inside", "forest", "lake" })
+            {
+                byte[] content = Payload(name);
+                server.Put(ServerFolder + ContentHash.Compute(content), content);
+                bundles.Add(new CatalogBundle { Name = name, Hash = ContentHash.Compute(content), SizeBytes = content.Length, Local = name == "inside" });
+            }
+            var catalog = new Catalog(bundles, Array.Empty<CatalogAsset>());
+            var space = new FakeDiskSpace { Free = 9 }; // the forest and the lake need 10
+            var downloader = new CatalogContentDownloader(
+                server, Fresh(root), new RemoteContentConfig("https://cdn", "Android", null), new Sha256ContentHasher(), diskSpace: space);
+
+            var result = Wait(downloader.DownloadCatalogContentAsync(catalog));
+            AssertEqual("2 0 2", result.Requested + " " + result.Succeeded + " " + result.Failed, "no room for both");
+            AssertEqual("forest lake", string.Join(" ", Array.ConvertAll(result.Failures, failure => failure.Bundle.Name)), "it says which ones");
+            Assert(result.Failures[0].Error is NotEnoughDiskCapacityException, "and why, and not: " + result.Failures[0]);
+            AssertEqual(0, server.Calls, "nothing was asked for");
+
+            space.Free = 10;
+            result = Wait(downloader.DownloadCatalogContentAsync(catalog));
+            AssertEqual("2 2 0", result.Requested + " " + result.Succeeded + " " + result.Failed, "now it fits");
+            AssertEqual(0, result.Failures.Length, "nothing failed");
+            result = Wait(downloader.DownloadCatalogContentAsync(catalog));
+            Assert(result.Skipped && result.Failures.Length == 0, "nothing is missing any more");
+            AssertEqual(2, server.Calls, "one download for each");
         }
 
         private static void Scheduler_NoRoom(string root)
@@ -1474,6 +1524,25 @@ namespace PFound.ContentDelivery.Core.Tests
             var full = new BundleProvisioner(new FakeTransport(), folder, "https://cdn/", diskSpace: new FakeDiskSpace { Free = 1 });
             AssertThrows<NotEnoughDiskCapacityException>(() => Wait(full.EnsureBundleAsync(plain)), "no room for the whole");
             AssertEqual("", FilesIn(folder), "but the old piece is gone");
+        }
+
+        // An app can fill the folder with the bundles that it has inside, and open them at once.
+        private static void Ensure_AppBringsItFirst(string root)
+        {
+            foreach (int i in new[] { 0, 1 })
+            {
+                var dir = Fresh(root);
+                var server = new FakeTransport();
+                var bundle = PublishBothKinds(server)[i];
+                string path = null;
+                var line = new BadLine(server).Trouble(100, _ => { File.WriteAllText(path, "from the app"); return Task.CompletedTask; });
+                var provisioner = new BundleProvisioner(line, dir, "https://cdn/");
+                path = provisioner.GetCachePath(bundle);
+
+                Wait(provisioner.EnsureBundleAsync(bundle));
+                Assert(File.ReadAllText(path) == "from the app", "it may be open, so it stays");
+                AssertEqual(Path.GetFileName(path), FilesIn(dir), "and the download leaves nothing");
+            }
         }
 
         private static void Ensure_TransportGivesUp(string root)
@@ -2110,6 +2179,17 @@ namespace PFound.ContentDelivery.Core.Tests
                 for (int i = 0; i < 100 && line.Running > 0; i++) Thread.Sleep(10);
                 AssertEqual(0, line.Running, "the download is cancelled then");
             }
+
+            // One that ends with an error when it is cancelled has nobody any more who looks at it. Apps report such errors.
+            var forgotten = new List<Exception>();
+            EventHandler<UnobservedTaskExceptionEventArgs> hear = (_, e) => { lock (forgotten) forgotten.Add(e.Exception); };
+            TaskScheduler.UnobservedTaskException += hear;
+            for (int i = 0; i < 10; i++)
+                Acquire(new BadLine(server).Trouble(0, async stop => { while (!stop.IsCancellationRequested) await Task.Delay(1); throw new IOException("closed"); }),
+                    Fresh(root), pointerTimeLimit: TimeSpan.FromMilliseconds(5));
+            for (int i = 0; i < 5; i++) { Thread.Sleep(10); GC.Collect(); GC.WaitForPendingFinalizers(); }
+            TaskScheduler.UnobservedTaskException -= hear;
+            AssertEqual(0, forgotten.Count, "nobody hears of it");
 
             var inTime = new BadLine(server) { Pause = TimeSpan.FromMilliseconds(1) };
             AssertNewestOpens(Acquire(inTime, Fresh(root), pointerTimeLimit: never, catalogTimeLimit: never), CatalogSource.Download, "slow, but in time");
