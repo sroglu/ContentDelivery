@@ -160,7 +160,7 @@ namespace PFound.ContentDelivery.Tests
         {
             var slow = SlowSource(out var gate);
             slow.Add("a");
-            slow.Error = new System.IO.IOException("the line broke");
+            var error = new System.IO.IOException("the line broke");
             var handles = new[]
             {
                 AssetManager.LoadAssetAsync<TestAsset>("a"),
@@ -170,17 +170,17 @@ namespace PFound.ContentDelivery.Tests
             var copy = AssetManager.InstantiateAsync<TestAsset>("a");
 
             LogAssert.Expect(LogType.Error, new Regex("Load failed for 'a' as TestAsset: .*the line broke")); // a second one would fail the test
-            gate.TrySetResult();
+            gate.TrySetException(error);
             foreach (var handle in handles)
             {
                 Assert.AreEqual(AssetLoadingStatus.Failed, handle.Status);
-                Assert.AreSame(slow.Error, await ErrorOf(handle));
+                Assert.AreSame(error, await ErrorOf(handle));
             }
             Assert.IsInstanceOf<System.IO.IOException>(await ErrorOf(copy), "a copy of nothing");
             Assert.AreEqual(1, slow.LoadCalls, "one load for all");
             Assert.AreEqual(0, AssetManager.RefCount("a"), "nothing is kept");
 
-            slow.Error = null;
+            slow.Gate = UniTask.CompletedTask;
             Assert.IsNotNull(await AssetManager.LoadAssetAsync<TestAsset>("a"), "the next request tries again");
             foreach (var handle in handles) handle.Release();
             Assert.AreEqual(1, AssetManager.RefCount("a"), "a failed load has nothing to give back");
@@ -191,7 +191,6 @@ namespace PFound.ContentDelivery.Tests
         {
             var slow = SlowSource(out var gate);
             slow.Add("a");
-            slow.Error = new System.IO.IOException("the line broke");
             var told = new HeardFailures();
             var handles = Enumerable.Range(0, 20).Select(i => AssetManager.LoadAssetAsync<TestAsset>("a", new AssetLoaderId("loader " + i))).ToArray();
             var statusThen = AssetLoadingStatus.NotLoaded;
@@ -199,12 +198,12 @@ namespace PFound.ContentDelivery.Tests
             AssetManager.LoadFailed += (address, reason) => (statusThen, reasonThen) = (handles[0].Status, reason);
 
             LogAssert.Expect(LogType.Error, new Regex("Load failed for 'a'"));
-            gate.TrySetResult();
+            gate.TrySetException(new System.IO.IOException("the line broke"));
             CollectionAssert.AreEqual(new[] { "a: the line broke" }, told, "once for all twenty");
             Assert.AreEqual(AssetLoadingStatus.LoadingAsset, statusThen, "nobody had heard of it yet");
             Assert.AreSame(reasonThen, await ErrorOf(handles[0]));
 
-            slow.Error = null;
+            slow.Gate = UniTask.CompletedTask;
             Assert.IsNotNull(await AssetManager.LoadAssetAsync<TestAsset>("a"));
             Assert.IsNull(await AssetManager.LoadAssetAsync<TestAsset>("ghost"));
             CollectionAssert.AreEqual(new[] { "a: the line broke", "ghost: nobody has it" }, told, "an address that nobody knows is told too");
@@ -229,10 +228,9 @@ namespace PFound.ContentDelivery.Tests
 
             slow = SlowSource(out gate);
             told = new HeardFailures();
-            slow.Error = new System.IO.IOException("the line broke");
             AssetManager.LoadAssetAsync<TestAsset>("b").Release();
-            gate.TrySetResult(); // and nothing in the log: an error there would fail the test
-            slow.Error = new System.OperationCanceledException();
+            gate.TrySetException(new System.IO.IOException("the line broke")); // and nothing in the log: an error there would fail the test
+            slow.Gate = UniTask.FromCanceled();
             Assert.AreEqual(AssetLoadingStatus.Failed, AssetManager.LoadAssetAsync<TestAsset>("b").Status, "it has ended");
             CollectionAssert.IsEmpty(told);
         }
@@ -274,7 +272,7 @@ namespace PFound.ContentDelivery.Tests
         public IEnumerator LoadFailed_AListenerThatThrows_DisturbsNobody() => UniTask.ToCoroutine(async () =>
         {
             var slow = SlowSource(out var gate);
-            slow.Error = new System.IO.IOException("the line broke");
+            var error = new System.IO.IOException("the line broke");
             var before = new HeardFailures();
             AssetManager.LoadFailed += (_, _) => throw new System.InvalidOperationException("a mistake of the game");
             var after = new HeardFailures();
@@ -282,8 +280,8 @@ namespace PFound.ContentDelivery.Tests
 
             LogAssert.Expect(LogType.Error, new Regex("Load failed for 'a'"));
             LogAssert.Expect(LogType.Exception, new Regex("a mistake of the game"));
-            gate.TrySetResult();
-            Assert.AreSame(slow.Error, await ErrorOf(handle), "who waits gets the reason of the load");
+            gate.TrySetException(error);
+            Assert.AreSame(error, await ErrorOf(handle), "who waits gets the reason of the load");
             Assert.AreEqual(1, before.Count);
             Assert.AreEqual(1, after.Count, "and the next listener hears of it too");
         });
@@ -322,7 +320,7 @@ namespace PFound.ContentDelivery.Tests
         {
             var slow = SlowSource(out var gate);
             slow.Add("a");
-            slow.ReleaseError = new System.IO.IOException("it is stuck");
+            slow.Releasing = () => throw new System.IO.IOException("it is stuck");
             var handle = AssetManager.LoadAssetAsync<TestAsset>("a");
             handle.Release();
 
@@ -541,13 +539,12 @@ namespace PFound.ContentDelivery.Tests
         public IEnumerator AChange_AnErrorOfALoadThatBeginsAgain_IsNoFailure_ButInTheLog() => UniTask.ToCoroutine(async () =>
         {
             var slow = SlowSource(out var gate);
-            slow.Error = new System.InvalidOperationException("a mistake in the code");
             var next = Source("a");
             var told = new HeardFailures();
             var waits = Ask("a");
             await AssetManager.ReplaceSourceAsync(slow, next);
             LogAssert.Expect(LogType.Warning, new Regex("The content was changed while 'a' was loading.*InvalidOperationException: a mistake in the code"));
-            gate.TrySetResult();
+            gate.TrySetException(new System.InvalidOperationException("a mistake in the code"));
             Assert.AreSame(next.Map["a"], await waits);
             CollectionAssert.IsEmpty(told);
         });
@@ -555,11 +552,12 @@ namespace PFound.ContentDelivery.Tests
         [UnityTest]
         public IEnumerator AChange_WhenTheClosingFails_ItIsTold_AndNobodyWaitsForEver() => UniTask.ToCoroutine(async () =>
         {
-            var old = new FakeClosableSource { ClosingError = new System.IO.IOException("it is stuck") };
+            var error = new System.IO.IOException("it is stuck");
+            var old = new FakeClosableSource { Closing = UniTask.FromException(error) };
             var next = Source("a");
             AssetManager.RegisterSource(old);
             var change = AssetManager.ReplaceSourceAsync(old, next);
-            Assert.AreSame(old.ClosingError, await ErrorOf(change));
+            Assert.AreSame(error, await ErrorOf(change));
             Assert.AreSame(next.Map["a"], Ask("a").Result, "the next one is in use, and at once");
         });
 
@@ -580,11 +578,11 @@ namespace PFound.ContentDelivery.Tests
         [UnityTest]
         public IEnumerator AChange_WhatGoesWrongAfterItIsNews() => UniTask.ToCoroutine(async () =>
         {
-            var old = new FakeAssetSource { Error = new System.IO.IOException("trouble of the old one") };
+            var old = new FakeAssetSource { Gate = UniTask.FromException(new System.IO.IOException("trouble of the old one")) };
             AssetManager.RegisterSource(old);
             LogAssert.Expect(LogType.Error, new Regex("Load failed for 'a' .*trouble of the old one"));
             await ErrorOf(Ask("a"));
-            await AssetManager.ReplaceSourceAsync(old, new FakeAssetSource { Error = new System.IO.IOException("trouble of the next one") });
+            await AssetManager.ReplaceSourceAsync(old, new FakeAssetSource { Gate = UniTask.FromException(new System.IO.IOException("trouble of the next one")) });
             LogAssert.Expect(LogType.Error, new Regex("Load failed for 'a' .*trouble of the next one")); // without a pause
             await ErrorOf(Ask("a"));
         });

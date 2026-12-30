@@ -21,16 +21,14 @@ namespace PFound.ContentDelivery.Tests
     {
         public readonly Dictionary<string, Object> Map = new Dictionary<string, Object>();
         public readonly List<string> Released = new List<string>();
-        public UniTask Gate = UniTask.CompletedTask; // every load waits for it
-        public System.Exception Error;               // and then fails with it, when there is one
-        public System.Exception ReleaseError;        // every release fails with it, when there is one
+        public UniTask Gate = UniTask.CompletedTask; // every load waits for it, and fails when it fails
+        public System.Action Releasing = () => { };  // a release fails when this does
         public int LoadCalls;
 
         public async UniTask<T> LoadAsync<T>(AssetAddress address) where T : Object
         {
             LoadCalls++;
             await Gate;
-            if (Error != null) throw Error;
             Map.TryGetValue(address.Value, out var asset);
             return asset as T;
         }
@@ -38,7 +36,7 @@ namespace PFound.ContentDelivery.Tests
         public void Release(AssetAddress address)
         {
             Released.Add(address.Value);
-            if (ReleaseError != null) throw ReleaseError;
+            Releasing();
         }
 
         public TestAsset Add(string address)
@@ -54,15 +52,9 @@ namespace PFound.ContentDelivery.Tests
     internal sealed class FakeClosableSource : FakeAssetSource, IClosableAssetSource
     {
         public UniTask Closing = UniTask.CompletedTask;
-        public System.Exception ClosingError;
 
         public string ReasonToStayOpen => null;
-
-        public async UniTask CloseAsync()
-        {
-            await Closing;
-            if (ClosingError != null) throw ClosingError;
-        }
+        public UniTask CloseAsync() => Closing;
     }
 
     /// <summary>A source whose catalog has every address. What it does not have is a mistake, and it says so.</summary>

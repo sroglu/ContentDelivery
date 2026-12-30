@@ -91,7 +91,7 @@ namespace PFound.ContentDelivery.Tests
         [Test]
         public void WhatASourceCannotRelease_IsLogged_AndDisposeGivesBackTheRest()
         {
-            var fake = new FakeAssetSource { ReleaseError = new System.IO.IOException("it is stuck") };
+            var fake = new FakeAssetSource { Releasing = () => throw new System.IO.IOException("it is stuck") };
             fake.Add("a");
             fake.Add("b");
             AssetManager.RegisterSource(fake);
