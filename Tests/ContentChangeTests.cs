@@ -301,8 +301,12 @@ namespace PFound.ContentDelivery.Tests
             var report = ContentMemoryReporter.Capture();
             Assert.AreEqual((4, 2), (report.TotalLoadedAssets, report.TotalLoadedBundles));
             CollectionAssert.AreEqual(new[] { "hero x1", "hut x1" }, ReplacedOnes(), "who does not give his back can be found");
+
+            AssetManager.Destroy(blueHut); // the newer one first
+            Assert.IsFalse(AssetManager.IsAssetLoaded("hut"), "each copy gives back its own prefab");
+            CollectionAssert.AreEqual(new[] { "hero x1", "hut x1" }, ReplacedOnes());
             AssetManager.Destroy(redHut);
-            AssetManager.Destroy(blueHut);
+            CollectionAssert.AreEqual(new[] { "hero x1" }, ReplacedOnes());
         });
 
         [UnityTest]

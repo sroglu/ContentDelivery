@@ -13,7 +13,7 @@ namespace PFound.ContentDelivery.Tests
     /// In-memory <see cref="IAssetSource"/> double: resolves only addresses it was given, records load
     /// calls and releases, so AssetManager/AssetLoader ref-count behavior is observable without bundles.
     /// </summary>
-    internal sealed class FakeAssetSource : IAssetSource
+    internal class FakeAssetSource : IAssetSource
     {
         public readonly Dictionary<string, Object> Map = new Dictionary<string, Object>();
         public readonly List<string> Released = new List<string>();
@@ -43,6 +43,21 @@ namespace PFound.ContentDelivery.Tests
             asset.name = address;
             Map[address] = asset;
             return asset;
+        }
+    }
+
+    /// <summary>A source that takes its time to close, and can fail with it.</summary>
+    internal sealed class FakeClosableSource : FakeAssetSource, IClosableAssetSource
+    {
+        public UniTask Closing = UniTask.CompletedTask;
+        public System.Exception ClosingError;
+
+        public string ReasonToStayOpen => null;
+
+        public async UniTask CloseAsync()
+        {
+            await Closing;
+            if (ClosingError != null) throw ClosingError;
         }
     }
 

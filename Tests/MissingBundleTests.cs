@@ -82,7 +82,9 @@ namespace PFound.ContentDelivery.Tests
             Assert.IsTrue(log.Types.All(type => type == LogType.Error));
             Assert.IsTrue(log.Stacks.All(stack => stack == ""), "a stack is longer than all the rest");
             int letters = log.Texts.Sum(text => text.Length);
-            Debug.Log($"[ContentDelivery] {log.Texts.Count} messages with {letters} letters, {story.Length} of them for the bundle.");
+            int lines = log.Texts.Sum(text => text.Split('\n').Length);
+            Debug.Log($"[ContentDelivery] {log.Texts.Count} messages with {lines} lines and {letters} letters, {story.Length} of them for the bundle.");
+            Assert.Less(lines, 200);
             Assert.Less(letters, 30000);
 
             CollectionAssert.AreEquivalent(hasRoom ? Addresses : Addresses.Concat(Addresses), _failed.Select(f => f.Address), "one event for each load");
