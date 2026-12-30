@@ -281,7 +281,8 @@ namespace PFound.ContentDelivery
         /// <summary>
         /// Closes the source for good and gives back all its bundles. Downloads are cancelled: who waits for them, or for a
         /// preload, gets an <see cref="System.OperationCanceledException"/>. A bundle that is just being opened and an asset that
-        /// is just being taken out of one are waited for.
+        /// is just being taken out of one are waited for. The source that the <see cref="AssetManager"/> asks is closed by
+        /// <see cref="AssetManager.ReplaceSourceAsync"/>.
         /// <para>
         /// The assets that somebody holds go on living, with what Unity has read of them. What it reads only when it is needed is
         /// lost with the file: a sound that is streamed stops after a few seconds, and one without "Preload Audio Data" that
