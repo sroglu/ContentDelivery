@@ -56,6 +56,8 @@ namespace PFound.ContentDelivery.Core.Tests
             Test("a pack that is given up on its way stops, and nothing of it stays", PackIsGivenUpOnItsWay);
             Test("a pack that is given up while newer content comes is not there with it", PackIsGivenUpWhileContentComes);
             Test("what is in use of a pack that is given up is deleted when it is closed, or by the next start", PackIsGivenUpInUse);
+            Test("a pack that was given up is here again when a later app has it inside, and newer content brings it", PackIsGivenUpAndLaterInTheApp);
+            Test("an unfinished file of a pack that is given up does not stay", PackIsGivenUpUnfinished);
             Test("what the app has inside cannot be given up, also not in a newer form", PackOfTheAppStays);
             Test("the transport and the device are only asked on the thread of the caller", OnTheCallersThread);
 
@@ -530,6 +532,60 @@ namespace PFound.ContentDelivery.Core.Tests
             tablet.Installed.IsInUse = _ => false;
             tablet.Installed.FilesWereClosed();
             Assert(tablet.Installed.HasPack("coast"), "it stays");
+        }
+
+        private static async Task PackIsGivenUpAndLaterInTheApp(string temp)
+        {
+            var before = new Tablet(temp, true, "sea a");
+            await before.OpenAndRunAsync();
+            before.Play();
+            await before.Update.LoadPackAsync("coast");
+            Assert(await before.Update.GiveUpPackAsync("coast"), "the first app has it as a download");
+
+            var tablet = new Tablet(temp, "sea a");
+            Directory.CreateDirectory(tablet.Places.DownloadsFolder);
+            File.Copy(Path.Combine(before.Places.DownloadsFolder, AskedPacks.FileName), Path.Combine(tablet.Places.DownloadsFolder, AskedPacks.FileName));
+            await tablet.OpenAndRunAsync();
+            tablet.Play();
+            Assert(tablet.Installed.HasPack("coast") && !tablet.Installed.IsGivenUp("coast"), "the next one has it inside");
+
+            string newer = tablet.Publish(2, "forest", "lake", "sea b");
+            AssertOutcome(UpdateResult.Loaded, "is here", await tablet.OpenAndRunAsync(), "newer content comes");
+            tablet.Play();
+            AssertEqual(newer, tablet.Installed.Chosen, "and is taken");
+            Assert(tablet.Installed.HasPack("coast") && tablet.Here().Contains("sea b"), "with the pack: " + tablet.Here());
+            tablet.Asked();
+            for (int start = 0; start < 2; start++)
+            {
+                AssertOutcome(UpdateResult.NothingNew, "is here", await tablet.OpenAndRunAsync(), "start " + start);
+                tablet.Play();
+                AssertEqual("pointer", tablet.Asked(), "nothing is loaded again, start " + start);
+            }
+        }
+
+        private static async Task PackIsGivenUpUnfinished(string temp)
+        {
+            // The app ended while the pack came.
+            var tablet = new Tablet(temp);
+            tablet.Publish(2, "forest", "sea a", "sea b");
+            await tablet.OpenAndRunAsync();
+            tablet.Play();
+            await tablet.Update.LoadPackAsync("coast");
+            File.Move(tablet.PathOf("sea b"), tablet.PathOf("sea b") + ".part");
+            Assert(await tablet.Update.GiveUpPackAsync("coast"), "it is given up");
+            AssertEqual("asked-packs.txt b2 note", tablet.Here(), "nothing of it stays");
+
+            // It ended while newer content came with the pack, and that content comes after the pack was given up.
+            await tablet.Update.LoadPackAsync("coast");
+            tablet.Publish(3, "forest", "sea c");
+            File.WriteAllBytes(tablet.PathOf("sea c") + ".part", new byte[1000]);
+            await tablet.Update.GiveUpPackAsync("coast");
+            for (int start = 0; start < 3; start++)
+            {
+                await tablet.OpenAndRunAsync();
+                tablet.Play();
+            }
+            AssertEqual("asked-packs.txt b3 note", tablet.Here(), "also not in its new form");
         }
 
         private static async Task PackOfTheAppStays(string temp)

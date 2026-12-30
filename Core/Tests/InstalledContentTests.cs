@@ -51,6 +51,9 @@ namespace PFound.ContentDelivery.Core.Tests
             Program.Run("InstalledContent: an app with its own content hears of a good download that is here", AnotherWaits_WithTheContentOfTheApp);
             Program.Run("InstalledContent: the app ends anywhere while a pack is given up, and then it is whole or gone", GiveUpPack_EndsAnywhere);
             Program.Run("InstalledContent: a pack is given up on a full device, and asked for again", GiveUpPack_FullDisk);
+            Program.Run("InstalledContent: the app ends anywhere while a pack is given up on a full device, and it stays given up", GiveUpPack_FullDiskEndsAnywhere);
+            Program.Run("InstalledContent: a pack is given up on a full device while it is in use, and noted when it is closed", GiveUpPack_FullDiskInUse);
+            Program.Run("InstalledContent: a pack that stands in the note as wanted and as given up is wanted", GiveUpPack_BothInTheNote);
             Program.Run("InstalledContent: a pack that is given up is not here, also when the device does not delete its file", GiveUpPack_StuckFile);
             Program.Run("InstalledContent: what is ready too late, or was not asked for, is not taken", Ready_NotAskedFor);
             Program.Run("InstalledContent: what is not complete is not ready, and says so", Ready_NotComplete);
@@ -1553,6 +1556,50 @@ namespace PFound.ContentDelivery.Core.Tests
             session.NoteAskedPacks();
             session = tablet.StartWithoutInternet();
             Assert(session.HasPack("coast") && session.Chosen == good.Name, "the next start does not delete it");
+        }
+
+        private static void GiveUpPack_FullDiskEndsAnywhere()
+        {
+            bool wasGone = false;
+            for (int moments = 0; moments < 14; moments++)
+            {
+                Tablet tablet = WithTheSea(out _);
+                InstalledContent session = tablet.StartWithoutInternet();
+                tablet.Disk.Has = FakeDisk.Trouble.NoRoom;
+                tablet.Disk.Deleting = _ => tablet.Disk.Has = FakeDisk.Trouble.None;
+                tablet.Disk.EndAfter(moments, () => session.GiveUpPack("coast"));
+                int left = PartsOfTheSea(tablet);
+                tablet.Disk.Has = FakeDisk.Trouble.None;
+                session = tablet.StartWithoutInternet();
+                // Only between the first file and the note it can still come back: there was no room to write anything before that.
+                if (left < 2) AssertEqual(0, session.PacksToLoad.Count, "the app ended after " + moments + " moments, with " + left + " parts left");
+                wasGone |= session.IsGivenUp("coast") && PartsOfTheSea(tablet) == 0;
+            }
+            Assert(wasGone, "the moments go to after the last step");
+        }
+
+        private static void GiveUpPack_FullDiskInUse()
+        {
+            Tablet tablet = WithTheSea(out _);
+            InstalledContent session = tablet.StartWithoutInternet();
+            session.IsInUse = _ => true;
+            tablet.Disk.Has = FakeDisk.Trouble.NoRoom;
+            tablet.Disk.Deleting = _ => tablet.Disk.Has = FakeDisk.Trouble.None;
+            Assert(session.GiveUpPack("coast"), "it is given up");
+            AssertEqual(3, PartsOfTheSea(tablet), "all of it is open");
+            session.IsInUse = _ => false;
+            session.FilesWereClosed();
+            AssertEqual(0, PartsOfTheSea(tablet), "it is closed");
+            session = tablet.StartWithoutInternet();
+            Assert(session.IsGivenUp("coast") && session.PacksToLoad.Count == 0, "the next start knows it");
+        }
+
+        private static void GiveUpPack_BothInTheNote()
+        {
+            Tablet tablet = WithTheSea(out _);
+            tablet.Disk.Stored[AskedPacks.FileName] = BytesOf("- coast\ncoast");
+            InstalledContent session = tablet.StartWithoutInternet();
+            Assert(session.HasPack("coast") && !session.IsGivenUp("coast") && PartsOfTheSea(tablet) == 3, "nothing is deleted");
         }
 
         private static void GiveUpPack_StuckFile()

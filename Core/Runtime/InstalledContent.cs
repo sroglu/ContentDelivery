@@ -214,15 +214,20 @@ namespace PFound.ContentDelivery.Core
         private bool IsWhole(Catalog catalog, string pack) =>
             catalog.GetPackClosure(pack).All(IsGivenUp(pack) ? _files.IsInTheApp : (Func<CatalogBundle, bool>)_files.IsHere);
 
-        /// <summary>Somebody has given the pack up, and nobody has asked for it since.</summary>
-        public bool IsGivenUp(string pack) => _asked.GivenUp.Contains(pack);
+        /// <summary>
+        /// Somebody has given the pack up, and nobody has asked for it since. Not one that this version of the app has inside: it is
+        /// here again, and newer content has to bring it.
+        /// </summary>
+        public bool IsGivenUp(string pack) => _asked.GivenUp.Contains(pack) && !IsBuiltIn(pack);
+
+        private bool IsBuiltIn(string pack) => _inside != null && _inside.TryGetPack(pack, out _) && IsInTheApp(_inside, pack);
 
         /// <summary>
         /// Whether <see cref="GiveUpPack"/> would make room: the pack is a download. Not one that the app has inside, also when newer
         /// content brings it in another form: an app would be without something that it was built with.
         /// </summary>
         public bool CanGiveUpPack(string pack) =>
-            KnowsPack(pack) && !IsInTheApp(ChosenCatalog, pack) && !(_inside != null && _inside.TryGetPack(pack, out _) && IsInTheApp(_inside, pack));
+            KnowsPack(pack) && !IsInTheApp(ChosenCatalog, pack) && !IsBuiltIn(pack);
 
         private bool IsInTheApp(Catalog catalog, string pack) => catalog.GetPackClosure(pack).All(_files.IsInTheApp);
 
@@ -243,7 +248,6 @@ namespace PFound.ContentDelivery.Core
             if (!CanGiveUpPack(pack)) return false;
             _asked.GiveUp(pack);
             DeleteGivenUp();
-            _asked.Write(); // on a full device there is room for it only now
             return true;
         }
 
@@ -268,14 +272,16 @@ namespace PFound.ContentDelivery.Core
                 var kept = catalog.AllPacks.Select(pack => pack.Name)
                     .Where(pack => !IsGivenUp(pack) && (_asked.Names.Contains(pack) || IsWhole(catalog, pack)));
                 needed.UnionWith(catalog.BundlesWith(kept).Select(AssetBundleLayout.NameOfDownload));
-                foreach (string pack in _asked.GivenUp)
-                    if (catalog.TryGetPack(pack, out _)) _toDelete.UnionWith(_files.DownloadsHere(catalog.GetPackClosure(pack)));
+                foreach (string pack in _asked.GivenUp.Where(IsGivenUp))
+                    if (catalog.TryGetPack(pack, out _)) _toDelete.UnionWith(catalog.GetPackClosure(pack).Select(AssetBundleLayout.NameOfDownload));
             }
             _toDelete.ExceptWith(needed);
+            _toDelete.IntersectWith(_files.DownloadsHere(_loading));
             foreach (string file in _toDelete.Where(file => !IsInUse(file)).ToList())
             {
                 _files.Delete(file);
                 _toDelete.Remove(file);
+                _asked.Write(); // on a full device there is room for it only now, and the app can end before the next file
             }
         }
 
@@ -735,11 +741,25 @@ namespace PFound.ContentDelivery.Core
             return catalogs;
         }
 
-        /// <summary>The files of these bundles that lie among the downloads, whole or not.</summary>
-        public IEnumerable<string> DownloadsHere(IEnumerable<CatalogBundle> bundles) =>
-            bundles.Where(LiesThere).Select(AssetBundleLayout.NameOfDownload);
+        /// <summary>
+        /// The names of the downloads of which something lies here, the whole file or an unfinished one. Of what is loaded just now
+        /// only the whole ones: the other ones may be written in this moment.
+        /// </summary>
+        /// <param name="loading">None when nothing is.</param>
+        public ISet<string> DownloadsHere(NotedContent loading)
+        {
+            IReadOnlyList<string> files = _folder.Files();
+            var names = new HashSet<string>(files.Select(UnfinishedFile.FinishedNameOf), StringComparer.Ordinal);
+            if (!loading.IsNone && TryOpen(loading, out Catalog catalog))
+                names.ExceptWith(catalog.AllBundles.Select(AssetBundleLayout.NameOfDownload).Except(files));
+            return names;
+        }
 
-        public void Delete(string file) => _folder.Delete(file);
+        /// <summary>Deletes a download, also what is unfinished of it.</summary>
+        public void Delete(string name)
+        {
+            foreach (string file in _folder.Files().Where(file => UnfinishedFile.FinishedNameOf(file) == name).ToList()) _folder.Delete(file);
+        }
 
         private bool LiesThere(CatalogBundle bundle) => _folder.TryGetSize(AssetBundleLayout.NameOfDownload(bundle), out _);
 

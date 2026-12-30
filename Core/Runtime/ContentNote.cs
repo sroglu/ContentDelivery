@@ -302,6 +302,7 @@ namespace PFound.ContentDelivery.Core
             foreach (string line in Encoding.UTF8.GetString(bytes).Split(new[] { '\n' }, StringSplitOptions.RemoveEmptyEntries))
                 if (line.StartsWith(GivenUpSign, StringComparison.Ordinal)) _givenUp.Add(line.Substring(GivenUpSign.Length));
                 else _names.Add(line);
+            _givenUp.RemoveAll(_names.Contains); // an earlier version of the app does not know the sign and adds the name below it
         }
 
         public IReadOnlyList<string> Names => _names;

@@ -638,8 +638,11 @@ foreach (string pack in session.PacksToLoad) session.LoadPackAsync(pack).Forget(
   name an older one), but none that something else needs. A bundle that is open stays until it is closed, or until the next
   start. When the app ends in the middle, the next start goes on: a pack is whole or gone. The content stays complete, and no
   other one waits because of it. `CanGiveUpPack` says whether there is something to win: never for a pack that the app has inside, also not
-  when newer content brings it in another form. `IsGivenUp` is for an app that brings packs on its own account: it must not bring
-  that one.
+  when newer content brings it in another form. A pack that was given up and that a later version of the app has inside is not given
+  up any more. `IsGivenUp` is for an app that brings packs on its own account: it must not bring that one.
+  Two gaps are known. On a full device there is no room to note it before the first file is deleted, so when the app ends before that,
+  the pack comes back. And a damaged `asked-packs.txt` forgets what was given up and what was asked for: the module loads
+  and deletes nothing because of that, but an app that goes by `IsGivenUp` brings its pack again.
 - Newer content is only ready with the packs that the device has in the present one, so an update takes none away. Those
   that were asked for and are not here do not hold it up. A pack can also come while newer content waits for the next start.
   Then that content waits until it has its own form of the pack: without internet the device stays with the content and the
