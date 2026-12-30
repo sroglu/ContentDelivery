@@ -126,9 +126,16 @@ namespace PFound.ContentDelivery.Core
             }
             finally
             {
-                s_turns.TryRemove(loadablePath, out _);
-                turn.End(isDownload ? running : Task.CompletedTask);
+                EndTurn(loadablePath, turn, isDownload ? running : Task.CompletedTask);
             }
+        }
+
+        // First the place, then the word: who has waited for the end takes the place at once, in the middle of this. While it is
+        // taken he would ask for it for ever.
+        private static void EndTurn(string path, Turn turn, Task download)
+        {
+            s_turns.TryRemove(path, out _);
+            turn.End(download);
         }
 
         /// <summary>
@@ -271,7 +278,7 @@ namespace PFound.ContentDelivery.Core
                 using (var file = new FileStream(path, FileMode.Create, FileAccess.Write))
                     Lzma.DecompressInto(packed, file);
             }
-            catch (Exception e) when (!(IsFileError(e) || e is NotEnoughDiskCapacityException))
+            catch (Exception e) when (!(FileError.Is(e) || e is NotEnoughDiskCapacityException))
             {
                 throw new DecompressionFailedException("Failed to decompress bundle '" + bundle.Name + "'.", e);
             }
@@ -301,8 +308,7 @@ namespace PFound.ContentDelivery.Core
                 }
                 finally
                 {
-                    s_turns.TryRemove(path, out _);
-                    turn.End(Task.CompletedTask);
+                    EndTurn(path, turn, Task.CompletedTask);
                 }
             }
         }
@@ -350,7 +356,7 @@ namespace PFound.ContentDelivery.Core
             {
                 if (HasHash(path, Path.GetFileName(path))) return (false, "The file has the right bytes and stays.");
             }
-            catch (Exception e) when (IsFileError(e))
+            catch (Exception e) when (FileError.Is(e))
             {
                 if (e.HResult == TooManyOpenFiles) return (true, "The file cannot be read now (" + e.Message + ") and stays.");
                 damage = "cannot be read (" + e.Message + ")";
@@ -361,7 +367,7 @@ namespace PFound.ContentDelivery.Core
                 File.Delete(path);
                 return (true, "The file " + damage + " and is deleted, the next request fetches it again.");
             }
-            catch (Exception e) when (IsFileError(e))
+            catch (Exception e) when (FileError.Is(e))
             {
                 return (false, "The file " + damage + " and cannot be deleted: " + e.Message);
             }
@@ -369,8 +375,6 @@ namespace PFound.ContentDelivery.Core
 
         private bool HasHash(string path, string hash) =>
             string.Equals(_hasher.ComputeFile(path), hash, StringComparison.OrdinalIgnoreCase);
-
-        private static bool IsFileError(Exception e) => e is IOException || e is UnauthorizedAccessException;
 
         private async Task StoreBesideCallerAsync(Action work, CancellationToken cancellationToken)
         {

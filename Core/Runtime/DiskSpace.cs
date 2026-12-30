@@ -47,4 +47,10 @@ namespace PFound.ContentDelivery.Core
         /// <summary>For a transport whose library says it in another way.</summary>
         public static IOException Error(string message) => new IOException(message + " (the disk is full)", OfDisk);
     }
+
+    /// <summary>What .NET throws when a file cannot be read, written or deleted, for whatever reason.</summary>
+    internal static class FileError
+    {
+        public static bool Is(Exception e) => e is IOException || e is UnauthorizedAccessException;
+    }
 }

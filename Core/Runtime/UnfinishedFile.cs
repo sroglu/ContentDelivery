@@ -57,7 +57,7 @@ namespace PFound.ContentDelivery.Core
                 {
                     if (File.Exists(path + ending)) File.Delete(path + ending);
                 }
-                catch (Exception e) when (e is IOException || e is UnauthorizedAccessException) { }
+                catch (Exception e) when (FileError.Is(e)) { }
             }
         }
     }

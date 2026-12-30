@@ -359,7 +359,7 @@ namespace PFound.ContentDelivery.Core
                 work();
                 return true;
             }
-            catch (Exception e) when (e is IOException || e is UnauthorizedAccessException)
+            catch (Exception e) when (FileError.Is(e))
             {
                 return false;
             }
