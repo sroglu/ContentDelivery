@@ -171,55 +171,57 @@ namespace PFound.ContentDelivery.Editor
             List<CatalogBuilder.AddressRecord> addresses, Dictionary<string, bool> bundleLocal,
             Dictionary<string, List<string>> packMembers)
         {
-            // By bundle name. "Forest" and "forest" are the same file on many disks.
-            var groupOf = new Dictionary<string, AssetGroup>(System.StringComparer.OrdinalIgnoreCase);
+            string sameNames = string.Join("\n", FindSameNames(groups));
+            if (sameNames.Length > 0) throw new ContentDeliveryException(sameNames);
+
             foreach (var group in groups)
-            {
-                if (group == null || group.Entries == null) continue;
-                string groupBundle = group.ResolveBundleName();
-                int phase = (int)group.Phase;
-
-                if (group.Packing == BundlePackingMode.PackSeparately)
+                foreach (var (name, entries) in BundlesOf(group))
                 {
-                    foreach (var e in group.Entries)
+                    builds.Add(new AssetBundleBuild
                     {
-                        if (!TryGetAssetPath(e, out string path)) continue;
-                        string bundleName = PerAssetBundleName(groupBundle, e.Address);
-                        addresses.Add(new CatalogBuilder.AddressRecord { Address = e.Address, Bundle = bundleName, Phase = phase, Labels = e.Labels?.ToArray() });
-                        AddBundle(bundleName, new[] { path }, new[] { e.Address });
-                    }
-                    continue;
-                }
-
-                // PackTogether: one bundle holds the whole group.
-                var paths = new List<string>();
-                var names = new List<string>();
-                foreach (var e in group.Entries)
-                {
-                    if (!TryGetAssetPath(e, out string path)) continue;
-                    paths.Add(path);
-                    names.Add(e.Address);
-                    addresses.Add(new CatalogBuilder.AddressRecord { Address = e.Address, Bundle = groupBundle, Phase = phase, Labels = e.Labels?.ToArray() });
-                }
-                if (paths.Count > 0) AddBundle(groupBundle, paths.ToArray(), names.ToArray());
-
-                // Unity would make one bundle of two with the same name. Only one of the two groups could then say whether it ships
-                // with the app, and the catalog would name one bundle less than its hash is made of.
-                void AddBundle(string name, string[] assets, string[] theirAddresses)
-                {
-                    if (groupOf.TryGetValue(name, out AssetGroup other))
-                        throw new ContentDeliveryException(
-                            $"Two bundles would have the name '{name}': {Title(other)} and {Title(group)}. " +
-                            (other == group ? "Give one of the two assets another address." : "Give one of the two groups another bundle name."));
-                    groupOf.Add(name, group);
-                    builds.Add(new AssetBundleBuild { assetBundleName = name, assetNames = assets, addressableNames = theirAddresses });
+                        assetBundleName = name,
+                        assetNames = entries.Select(entry => AssetDatabase.GetAssetPath(entry.Asset)).ToArray(),
+                        addressableNames = entries.Select(entry => entry.Address).ToArray(),
+                    });
+                    foreach (var entry in entries)
+                        addresses.Add(new CatalogBuilder.AddressRecord { Address = entry.Address, Bundle = name, Phase = (int)group.Phase, Labels = entry.Labels?.ToArray() });
                     bundleLocal[name] = group.Distribution == DistributionMode.Local;
                     AddToPack(packMembers, group.Pack, name);
                 }
-            }
         }
 
-        private static string Title(AssetGroup group) => $"one of the group '{group.name}' ({AssetDatabase.GetAssetPath(group)})";
+        /// <summary>
+        /// A sentence for each bundle that would get the name of another one. Unity would make one bundle of the two. Only one of
+        /// their groups could then say whether it ships with the app, and the catalog would name one bundle less than its hash is
+        /// made of, so no app would take it from the server.
+        /// </summary>
+        internal static IEnumerable<string> FindSameNames(IEnumerable<AssetGroup> groups)
+        {
+            // "Forest" and "forest" are the same file on many disks.
+            var groupOf = new Dictionary<string, AssetGroup>(System.StringComparer.OrdinalIgnoreCase);
+            foreach (var group in groups)
+                foreach (var (name, _) in BundlesOf(group))
+                    if (!groupOf.TryGetValue(name, out AssetGroup other))
+                        groupOf.Add(name, group);
+                    else
+                        yield return $"Two bundles would have the name '{name}': {Title(other)} and {Title(group)}. " +
+                                     (other == group ? "Give one of the two assets another address." : "Give one of the two groups another bundle name.");
+
+            string Title(AssetGroup group) => $"one of the group '{group.name}' ({AssetDatabase.GetAssetPath(group)})";
+        }
+
+        // One bundle with all files of the group, or one for each file.
+        private static IEnumerable<(string Name, AssetEntry[] Entries)> BundlesOf(AssetGroup group)
+        {
+            if (group == null || group.Entries == null) yield break;
+
+            string groupBundle = group.ResolveBundleName();
+            AssetEntry[] entries = group.Entries.Where(HasContent).ToArray();
+            if (group.Packing == BundlePackingMode.PackSeparately)
+                foreach (var entry in entries) yield return (PerAssetBundleName(groupBundle, entry.Address), new[] { entry });
+            else if (entries.Length > 0)
+                yield return (groupBundle, entries);
+        }
 
         // Registers a produced bundle as a member of its group's pack (no-op when the group has no pack; deduped).
         private static void AddToPack(Dictionary<string, List<string>> packMembers, string pack, string bundleName)
@@ -233,13 +235,8 @@ namespace PFound.ContentDelivery.Editor
             if (!members.Contains(bundleName)) members.Add(bundleName);
         }
 
-        private static bool TryGetAssetPath(AssetEntry entry, out string path)
-        {
-            path = null;
-            if (entry == null || entry.Asset == null || string.IsNullOrEmpty(entry.Address)) return false;
-            path = AssetDatabase.GetAssetPath(entry.Asset);
-            return !string.IsNullOrEmpty(path);
-        }
+        private static bool HasContent(AssetEntry entry) =>
+            entry != null && entry.Asset && !string.IsNullOrEmpty(entry.Address) && !string.IsNullOrEmpty(AssetDatabase.GetAssetPath(entry.Asset));
 
         /// <summary>Bundle id for a separately-packed asset; shared by the build and the catalog so they agree.</summary>
         public static string PerAssetBundleName(string groupBundle, string address) => groupBundle + "/" + address;

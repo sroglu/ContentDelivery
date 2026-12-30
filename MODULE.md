@@ -267,11 +267,10 @@ immediate-unload use (the default) needs nothing. `ContentCatalogService`-only a
 Create the ScriptableObjects (both under the `PFound/Content Delivery/` create menu; place them
 anywhere under `Assets` — the pipeline finds them via `AssetDatabase`):
 
-- **`AssetGroup`** — one per logical bundle. Set `BundleName` (defaults to the asset file name; two groups with the
-  same one stop the build),
+- **`AssetGroup`** — one per logical bundle. Set `BundleName` (defaults to the asset file name),
   `Distribution` (`Local`/`Remote`), `Packing` (`PackTogether`/`PackSeparately`), `Phase`, an optional
   content-`Pack` id, `ExcludeInProduction`, and the `Entries` (each an asset + stable `Address` +
-  free-form `Labels`).
+  free-form `Labels`). Two groups with one bundle name stop a build that has both.
 - **`CatalogEditorConfig`** — the "how" of a build, centered on the `OfflineBuild` switch (force every
   group into StreamingAssets and strip remote entries). Carries `BuildPlatform`, `Mode`
   (`Development`/`Production` — Production drops `ExcludeInProduction` groups), `GameId`, the shared

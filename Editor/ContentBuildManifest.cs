@@ -87,7 +87,7 @@ namespace PFound.ContentDelivery.Editor
 
         /// <summary>
         /// Inspector self-validation: (0) deleted groups; (1) buildability — every entry in the resolved scope has an
-        /// Asset and a unique, non-empty Address; (2) orphan — a project AssetGroup covered by no set and not
+        /// Asset and a unique, non-empty Address, and every bundle a name of its own; (2) orphan — a project AssetGroup covered by no set and not
         /// AlwaysIncluded never builds; (3) the last build — there is a catalog inside of the app for this platform, and it
         /// holds the resolved scope. An inspector calls this several times in every repaint, so nothing in here logs.
         /// </summary>
@@ -110,7 +110,7 @@ namespace PFound.ContentDelivery.Editor
             }
             var resolved = ResolveGroups(this, Selection, SelectedSetId);
 
-            // 1) Buildability gate: every resolved entry valid + addresses unique across the set.
+            // 1) Buildability gate: every resolved entry valid + addresses and bundle names unique across the set.
             var seenAddr = new HashSet<string>(StringComparer.Ordinal);
             foreach (var g in resolved)
                 foreach (var e in g.Entries)
@@ -120,6 +120,7 @@ namespace PFound.ContentDelivery.Editor
                     if (string.IsNullOrWhiteSpace(e.Address)) yield return AuthoringIssue.Error($"[{where}] empty Address.");
                     else if (!seenAddr.Add(e.Address)) yield return AuthoringIssue.Error($"Duplicate Address '{e.Address}' across the resolved set.");
                 }
+            foreach (string sameName in BundleBuildPipeline.FindSameNames(resolved)) yield return AuthoringIssue.Error(sameName);
 
             // 2) Orphan: project AssetGroups covered by NO set and not AlwaysIncluded → never build.
             var covered = new HashSet<AssetGroup>(Sets.SelectMany(s => s.Groups).Concat(AlwaysIncluded).Where(x => x));
