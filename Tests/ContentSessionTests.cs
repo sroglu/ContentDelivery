@@ -1,5 +1,6 @@
 using System;
 using System.Collections;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
@@ -8,6 +9,7 @@ using System.Reflection;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
+using System.Threading.Tasks;
 using Cysharp.Threading.Tasks;
 using NUnit.Framework;
 using UnityEditor;
@@ -16,6 +18,7 @@ using UnityEngine;
 using UnityEngine.TestTools;
 using PFound.ContentDelivery.Core;
 using PFound.ContentDelivery.Editor;
+using PFound.ContentDelivery.Transport;
 using Debug = UnityEngine.Debug;
 using Object = UnityEngine.Object;
 
@@ -236,6 +239,38 @@ namespace PFound.ContentDelivery.Tests
             StringAssert.Contains(saying, outcome.Message);
         }
 
+        /// <summary>
+        /// Parts that an app can bring itself. They do what those of the module do, and note that somebody has asked them. A hash
+        /// is made beside the main thread.
+        /// </summary>
+        private sealed class OwnParts : IDownloadTransport, IContentHasher, IDiskSpace
+        {
+            private readonly IDownloadTransport _transport = new UnityWebRequestTransport();
+            private readonly IContentHasher _hasher = new XxHash3ContentHasher();
+            private readonly IDiskSpace _disk = new DeviceDiskSpace();
+            private readonly ConcurrentDictionary<string, bool> _asked = new ConcurrentDictionary<string, bool>();
+
+            public string TakeAsked()
+            {
+                string asked = string.Join(" ", _asked.Keys.OrderBy(part => part, StringComparer.Ordinal));
+                _asked.Clear();
+                return asked;
+            }
+
+            private T Note<T>(string part, T answer)
+            {
+                _asked[part] = true;
+                return answer;
+            }
+
+            public Task<byte[]> DownloadBytesAsync(string url, CancellationToken stop) => Note("transport", _transport.DownloadBytesAsync(url, stop));
+            public Task DownloadToFileAsync(string url, string path, CancellationToken stop) => Note("transport", _transport.DownloadToFileAsync(url, path, stop));
+            public string Compute(byte[] data) => Note("hasher", _hasher.Compute(data));
+            public string ComputeFile(string path) => Note("hasher", _hasher.ComputeFile(path));
+            public bool Verify(byte[] data, string expectedHash) => Note("hasher", _hasher.Verify(data, expectedHash));
+            public bool TryGetFree(string folder, out long bytes) => Note("disk", _disk.TryGetFree(folder, out bytes));
+        }
+
         /// <summary>A loading page. Its bar must never go back.</summary>
         private sealed class Page : IProgress<float>
         {
@@ -336,6 +371,37 @@ namespace PFound.ContentDelivery.Tests
             StringAssert.StartsWith(Uri.EscapeUriString(Application.productName) + "/", _server.TakeAsked().Single());
         });
 
+        [UnityTest]
+        public IEnumerator AnotherPlatform_HasFoldersOfItsOwn() => UniTask.ToCoroutine(async () =>
+        {
+            using (PutContentOfTheGameAside())
+            {
+                CopyFiles(_first.App, ContentPlatform.GetEmbeddedAssetBundlePath("Elsewhere"));
+                (_options.AppFolder, _options.PlatformFolder) = (null, "Elsewhere");
+                AssertOutcome(UpdateResult.NoAnswer, "404", await StartAsync());
+                StringAssert.StartsWith(AssetBundleLayout.PlatformSubPath("Elsewhere") + "/", _server.TakeAsked().Single());
+                Assert.AreEqual("forest1 lake1 sea1", await OnTheScreen(), "inside of the app too");
+                await EndAsync();
+            }
+        });
+
+        [UnityTest]
+        public IEnumerator ThePartsOfTheApp_AreAskedForAllThatComes() => UniTask.ToCoroutine(async () =>
+        {
+            Name(_second);
+            var own = new OwnParts();
+            (_options.Transport, _options.Hasher, _options.DiskSpace) = (own, own, own);
+            await StartAsync();
+            Assert.AreEqual("disk hasher transport", own.TakeAsked(), "for new content");
+
+            string lake = Path.Combine(_options.DownloadsFolder, FileOf("lake2"));
+            File.WriteAllBytes(lake, new byte[new FileInfo(lake).Length]);
+            using (new HeardInTheLog()) Assert.AreEqual("nothing", await WordAsync("lake"));
+            own.TakeAsked();
+            Assert.AreEqual("lake2", await WordAsync("lake"));
+            Assert.AreEqual("disk hasher transport", own.TakeAsked(), "and for a bundle that comes again while the app runs");
+        });
+
         // ----- a start with trouble -----
 
         [UnityTest]
@@ -358,8 +424,11 @@ namespace PFound.ContentDelivery.Tests
             _line = NetworkReachability.ReachableViaLocalAreaNetwork;
             await AssertOpens(UpdateResult.NoAnswer, "remote-catalog-pointer-9.9.txt");
             Assert.AreEqual("remote-catalog-pointer-9.9.txt", Asked(), "nobody has published for this version");
-            _options.Origin = "";
-            await AssertOpens(UpdateResult.NotAsked, "no server");
+            foreach (string nobody in new[] { null, "" })
+            {
+                _options.Origin = nobody;
+                await AssertOpens(UpdateResult.NotAsked, "no server");
+            }
             _options.Origin = _server.Url;
             _server.Dispose();
             await AssertOpens(UpdateResult.NoAnswer, "failed");
@@ -562,8 +631,12 @@ namespace PFound.ContentDelivery.Tests
             Assert.AreEqual("forest1 lake1 sea1", await OnTheScreen());
         });
 
+        // When the game gives the content up: nobody has needed the damaged file yet, a load has failed because of it, or the load
+        // after that has fetched it again.
+        public enum Damage { Unseen, Seen, Repaired }
+
         [UnityTest]
-        public IEnumerator ADamagedDownload_IsNotTheFaultOfItsContent([Values] bool hasComeAgain) => UniTask.ToCoroutine(async () =>
+        public IEnumerator ADamagedDownload_IsNotTheFaultOfItsContent([Values] Damage damage) => UniTask.ToCoroutine(async () =>
         {
             Name(_second);
             await StartAsync();
@@ -575,10 +648,13 @@ namespace PFound.ContentDelivery.Tests
             Asked();
             using (var log = new HeardInTheLog())
             {
-                Assert.AreEqual("nothing", await WordAsync("lake"));
-                Assert.IsTrue(log.Texts.Any(text => text.Contains("has wrong bytes and is deleted")), string.Join("\n", log.Texts));
+                if (damage != Damage.Unseen)
+                {
+                    Assert.AreEqual("nothing", await WordAsync("lake"));
+                    Assert.IsTrue(log.Texts.Any(text => text.Contains("has wrong bytes and is deleted")), string.Join("\n", log.Texts));
+                }
                 _line = NetworkReachability.ReachableViaCarrierDataNetwork; // the switch for mobile data is only about new content
-                if (hasComeAgain) Assert.AreEqual("lake2 lake2", await WordAsync("lake") + " " + Asked(), "the next one who needs it has fetched it");
+                if (damage == Damage.Repaired) Assert.AreEqual("lake2 lake2", await WordAsync("lake") + " " + Asked(), "the next one who needs it has fetched it");
                 _line = NetworkReachability.ReachableViaLocalAreaNetwork;
                 Assert.IsTrue(await _session.UseContentOfTheAppAsync());
                 StringAssert.Contains("A file on this device was to blame.", log.Texts.Last());
@@ -587,9 +663,38 @@ namespace PFound.ContentDelivery.Tests
 
             Asked();
             await StartAsync();
-            Assert.AreEqual(hasComeAgain ? "pointer" : "pointer b2 lake2", Asked(), "only this file");
+            Assert.AreEqual(damage == Damage.Repaired ? "pointer" : "pointer b2 lake2", Asked(), "only this file");
             Assert.AreEqual("forest1 lake2 sea1", await OnTheScreen(), "it gets another start");
         });
+
+        [UnityTest]
+        public IEnumerator ABundleThatDoesNotOpen_ThoughItsFileIsWhole_IsTheFaultOfItsContent() => UniTask.ToCoroutine(async () =>
+        {
+            Name(_second);
+            await StartAsync();
+            var other = AssetBundle.LoadFromFile(Path.Combine(_options.DownloadsFolder, FileOf("lake2"))); // Unity opens nothing twice
+            using (var log = new HeardInTheLog())
+            {
+                Assert.AreEqual("nothing", await WordAsync("lake"));
+                Assert.IsTrue(await _session.UseContentOfTheAppAsync());
+                StringAssert.Contains("Its files are whole.", log.Texts.Last());
+            }
+            other.Unload(true);
+            AssertOutcome(UpdateResult.KnownAsBad, _second.Name, await StartAsync());
+        });
+
+        private static async UniTask AssertRefused(string saying, Func<UniTask> change)
+        {
+            try
+            {
+                await change();
+                Assert.Fail("it is not refused, but: " + saying);
+            }
+            catch (InvalidOperationException error)
+            {
+                StringAssert.Contains(saying, error.Message);
+            }
+        }
 
         [UnityTest]
         public IEnumerator WhenAChangeIsRefused_NothingHasHappened() => UniTask.ToCoroutine(async () =>
@@ -598,18 +703,10 @@ namespace PFound.ContentDelivery.Tests
             await StartAsync();
             var source = AssetManager.Sources.OfType<RemoteBundleAssetSource>().Single();
             var ticket = await source.AcquireSceneBundleAsync("meadow");
-            foreach (var change in new Func<UniTask>[] { async () => await _session.UseContentOfTheAppAsync(), _session.CloseAsync })
-            {
-                try
-                {
-                    await change();
-                    Assert.Fail("a scene is in use");
-                }
-                catch (InvalidOperationException error)
-                {
-                    StringAssert.Contains("A scene out of the bundle 'meadow' is still in use", error.Message);
-                }
-            }
+            const string Reason = "A scene out of the bundle 'meadow' is still in use";
+            await AssertRefused(Reason, async () => await _session.UseContentOfTheAppAsync());
+            await AssertRefused(Reason, async () => await _session.UseContentOfTheAppAsync()); // not "it is just changing"
+            await AssertRefused(Reason, _session.CloseAsync);
             Assert.AreEqual("forest1 lake2 sea1", await OnTheScreen());
             Assert.AreEqual(_second.Name, _session.CatalogFileName);
 
@@ -747,12 +844,7 @@ namespace PFound.ContentDelivery.Tests
             _isRunning = true;
             await _session.UpdateAsync();
             Assert.Throws<InvalidOperationException>(_session.Works, "nobody has seen anything of it yet");
-            try
-            {
-                await _session.UseContentOfTheAppAsync();
-                Assert.Fail("nobody has used it yet");
-            }
-            catch (InvalidOperationException) { }
+            await AssertRefused("has not begun", async () => await _session.UseContentOfTheAppAsync());
             int sources = AssetManager.Sources.Count;
             Assert.IsTrue(_session.Use());
             Assert.Throws<InvalidOperationException>(() => _session.Use(), "a session takes one content, once");
