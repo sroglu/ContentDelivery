@@ -124,6 +124,8 @@ namespace PFound.ContentDelivery.Core.Tests
                 Run("SharedLoads: an unused thing waits for its closing and can be asked for again", () => SharedLoads_ClosedLater());
                 Run("SharedLoads: a load that fails is told once, before those who wait hear of it", () => SharedLoads_FailureIsToldOnce());
                 Run("SharedLoads: what was cancelled or is not waited for any more has not failed", () => SharedLoads_NoFailure());
+                Run("GrowingPause: what happens in every frame is told ever more seldom, and each word counts the silent ones", () => GrowingPause_EveryFrame());
+                Run("GrowingPause: each key has its own, and a new trouble is told at once", () => GrowingPause_Forgets());
             }
             finally
             {
@@ -2593,6 +2595,43 @@ namespace PFound.ContentDelivery.Core.Tests
             slow.Take("b");
             slow.Fails(new IOException("the line broke"));
             AssertEqual(1, slow.Failures.Count, "one of the two still waits");
+        }
+
+        private static void GrowingPause_EveryFrame()
+        {
+            var pause = new GrowingPause<string>();
+            var told = new List<int>();
+            int silentInAll = 0;
+            const int framesPerSecond = 32; // a power of two, so that the times are exact
+            for (int frame = 0; frame <= 200 * framesPerSecond; frame++)
+            {
+                if (!pause.IsOver("pack", (double)frame / framesPerSecond, out int silent)) continue;
+                told.Add(frame / framesPerSecond);
+                silentInAll += silent;
+            }
+            AssertEqual("0, 1, 3, 7, 15, 31, 63, 123, 183", string.Join(", ", told), "the seconds in which it was told");
+            AssertEqual(183 * framesPerSecond - 8, silentInAll, "every other time was counted, up to the last word");
+        }
+
+        private static void GrowingPause_Forgets()
+        {
+            var pause = new GrowingPause<string>();
+            Assert(pause.IsOver("a", 100, out _), "the first time");
+            Assert(!pause.IsOver("a", 100, out _), "in the same moment");
+            Assert(pause.IsOver("b", 100, out _), "another one has nothing to do with it");
+            Assert(pause.IsOver("a", 101, out int silent), "somebody tries again a second later");
+            AssertEqual(1, silent, "one time was silent");
+            Assert(!pause.IsOver("a", 102, out _), "the pause is longer now");
+            Assert(pause.IsOver("a", 103, out silent), "two seconds");
+            AssertEqual(1, silent, "it counts from the last word on");
+
+            pause.Forget("a");
+            Assert(pause.IsOver("a", 103, out silent), "it had worked, so this is a new trouble");
+            AssertEqual(0, silent, "which was never silent");
+            Assert(!pause.IsOver("a", 103.5, out _), "and has a pause of its own");
+            Assert(pause.IsOver("a", 104, out _), "which begins with one second again");
+            pause.Clear();
+            Assert(pause.IsOver("a", 104, out _) && pause.IsOver("b", 104, out _), "nothing is left of any of them");
         }
 
         private static void SpeedMeter_DirectTransitions()

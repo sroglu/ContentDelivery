@@ -45,6 +45,7 @@ namespace PFound.ContentDelivery
         // The type that a running load asks for.
         private static readonly Dictionary<AssetAddress, System.Type> s_loadingAs = new Dictionary<AssetAddress, System.Type>();
         private static readonly Dictionary<int, InstanceRef> s_instances = new Dictionary<int, InstanceRef>();
+        private static readonly FailureLog<AssetAddress> s_failures = new FailureLog<AssetAddress>();
 
         // Deferred unload: when > 0, an entry whose ref-count reaches zero is kept resident for that many frames
         // (a re-load within the window revives it) before its source is released — the configurable alternative to
@@ -226,6 +227,7 @@ namespace PFound.ContentDelivery
             s_sources.Clear();
             RegisterSource(new ResourcesAssetSource(), AssetSourcePlace.Fallback);
             s_deferredUnloads.Clear();
+            s_failures.Clear();
             LoadFailed = (_, _) => { };
         }
 
@@ -299,7 +301,9 @@ namespace PFound.ContentDelivery
                 {
                     asked.Add(source);
                     var asset = await source.LoadAsync<T>(address);
-                    if (asset != null) return new LoadedAsset(asset, source);
+                    if (asset == null) continue;
+                    s_failures.Forget(address);
+                    return new LoadedAsset(asset, source);
                 }
                 return null;
             }
@@ -312,9 +316,13 @@ namespace PFound.ContentDelivery
         // Here every load ends that has failed, once for all who wait for it.
         private static void OnLoadFailed<T>(AssetAddress address, System.Exception reason)
         {
-            // Who waits for the task of a handle never sees the error, only that there is no asset. So the reason (a 404, a wrong
-            // hash, a broken line) is said here.
-            if (reason != null) Debug.LogError($"[ContentDelivery] Load failed for '{address.Value}' as {typeof(T).Name}: {reason}");
+            // Who waits for the task of a handle never sees the error, only that there is no asset. So the reason is said here.
+            // A bundle that did not come has told its story itself, and that is long: many assets can need it.
+            if (reason != null)
+            {
+                s_failures.Tell(address, () => $"Load failed for '{address.Value}' as {typeof(T).Name}: " +
+                    (reason.Data[LoadedBundleRegistry.MissingBundle] is string bundle ? $"the bundle '{bundle}' did not come." : reason.ToString()));
+            }
 
             foreach (System.Action<AssetAddress, System.Exception> listener in LoadFailed.GetInvocationList())
             {

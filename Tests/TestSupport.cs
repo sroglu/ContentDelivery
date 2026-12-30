@@ -1,6 +1,7 @@
 using System.Collections.Generic;
 using Cysharp.Threading.Tasks;
 using UnityEngine;
+using UnityEngine.TestTools;
 using PFound.ContentDelivery.Core;
 
 namespace PFound.ContentDelivery.Tests
@@ -42,6 +43,36 @@ namespace PFound.ContentDelivery.Tests
             asset.name = address;
             Map[address] = asset;
             return asset;
+        }
+    }
+
+    /// <summary>
+    /// Every warning and error in the log until it is disposed. None of them fails the test: it has to look at them itself.
+    /// </summary>
+    internal sealed class HeardInTheLog : System.IDisposable
+    {
+        public readonly List<string> Texts = new List<string>();
+        public readonly List<string> Stacks = new List<string>();
+        public readonly List<LogType> Types = new List<LogType>();
+
+        public HeardInTheLog()
+        {
+            LogAssert.ignoreFailingMessages = true;
+            Application.logMessageReceived += Hear;
+        }
+
+        public void Dispose()
+        {
+            Application.logMessageReceived -= Hear;
+            LogAssert.ignoreFailingMessages = false;
+        }
+
+        private void Hear(string text, string stack, LogType type)
+        {
+            if (type == LogType.Log) return;
+            Texts.Add(text);
+            Stacks.Add(stack);
+            Types.Add(type);
         }
     }
 

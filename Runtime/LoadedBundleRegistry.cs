@@ -16,6 +16,12 @@ namespace PFound.ContentDelivery
     /// </summary>
     internal sealed class LoadedBundleRegistry
     {
+        /// <summary>
+        /// The error of a bundle that did not come has the name of the bundle under this key (<see cref="System.Exception.Data"/>),
+        /// so that the assets that need it do not have to tell its whole story again: that is in the log.
+        /// </summary>
+        public const string MissingBundle = "ContentDelivery.MissingBundle";
+
         private sealed class OpenBundle
         {
             public readonly AssetBundle Bundle;
@@ -54,6 +60,7 @@ namespace PFound.ContentDelivery
             {
                 if (open.Bundle != null) open.Bundle.Unload(false);
             });
+        private readonly FailureLog<string> _failures = new FailureLog<string>();
 
         public LoadedBundleRegistry(BundleProvisioner provisioner) { _provisioner = provisioner; }
 
@@ -67,7 +74,8 @@ namespace PFound.ContentDelivery
             try
             {
                 foreach (var bundle in closure)
-                    open.Primary = (await _bundles.Take(bundle.Hash, open, () => OpenAsync(bundle)).GetAsync()).Bundle;
+                    open.Primary = (await _bundles.Take(
+                        bundle.Hash, open, () => OpenAsync(bundle), reason => OnMissing(bundle, reason)).GetAsync()).Bundle;
                 return open;
             }
             catch
@@ -99,11 +107,23 @@ namespace PFound.ContentDelivery
                 await request.ToUniTask();
                 opened = request.assetBundle;
             }
-            if (opened != null) return new OpenBundle(opened, bundle.Name, sizeOnDisk);
+            if (opened != null)
+            {
+                _failures.Forget(bundle.Hash);
+                return new OpenBundle(opened, bundle.Name, sizeOnDisk);
+            }
 
             // Unity gives no exception, only a null, which would show up somewhere else.
             var (retryable, why) = await _provisioner.DeleteDamagedAsync(bundle);
             throw new ContentDeliveryException($"Unity cannot open the bundle '{bundle.Name}' at '{path}'. {why}", retryable);
+        }
+
+        // Here every bundle ends that did not come, once for all who need it.
+        private void OnMissing(CatalogBundle bundle, System.Exception reason)
+        {
+            reason.Data[MissingBundle] = bundle.Name;
+            _failures.Tell(bundle.Hash, () =>
+                $"The bundle '{bundle.Name}' did not come. Its place on this device is '{_provisioner.GetCachePath(bundle)}'. {reason}");
         }
 
         /// <summary>Snapshots every resident bundle into detached <see cref="BundleMemoryRow"/>s for the report.</summary>

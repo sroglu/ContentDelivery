@@ -76,7 +76,7 @@ namespace PFound.ContentDelivery.Tests
         {
             AssetManager.RegisterSource(new ThrowingAssetSource());
             // Who awaits the task sees no error, so the reason has to be in the log.
-            LogAssert.Expect(LogType.Error, new Regex("Load failed for 'boom' as TestAsset: .*source failure for boom"));
+            LogAssert.Expect(LogType.Error, new Regex("Load failed for 'boom' as TestAsset: .*InvalidOperationException: source failure for boom.*\n.* at .*ThrowingAssetSource"));
 
             var handle = AssetManager.LoadAssetAsync<TestAsset>("boom");
             await handle.Task; // the bridge completes on the terminal state without throwing

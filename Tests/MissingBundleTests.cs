@@ -1,0 +1,112 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using Cysharp.Threading.Tasks;
+using NUnit.Framework;
+using UnityEngine;
+using UnityEngine.TestTools;
+using PFound.ContentDelivery.Core;
+using PFound.ContentDelivery.Transport;
+
+namespace PFound.ContentDelivery.Tests
+{
+    /// <summary>
+    /// A bundle does not come and many assets need it: what the game hears, and what is in the log. That is counted, because it
+    /// is written on the main thread and a player pays for it.
+    /// </summary>
+    public sealed class MissingBundleTests
+    {
+        private const string Hash = "0123456789abcdef";
+        private static readonly string[] Addresses = Enumerable.Range(0, 120).Select(i => $"camping/props/thing_{i}").ToArray();
+
+        private string _root;
+        private readonly List<(string Address, Exception Reason)> _failed = new List<(string, Exception)>();
+
+        [SetUp]
+        public void Begin()
+        {
+            _root = Path.Combine(Application.temporaryCachePath, "pf_cd_missing_" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(_root);
+            _failed.Clear();
+            AssetManager.ResetForTests();
+            AssetManager.LoadFailed += (address, reason) => _failed.Add((address.Value, reason));
+        }
+
+        [TearDown]
+        public void End()
+        {
+            AssetManager.ResetForTests();
+            Directory.Delete(_root, true);
+        }
+
+        private string Server => new Uri(Path.Combine(_root, "server")).AbsoluteUri; // there is nothing in it
+        private string CachedFile => Path.Combine(_root, "cache", Hash);
+
+        // All addresses lie in one bundle, which does not come: it is missing on the server, or the device has no room for it.
+        // Without room each load fails at once, before the next one is asked for.
+        private void RegisterSource(bool hasRoom)
+        {
+            var catalog = new Catalog(
+                new[] { new CatalogBundle { Name = "core", Hash = Hash, SizeBytes = 1000, Dependencies = Array.Empty<string>() } },
+                Addresses.Select(a => new CatalogAsset { Address = a, Bundle = "core", AssetName = a }).ToArray());
+            AssetManager.RegisterSource(new RemoteBundleAssetSource(catalog, new UnityWebRequestTransport(), Path.Combine(_root, "cache"), Server,
+                diskSpace: new FakeDiskSpace { Free = hasRoom ? 1 << 30 : 10 }));
+        }
+
+        private static async UniTask Ask(params string[] addresses)
+        {
+            var handles = addresses.Select(a => AssetManager.LoadAssetAsync<GameObject>(a)).ToArray();
+            await UniTask.WhenAll(handles.Select(h => h.Task));
+            Assert.IsTrue(handles.All(h => h.Status == AssetLoadingStatus.Failed));
+        }
+
+        private static string LineOf(string address) => $"[ContentDelivery] Load failed for '{address}' as GameObject: the bundle 'core' did not come.";
+
+        [UnityTest]
+        public IEnumerator IsToldOnceWithItsStory_AndEachAddressInOneShortLine([Values] bool hasRoom) => UniTask.ToCoroutine(async () =>
+        {
+            RegisterSource(hasRoom);
+            using var log = new HeardInTheLog();
+            await Ask(Addresses.Concat(Addresses).ToArray()); // 240 requests
+
+            string story = log.Texts[0];
+            StringAssert.StartsWith("[ContentDelivery] The bundle 'core' did not come.", story, "the first one, before all that need it");
+            string firstLine = story.Split('\n')[0]; // more is not seen in a console or by a test of a game
+            StringAssert.Contains($"'{CachedFile}'", firstLine, "the place on the device");
+            StringAssert.Contains(hasRoom ? $"'{Server}/{Hash}'" : "needs 1000 bytes, and only 10 are free", firstLine);
+            if (hasRoom) StringAssert.Contains("404", firstLine, "the last error");
+
+            CollectionAssert.AreEqual(Addresses.Select(LineOf), log.Texts.Skip(1), "each address once, in one line");
+            Assert.IsTrue(log.Types.All(type => type == LogType.Error));
+            Assert.IsTrue(log.Stacks.All(stack => stack == ""), "a stack is longer than all the rest");
+            int letters = log.Texts.Sum(text => text.Length);
+            Debug.Log($"[ContentDelivery] {log.Texts.Count} messages with {letters} letters, {story.Length} of them for the bundle.");
+            Assert.Less(letters, 30000);
+
+            CollectionAssert.AreEquivalent(hasRoom ? Addresses : Addresses.Concat(Addresses), _failed.Select(f => f.Address), "one event for each load");
+            Assert.AreEqual(hasRoom ? typeof(RetryCountExceededException) : typeof(NotEnoughDiskCapacityException), _failed[0].Reason.GetType(), "a game can tell them apart");
+        });
+
+        [UnityTest]
+        public IEnumerator AskedForAgainAndAgain_IsToldAgainAfterAPause() => UniTask.ToCoroutine(async () =>
+        {
+            RegisterSource(hasRoom: false);
+            using var log = new HeardInTheLog();
+            await Ask(Addresses[0]);
+            Assert.AreEqual(2, log.Texts.Count, "the bundle and the address");
+            await Ask(Addresses[0], Addresses[0]);
+            Assert.AreEqual(2, log.Texts.Count, "nothing new");
+            await Ask(Addresses[1]);
+            CollectionAssert.AreEqual(new[] { LineOf(Addresses[1]) }, log.Texts.Skip(2), "another address that needs it has a word of its own");
+
+            await UniTask.WaitForSeconds(1.1f, ignoreTimeScale: true);
+            await Ask(Addresses[0]);
+            Assert.AreEqual(5, log.Texts.Count, "somebody tries again a little later, and hears of both again");
+            StringAssert.EndsWith(" (+3 since this was last said)", log.Texts[3].Split('\n')[0], "the bundle, in the line that a console shows");
+            Assert.AreEqual(LineOf(Addresses[0]) + " (+2 since this was last said)", log.Texts[4]);
+            Assert.AreEqual(5, _failed.Count, "the event leaves nothing out");
+        });
+    }
+}
