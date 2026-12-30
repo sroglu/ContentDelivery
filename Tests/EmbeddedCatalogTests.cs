@@ -17,6 +17,7 @@ namespace PFound.ContentDelivery.Tests
     /// The catalog inside of the app. The reader finds it as a file, and as the URL it is inside of an Android package;
     /// whatever is broken is "not found" with the path and never an exception. The resolver opens the app with it when the
     /// server does not help. Which catalog is the right one is decided in the core and tested there.
+    /// An app can also name a catalog of the server itself, and that one is checked in the same way.
     /// </summary>
     public sealed class EmbeddedCatalogTests
     {
@@ -35,6 +36,9 @@ namespace PFound.ContentDelivery.Tests
         [TearDown]
         public void TearDown()
         {
+            // The start of an app registers its source and the hook for atlases, and both would stay for the other tests.
+            AssetManager.ResetForTests();
+            SpriteAtlasBinder.Disable();
             if (Directory.Exists(_folder)) Directory.Delete(_folder, true);
         }
 
@@ -259,6 +263,31 @@ namespace PFound.ContentDelivery.Tests
                 Assert.AreEqual(CatalogSource.Embedded, result.Source, page);
                 Assert.IsFalse(Directory.Exists(Cache), "nothing is kept");
             }
+        });
+
+        [UnityTest]
+        public IEnumerator AStartThatNamesItsCatalog_OpensOnlyOneThatWasBuilt() => UniTask.ToCoroutine(async () =>
+        {
+            using var server = new TestServer();
+            string folder = server.Url + ServerFolder, built = Publish(server, build: 2);
+            UniTask<RemoteBundleAssetSource> Start(string catalog) => ContentDeliveryBootstrap.InitializeAsync(folder, folder + catalog, Cache);
+            async UniTask AssertRefused(string catalog, string why)
+            {
+                try { await Start(catalog); }
+                catch (ContentDeliveryException error)
+                {
+                    StringAssert.Contains(why, error.Message);
+                    return;
+                }
+                Assert.Fail(catalog + " was opened");
+            }
+
+            Assert.IsNotNull(await Start(built + "?token=1"), "what stands behind the file is no part of its name");
+
+            server.Put(ServerFolder + built, CatalogBytes());
+            await AssertRefused(built, "other bytes than its name says");
+            server.Put(ServerFolder + "catalog.json", Encoding.UTF8.GetBytes("{\"error\":\"please log in\"}")); // the Wi-Fi of a hotel
+            await AssertRefused("catalog.json", "names no bundle");
         });
 
         [UnityTest]

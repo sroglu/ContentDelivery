@@ -469,13 +469,13 @@ writes it there. A pointer with a path (`../save.dat`) counts as one that names 
 The app says how long its start waits for the pointer and then for the catalog: `ContentServiceOptions.PointerTimeLimit`
 and `CatalogTimeLimit`, 10 seconds each without a value. With a limit of nothing or less the server is not asked.
 
-A catalog from the server or the cache opens only when it is the one that was built. The hash in its name is of all
-its bytes, and its `ContentHash` is of the bundles it names. One without a single bundle is no catalog: the Wi-Fi of a
-hotel answers every question with a page of its own, also in JSON. A damaged download counts as no answer and is never
-kept. The copy in the cache only saves a download, and it gets its name when all of it is written. A damaged copy is
-fetched again in the same start, and when the new one cannot be written (a full disk), the catalog opens all the
-same. Both are a warning. A damaged catalog inside of the app counts as "not there". Every miss inside of the app is
-a warning with the path.
+A catalog from the server or the cache opens only when it is the one that was built, also one that the app names itself
+(`InitializeAsync` with a `catalogUrl`). The hash in its name is of all its bytes, and its `ContentHash` is of the
+bundles it names. One without a single bundle is no catalog: the Wi-Fi of a hotel answers every question with a page of
+its own, also in JSON. A damaged download counts as no answer and is never kept. The copy in the cache only saves a
+download, and it gets its name when all of it is written. A damaged copy is fetched again in the same start, and when
+the new one cannot be written (a full disk), the catalog opens all the same. Both are a warning. A damaged catalog
+inside of the app counts as "not there". Every miss inside of the app is a warning with the path.
 
 ### 3. Initialize once at startup
 

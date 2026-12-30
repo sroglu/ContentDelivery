@@ -1,4 +1,5 @@
 using System;
+using System.IO;
 using System.Threading;
 using Cysharp.Threading.Tasks;
 using PFound.ContentDelivery.Core;
@@ -53,7 +54,9 @@ namespace PFound.ContentDelivery
         /// inside is opened there, also when another catalog names it.
         /// </summary>
         /// <param name="remoteBaseUrl">The folder of the bundles on the server; empty = there is no server.</param>
-        /// <param name="catalogUrl">Catalog location; null = the catalog shipped in StreamingAssets.</param>
+        /// <param name="catalogUrl">
+        /// Catalog location; null = the catalog shipped in StreamingAssets. It is checked like one that the server names.
+        /// </param>
         /// <param name="cacheDirectory">Where the downloads lie; null = <see cref="ContentPlatform.DownloadsFolder"/>.</param>
         /// <param name="transport">Download transport; null = <see cref="DefaultTransport"/>.</param>
         /// <param name="hasher">Content hasher; null = xxHash3. MUST match the hasher the catalog was built with.</param>
@@ -75,7 +78,8 @@ namespace PFound.ContentDelivery
             if (catalogUrl != null)
             {
                 byte[] bytes = await options.Transport.DownloadBytesAsync(catalogUrl).AsUniTask();
-                catalog = CatalogCodec.Decode(bytes, CatalogJson.ParseUtf8);
+                string fileName = Path.GetFileName(new Uri(catalogUrl).AbsolutePath); // without a '?token=...'
+                catalog = CatalogCodec.DecodeChecked(bytes, fileName, options.Hasher, CatalogJson.ParseUtf8);
             }
             else
             {
