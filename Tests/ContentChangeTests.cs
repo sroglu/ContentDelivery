@@ -158,6 +158,29 @@ namespace PFound.ContentDelivery.Tests
             second.Unload(true);
         }
 
+        // After a refusal the file is looked at, which can take a while. Here a download of the same file holds it up.
+        [UnityTest]
+        public IEnumerator ARefusedBundle_IsTriedAtOnce_WhenTheOneInItsWayWasClosedMeanwhile() => UniTask.ToCoroutine(async () =>
+        {
+            string cache = FreshCache();
+            var source = Open(_blue, cache);
+            await source.PreloadAsync(AssetPhase.Deferred);
+            var inItsWay = AssetBundle.LoadFromFile(_red.FileOf("core"));
+            using var log = new HeardInTheLog();
+            var refused = ErrorOf(source.LoadAsync<Sprite>("hero"));
+            File.Delete(Path.Combine(cache, Path.GetFileName(_blue.FileOf("core"))));
+            var server = new SlowServer();
+            var download = Open(_blue, cache, server).PreloadAsync(AssetPhase.Deferred);
+            await UniTask.WaitUntil(() => log.Texts.Count > 0);
+            await UniTask.DelayFrame(5); // Unity has said no, and now the look waits for the download
+
+            inItsWay.Unload(true);
+            server.Answer();
+            await download;
+            StringAssert.Contains("has the right bytes and stays", (await refused).Message);
+            Assert.AreEqual(Color.blue, ColorOf(await source.LoadAsync<Sprite>("hero")), "nothing is in its way any more");
+        });
+
         // ----- closing a source -----
 
         [UnityTest]

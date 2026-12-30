@@ -138,9 +138,10 @@ namespace PFound.ContentDelivery
             }
 
             // Unity gives no exception, only a null, which would show up somewhere else.
+            var open = new List<AssetBundle>(AssetBundle.GetAllLoadedAssetBundles()); // one can be closed during the look at the file
             var (retryable, why) = await _provisioner.DeleteDamagedAsync(bundle);
             string error = $"Unity cannot open the bundle '{bundle.Name}' at '{path}'. {why}";
-            if (!retryable) _refused.Add(bundle.Hash, (error, new List<AssetBundle>(AssetBundle.GetAllLoadedAssetBundles())));
+            if (!retryable) _refused.Add(bundle.Hash, (error, open));
             throw new ContentDeliveryException(error, retryable);
         }
 
