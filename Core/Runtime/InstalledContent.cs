@@ -26,6 +26,9 @@ namespace PFound.ContentDelivery.Core
 
         /// <summary>It is made for another version of the app and is ignored.</summary>
         ForAnotherApp,
+
+        /// <summary>This is not the name of a catalog, or the name of an unfinished one. It is ignored.</summary>
+        NoCatalog,
     }
 
     /// <summary>
@@ -143,6 +146,7 @@ namespace PFound.ContentDelivery.Core
 
             var named = CatalogNameVersion.Parse(catalog);
             bool isInTheApp = catalog == _note.CatalogInTheApp; // it fits and it works, whatever its name looks like
+            if (!isInTheApp && !DownloadedFiles.IsKnownAsCatalog(catalog)) return ContentVerdict.NoCatalog;
             if (!isInTheApp && _note.IsBad(catalog)) return ContentVerdict.KnownAsBad;
             if (!isInTheApp && IsForAnotherApp(named)) return ContentVerdict.ForAnotherApp;
 
@@ -457,6 +461,12 @@ namespace PFound.ContentDelivery.Core
                 return false; // damaged, whatever the decoder says about it
             }
         }
+
+        /// <summary>
+        /// Whether <see cref="KeepOnly"/> takes a file with this name for a catalog. With another name it would never be deleted,
+        /// or while it is in use, as something unfinished.
+        /// </summary>
+        public static bool IsKnownAsCatalog(string file) => IsCatalog(file) && WithoutLeftoverEnding(file) == file;
 
         private static bool IsCatalog(string name) => name.StartsWith("catalog", StringComparison.Ordinal);
 

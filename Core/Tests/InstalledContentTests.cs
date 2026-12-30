@@ -34,6 +34,7 @@ namespace PFound.ContentDelivery.Core.Tests
             Program.Run("InstalledContent: there is room again in the same start, and nothing false is noted and nothing lost", Begin_RoomAgain);
             Program.Run("InstalledContent: every answer to a name of the server", Judge_EveryAnswer);
             Program.Run("InstalledContent: a name is compared with the version of the app, however that is written", Judge_Versions);
+            Program.Run("InstalledContent: only what the clean-up knows as a catalog is ever loaded", Judge_OddNames);
             Program.Run("InstalledContent: the server goes back, to each place in the line and to what is not known", Judge_GoesBack);
             Program.Run("InstalledContent: what the server takes back while it runs does not become good", Judge_WhileItRuns);
             Program.Run("InstalledContent: what is ready is taken at once, after the beginning at the next start", Ready_NowOrNext);
@@ -728,6 +729,40 @@ namespace PFound.ContentDelivery.Core.Tests
             // What is inside of the app belongs to it, whatever its name says.
             var odd = new Tablet { AppVersion = "2.0" };
             AssertEqual(ContentVerdict.NothingNew, odd.Open().Judge(odd.InTheApp.Name), "made for 1.0 and shipped with 2.0");
+        }
+
+        private static void Judge_OddNames()
+        {
+            // The pointer of the server names a file and no path, more is not known about it. Whatever it is: what a start takes
+            // stays as long as it is needed, and what does not work goes.
+            foreach (string name in new[]
+            {
+                "catalog_camp_v1.0_b7_prod_70.lzma.part", "catalog_camp_v1.0_b7_prod_70.lzma.tmp", "catalog_camp_v1.0_b7_prod_70.lzma.part.tmp",
+                "CATALOG_CAMP_V1.0_B7.LZMA", "x", HashOf("sea"), NoteFile.FileName, UnfinishedFile.NameOf(NoteFile.FileName),
+                "catalog", "catalog.json", "catalog_kampçı_v1.0_b7_prod_70.lzma", "catalog_a=b_v1.0_b7.lzma", "catalog of the owner",
+            })
+            {
+                var tablet = new Tablet();
+                Content named = tablet.Make(name, new[] { Bundle("lake") });
+                InstalledContent session = tablet.Start(named);
+                bool isTaken = name.StartsWith("catalog", StringComparison.Ordinal) && !name.EndsWith(".part") && !name.EndsWith(".tmp");
+                AssertEqual(isTaken ? ContentVerdict.NothingNew : ContentVerdict.NoCatalog, session.Judge(name), name);
+                AssertEqual(isTaken, session.Chosen == name, "only then it is loaded, " + name);
+                session.Works();
+                session.Sweep();
+                AssertEqual(isTaken, tablet.Disk.Stored.ContainsKey(HashOf("lake")), "its bundle while it is in use, " + name);
+                session = tablet.StartWithoutInternet();
+                AssertEqual(isTaken, session.Chosen == name, "the next start has it too, " + name);
+                session.Fails(fileWasDamaged: false);
+                session.Works();
+                session.Sweep();
+                Assert(tablet.Disk.Stored.Keys.All(file => file == NoteFile.FileName), "nothing of it is left, " + name);
+            }
+
+            // The one in the app never lies among the downloads.
+            var odd = new Tablet();
+            odd.InTheApp = odd.Make("what we have shipped", new[] { Bundle("forest") });
+            AssertEqual(ContentVerdict.NothingNew, odd.Open().Judge(odd.InTheApp.Name), "it may be called as it likes");
         }
 
         private static void Judge_GoesBack()
