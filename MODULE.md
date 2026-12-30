@@ -83,7 +83,7 @@ All shipped assemblies are `autoReferenced: false` — a consumer references the
 - `ContentMemoryReporter` → `ContentMemoryReport` (`AssetMemoryRow` / `BundleMemoryRow` / `LoaderRef`) — residency diagnostics.
 - `ContentServiceOptions`, `CatalogLoadResult` — `ContentCatalogService` init/acquire types. `PointerTimeLimit` and `CatalogTimeLimit` say how long the start waits for the server (§2).
 - `ContentDeliveryInitResult` — outcome of `ContentDeliveryBootstrap.InitializeWithFallbackAsync` (async, fail-soft boot with catalog fallback).
-- `UnityWebRequestTransport` (in `Transport/`) — the default transport: tells what arrives, stops a request of a silent server, sends 6 at once (§6).
+- `UnityWebRequestTransport` (in `Transport/`) — the default transport: tells what arrives, stops a request of a silent server, sends 6 at once to each server (§6).
 - `DeviceDiskSpace` — the free room of the device (`IDiskSpace`).
 - `IBundleMemorySource`, `LoadedBundleRegistry` (internal), `SyncBundleRegistry`, `EmbeddedCatalogReader`, `CatalogJson`.
 
@@ -452,7 +452,7 @@ A file in the cache has its name only when all of it is there and its hash is ri
 
 | What happens | What follows |
 | --- | --- |
-| The server takes the request and says nothing, or falls silent in the middle | `UnityWebRequestTransport` stops a request for which no byte has arrived for 10 seconds (its constructor takes another limit). A slow server that sends something is not stopped |
+| The server takes the request and says nothing, or falls silent in the middle | `UnityWebRequestTransport` stops a request for which no byte has arrived for 10 seconds (its constructor takes another limit). A slow server that sends something is not stopped. Neither is a request that waits for its turn: 6 at once ask one server, as on iOS |
 | That, a line that breaks, a missing file, wrong bytes | A failed attempt. The unfinished file is deleted and the download begins again, as often as `BundleProvisioner` and the `DownloadSchedulerOptions` say |
 | The app is closed in the middle | What is left is never used. The next preload or load of this bundle deletes it before it looks for room, and begins again |
 | There is no room for all that is missing | Nothing is downloaded, and each missing bundle has failed with a `NotEnoughDiskCapacityException`. A bundle that is on its way already needs room only for the rest of it |
