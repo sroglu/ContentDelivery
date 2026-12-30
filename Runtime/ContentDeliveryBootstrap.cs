@@ -33,6 +33,8 @@ namespace PFound.ContentDelivery
     /// <c>BestHttpTransport</c> here at startup, making BestHTTP the default — without the foundation taking a
     /// hard reference to the optional library.
     /// </para>
+    /// An app that takes new content from a server better opens a <see cref="ContentSession"/>: here nobody notices that a
+    /// content does not work, and every start takes it again.
     /// </summary>
     public static class ContentDeliveryBootstrap
     {
@@ -97,12 +99,18 @@ namespace PFound.ContentDelivery
         {
             var source = new RemoteBundleAssetSource(catalog, options.Transport, places, serverUrl, options.Hasher);
             AssetManager.RegisterSource(source);
+            ConnectWithEngine();
+            return source;
+        }
 
-            // Engine-lifecycle wiring: the frame pump for deferred unload + the Application.lowMemory hook, and
-            // late-binding of bundle-packed SpriteAtlases (Include-in-Build off). Both are idempotent.
+        /// <summary>
+        /// Engine-lifecycle wiring: the host object (<see cref="ContentDeliveryRuntime"/>), and late-binding of bundle-packed
+        /// SpriteAtlases (Include-in-Build off). Both are idempotent.
+        /// </summary>
+        internal static void ConnectWithEngine()
+        {
             ContentDeliveryRuntime.Install();
             SpriteAtlasBinder.Enable();
-            return source;
         }
 
         /// <summary>

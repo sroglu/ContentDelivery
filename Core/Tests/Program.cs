@@ -87,6 +87,8 @@ namespace PFound.ContentDelivery.Core.Tests
                 Run("Scheduler: a cancelled run ends when all its downloads have stopped", () => Scheduler_Cancelled(temp));
                 Run("Scheduler: a slow download is not a stalled one, and a stalled one has ended before the next attempt", () => Scheduler_StallIsSilence(temp));
                 Run("Scheduler: a bundle that somebody else downloads is no stalled one as long as its bytes come", () => Scheduler_HearsTheOtherDownload(temp));
+                Run("Scheduler: slowed down, it brings one bundle after the other, and what is on its way comes to its end", () => Scheduler_SlowsDown(temp));
+                Run("Scheduler asks before each attempt whether something is in the way", () => Scheduler_Obstacle(temp));
                 Run("The content of a catalog is downloaded, without what the app has inside, and the result names what failed", () => Content_OfACatalog(temp));
                 Run("The content of a catalog comes pack by pack, each missing bundle once and after those that it needs", () => Content_InThisOrder(temp));
                 Run("SpeedMeter raises only on Good/Bad transitions (direct rate)", () => SpeedMeter_DirectTransitions());
@@ -113,6 +115,7 @@ namespace PFound.ContentDelivery.Core.Tests
                 Run("A download that fails is told with its own error, also when its piece cannot be deleted", () => TransportFile_StuckPiece(temp));
                 Run("Each name of an unfinished file leads to the name of the finished one", () => UnfinishedFile_Names());
                 Run("A pointer names a file in its folder and never a path", () => Pointer_NamesNoPath());
+                Run("The apps of each version have a pointer of their own", () => Pointer_ForOneVersion());
                 Run("Newest catalog is downloaded, then opened from the cache", () => Acquire_DownloadsThenOpensCached(temp));
                 Run("Newest catalog is the one inside of the app: nothing is downloaded", () => Acquire_EmbeddedIsNewest(temp));
                 Run("No answer, no file or a damaged file open the catalog inside of the app and say why", () => Acquire_FallsBackToEmbedded(temp));
@@ -152,6 +155,7 @@ namespace PFound.ContentDelivery.Core.Tests
                 Run("GrowingPause: each key has its own, and a new trouble is told at once", () => GrowingPause_Forgets());
                 Run("ClosableWork: closing asks all work to stop, waits for the last of it and lets nothing new begin", () => ClosableWork_Closes());
                 InstalledContentTests.RunAll(temp);
+                ContentUpdateTests.RunAll(temp);
             }
             finally
             {
@@ -624,7 +628,7 @@ namespace PFound.ContentDelivery.Core.Tests
         }
 
         private static string Url(string hash) => "https://cdn/" + hash;
-        private static byte[] Payload(string s) => System.Text.Encoding.UTF8.GetBytes(s);
+        internal static byte[] Payload(string s) => System.Text.Encoding.UTF8.GetBytes(s);
 
         /// <summary>Nobody can make or delete files in it until this is disposed.</summary>
         internal sealed class ReadOnlyFolder : IDisposable
@@ -651,9 +655,10 @@ namespace PFound.ContentDelivery.Core.Tests
         /// In-memory transport: a url→bytes map, a call counter, optional N-failures-first, optional N-hangs-first
         /// (each hangs until the token cancels — the stall watchdog), and a global corrupt-bytes toggle.
         /// </summary>
-        private sealed class FakeTransport : IDownloadTransport
+        internal sealed class FakeTransport : IDownloadTransport
         {
             private readonly Dictionary<string, byte[]> _content = new Dictionary<string, byte[]>(StringComparer.Ordinal);
+            public readonly ConcurrentQueue<string> Asked = new ConcurrentQueue<string>(); // the addresses, in this order
             public int Calls;
             public int FailFirst;
             public int HangFirst;
@@ -665,6 +670,7 @@ namespace PFound.ContentDelivery.Core.Tests
             public async Task<byte[]> DownloadBytesAsync(string url, CancellationToken cancellationToken = default)
             {
                 int call = Interlocked.Increment(ref Calls);
+                Asked.Enqueue(url);
                 if (call <= HangFirst) await Task.Delay(System.Threading.Timeout.Infinite, cancellationToken);
                 if (call <= FailFirst) throw new IOException("simulated transient failure");
                 if (Corrupt || call <= CorruptFirst) return Payload("corrupt-bytes-that-will-not-match-" + call);
@@ -681,11 +687,13 @@ namespace PFound.ContentDelivery.Core.Tests
         /// own: what happens after so many bytes. As a real transport it writes under another name and leaves nothing behind
         /// when it fails.
         /// </summary>
-        private sealed class BadLine : IDownloadProgressTransport
+        internal sealed class BadLine : IDownloadProgressTransport
         {
             private readonly IDownloadTransport _server;
             private readonly Queue<(int After, Func<CancellationToken, Task> Happens)> _troubles =
                 new Queue<(int, Func<CancellationToken, Task>)>();
+            private readonly List<(string Url, int After, Func<CancellationToken, Task> Happens)> _troublesOfFiles =
+                new List<(string, int, Func<CancellationToken, Task>)>();
             private int _running;
 
             public BadLine(IDownloadTransport server) { _server = server; }
@@ -699,6 +707,22 @@ namespace PFound.ContentDelivery.Core.Tests
             {
                 _troubles.Enqueue((after, happens));
                 return this;
+            }
+
+            /// <summary>For the next download of this file, whatever comes before it.</summary>
+            public BadLine Trouble(string url, int after, Func<CancellationToken, Task> happens)
+            {
+                _troublesOfFiles.Add((url, after, happens));
+                return this;
+            }
+
+            private (int After, Func<CancellationToken, Task> Happens) TakeTroubleOf(string url)
+            {
+                int own = _troublesOfFiles.FindIndex(trouble => trouble.Url == url);
+                if (own < 0) return _troubles.Count > 0 ? _troubles.Dequeue() : (int.MaxValue, null);
+                var (_, after, happens) = _troublesOfFiles[own];
+                _troublesOfFiles.RemoveAt(own);
+                return (after, happens);
             }
 
             public Task<byte[]> DownloadBytesAsync(string url, CancellationToken cancellationToken = default) =>
@@ -726,7 +750,7 @@ namespace PFound.ContentDelivery.Core.Tests
                 Interlocked.Increment(ref _running);
                 try
                 {
-                    var (after, happens) = _troubles.Count > 0 ? _troubles.Dequeue() : (int.MaxValue, null);
+                    var (after, happens) = TakeTroubleOf(url);
                     byte[] all = await _server.DownloadBytesAsync(url, cancellationToken);
                     for (int sent = 0; sent < all.Length;)
                     {
@@ -750,17 +774,17 @@ namespace PFound.ContentDelivery.Core.Tests
         }
 
         // What can happen to a download.
-        private static Task LineBreaks(CancellationToken _) => throw new NetworkException("the line broke");
-        private static Task IsSilent(CancellationToken cancellationToken) => Task.Delay(Timeout.Infinite, cancellationToken);
+        internal static Task LineBreaks(CancellationToken _) => throw new NetworkException("the line broke");
+        internal static Task IsSilent(CancellationToken cancellationToken) => Task.Delay(Timeout.Infinite, cancellationToken);
         private static async Task StopsLate(CancellationToken cancellationToken)
         {
             try { await IsSilent(cancellationToken); }
             finally { await Task.Delay(30); }
         }
-        private static Task DiskIsFull(CancellationToken _) => throw new IOException("Disk full. Path /cache/x", unchecked((int)0x80070027)); // as Unity's .NET says it
+        internal static Task DiskIsFull(CancellationToken _) => throw new IOException("Disk full. Path /cache/x", unchecked((int)0x80070027)); // as Unity's .NET says it
 
         /// <summary>A device with so much room, or one that does not say it.</summary>
-        private sealed class FakeDiskSpace : IDiskSpace
+        internal sealed class FakeDiskSpace : IDiskSpace
         {
             public long? Free;
             public bool TryGetFree(string folder, out long bytes)
@@ -854,7 +878,7 @@ namespace PFound.ContentDelivery.Core.Tests
         }
 
         // For what happens on its own while a test goes on. A few steps of a test need far less.
-        private static async Task Until(Func<bool> isSo, string what)
+        internal static async Task Until(Func<bool> isSo, string what)
         {
             for (var clock = System.Diagnostics.Stopwatch.StartNew(); !isSo(); await Task.Delay(1))
                 Assert(clock.Elapsed < TimeSpan.FromSeconds(10), "never came: " + what);
@@ -1142,7 +1166,7 @@ namespace PFound.ContentDelivery.Core.Tests
         }
 
         /// <summary>As the main thread of Unity: what was awaited comes back to the one thread that runs the loop.</summary>
-        private sealed class OneThread : SynchronizationContext
+        internal sealed class OneThread : SynchronizationContext
         {
             private readonly BlockingCollection<(SendOrPostCallback Call, object State)> _waiting =
                 new BlockingCollection<(SendOrPostCallback, object)>();
@@ -1601,6 +1625,83 @@ namespace PFound.ContentDelivery.Core.Tests
                 Assert(File.Exists(await load), "and has it in the end");
                 return true;
             });
+        }
+
+        private static void Scheduler_SlowsDown(string root)
+        {
+            var server = new FakeTransport();
+            var bundles = PublishWithSizes(server, 30, 30, 30, 30, 30, 30);
+            var line = new BadLine(server);
+            var goOn = new[] { new TaskCompletionSource<bool>(), new TaskCompletionSource<bool>(), new TaskCompletionSource<bool>() };
+            foreach (var it in goOn) line.Trouble(10, _ => it.Task);
+            int mostAtOnce = 0;
+            Task Count(CancellationToken _)
+            {
+                mostAtOnce = Math.Max(mostAtOnce, line.Running);
+                return Task.Delay(5);
+            }
+            for (int i = goOn.Length; i < bundles.Count; i++) line.Trouble(10, Count);
+            var scheduler = new DownloadScheduler(new BundleProvisioner(line, new BundlePlaces(Fresh(root)), "https://cdn/"), new DownloadSchedulerOptions { MaxConcurrency = 3 });
+
+            var result = OneThread.Run(async () =>
+            {
+                var run = scheduler.ProvisionAsync(bundles);
+                await Until(() => line.Running == 3, "three at once");
+                scheduler.SlowDown();
+                goOn[1].SetResult(true);
+                goOn[2].SetResult(true);
+                await Until(() => line.Running == 1, "the end of two of them");
+                await Task.Delay(20);
+                AssertEqual(3, server.Calls, "nothing new comes in their places");
+                goOn[0].SetResult(true);
+                return await run;
+            });
+            AssertEqual("6 0", result.Succeeded + " " + result.Failed, "all of them come: " + string.Join(", ", result.Failures));
+            AssertEqual(1, mostAtOnce, "the rest one after the other");
+        }
+
+        private static void Scheduler_Obstacle(string root)
+        {
+            var dir = Fresh(root);
+            var server = new FakeTransport();
+            var bundles = PublishWithSizes(server, 30, 30, 30);
+            Wait(new BundleProvisioner(server, new BundlePlaces(dir), "https://cdn/").EnsureBundleAsync(bundles[1]));
+
+            // A tablet leaves its Wi-Fi in the middle of the first one.
+            bool isOverWiFi = true;
+            var threads = new HashSet<int>();
+            var line = new BadLine(server).Trouble(10, stop => { isOverWiFi = false; return LineBreaks(stop); });
+            var options = new DownloadSchedulerOptions
+            {
+                Concurrency = SchedulerConcurrency.Sequential,
+                RetryBackoff = TimeSpan.FromMilliseconds(1),
+                FindObstacle = () =>
+                {
+                    threads.Add(Thread.CurrentThread.ManagedThreadId);
+                    return isOverWiFi ? null : new ContentDeliveryException("only over Wi-Fi");
+                },
+            };
+            var result = OneThread.Run(() =>
+                new DownloadScheduler(new BundleProvisioner(line, new BundlePlaces(dir), "https://cdn/", maxAttempts: 1), options).ProvisionAsync(bundles));
+            AssertEqual("b0: only over Wi-Fi, b2: only over Wi-Fi", string.Join(", ", result.Failures), "no second attempt, and b1 is there already");
+            AssertEqual(2, server.Calls, "once for b1 and once for b0");
+            AssertEqual("1 " + Thread.CurrentThread.ManagedThreadId, threads.Count + " " + string.Join(", ", threads), "Unity answers its main thread only");
+
+            // An error that can pass is one attempt like others.
+            int asked = 0;
+            options.FindObstacle = () => ++asked == 1 ? new NetworkException("not yet") : null;
+            result = OneThread.Run(() =>
+                new DownloadScheduler(new BundleProvisioner(server, new BundlePlaces(dir), "https://cdn/", maxAttempts: 1), options).ProvisionAsync(bundles));
+            AssertEqual("3 3", result.Succeeded + " " + asked, "two for b0 and one for b2: " + string.Join(", ", result.Failures));
+
+            // Nobody waits for a better line as long as there is no room.
+            asked = 0;
+            options.FindObstacle = () => { asked++; return new NetworkException("not now"); };
+            var full = new BundleProvisioner(
+                server, new BundlePlaces(Fresh(root)), "https://cdn/", maxAttempts: 1, diskSpace: new FakeDiskSpace { Free = 89 });
+            result = OneThread.Run(() => new DownloadScheduler(full, options).ProvisionAsync(bundles));
+            AssertEqual("3 0", result.Failed + " " + asked, "without room for all of them: " + string.Join(", ", result.Failures));
+            foreach (BundleFailure failure in result.Failures) Assert(failure.Error is NotEnoughDiskCapacityException, "the reason, and not: " + failure);
         }
 
         private static void Ensure_ChecksBesideTheCaller(string root)
@@ -2084,7 +2185,7 @@ namespace PFound.ContentDelivery.Core.Tests
             Assert(!DiskFull.IsReasonFor(new NetworkException("no answer")), "and one with the network");
         }
 
-        private static async Task<bool> IsCancelled(Task task)
+        internal static async Task<bool> IsCancelled(Task task)
         {
             try { await task; return false; }
             catch (OperationCanceledException) { return true; }
@@ -2399,6 +2500,33 @@ namespace PFound.ContentDelivery.Core.Tests
                 Assert(!pointer.Resolved && pointer.CatalogFileName == null, "such a pointer names no catalog: " + path);
                 Assert(pointer.Error.Contains("names no catalog") && pointer.Error.Contains(path), "and says what it names, but it says '" + pointer.Error + "'");
             }
+        }
+
+        private static void Pointer_ForOneVersion()
+        {
+            foreach (var (version, file) in new[]
+            {
+                ("1.0", "remote-catalog-pointer-1.0.txt"), ("2_0 beta", "remote-catalog-pointer-2-0-beta.txt"), ("", "remote-catalog-pointer-0.txt"),
+            })
+            {
+                AssertEqual(file, AssetBundleLayout.RemoteCatalogPointerFileNameFor(version), "it spells the version as the names of the catalogs do");
+                Assert(AssetBundleLayout.IsRemoteCatalogPointer(file) && !AssetBundleLayout.IsShippableBundle("Android/" + file), "it is no bundle: " + file);
+            }
+            Assert(AssetBundleLayout.IsRemoteCatalogPointer(AssetBundleLayout.RemoteCatalogPointerFileName), "the general one is a pointer too");
+            foreach (string other in new[]
+            {
+                AssetBundleLayout.EmbeddedCatalogPointerFileName, AssetBundleLayout.RemoteCatalogPointerFileName + ".meta", NewerName, "00112233445566ff", "",
+            })
+                Assert(!AssetBundleLayout.IsRemoteCatalogPointer(other), "no pointer on the server: '" + other + "'");
+
+            var server = ServerNaming(OlderName);
+            var reader = new RemoteCatalogPointerReader(server);
+            Assert(!Wait(reader.TryReadPointerAsync("https://cdn", "Android", "1.1", default)).Resolved,
+                "nothing is published for this version, and the general pointer can name the content of another one");
+            server.Put(ServerFolder + AssetBundleLayout.RemoteCatalogPointerFileNameFor("1.1"), Payload(AssetBundleLayout.CatalogFileNameKey + "=" + NewerName));
+            AssertEqual(NewerName, Wait(reader.TryReadPointerAsync("https://cdn", "Android", "1.1", default)).CatalogFileName, "the one of the version");
+            AssertEqual(OlderName, Wait(reader.TryReadPointerAsync("https://cdn", "Android")).CatalogFileName, "the general one");
+            AssertEqual(3, server.Calls, "each time one file was asked for");
         }
 
         /// <summary>A server whose pointer names this catalog. The catalog itself is only there when the test puts it.</summary>
@@ -2809,8 +2937,10 @@ namespace PFound.ContentDelivery.Core.Tests
             Assert(!line.Replace("server", "third server"), "and is nowhere any more");
             line.Add("newest server", 5);
             AssertEqual("newest server", line[2], "the ranks have stayed: " + string.Join(", ", line));
+            Assert(line.HasRank(5) && !line.HasRank(4), "the ranks that are there");
 
             line.Clear();
+            Assert(!line.HasRank(5), "none after a clear");
             line.Add("only", 3);
             AssertEqual("only", string.Join(", ", line), "empty after a clear");
         }

@@ -220,6 +220,7 @@ namespace PFound.ContentDelivery.Tests
 
         private static async UniTask AssertEverythingIsThere(RemoteBundleAssetSource source)
         {
+            Assert.IsTrue(SpriteAtlasBinder.IsEnabled, "Unity asks for an atlas when a picture needs it");
             foreach (var (address, picture) in s_today)
             {
                 Assert.AreEqual(picture, PaintOf(await source.LoadAsync<GameObject>(address)));

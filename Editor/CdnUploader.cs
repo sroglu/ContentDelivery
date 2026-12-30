@@ -51,11 +51,11 @@ namespace PFound.ContentDelivery.Editor
                     await uploader.UploadFileAsync(path, name, cancellationToken);
             }
 
-            // Finally the remote pointer — it advertises the now-live catalog, so it is uploaded LAST and never names
-            // absent content. This is what RemoteCatalogResolver reads to discover the current catalog file name.
-            string pointerPath = Path.Combine(publishDirectory, AssetBundleLayout.RemoteCatalogPointerFileName);
-            if (File.Exists(pointerPath))
-                await uploader.UploadFileAsync(pointerPath, AssetBundleLayout.RemoteCatalogPointerFileName, cancellationToken);
+            // Finally the remote pointers — they advertise the now-live catalog, so they are uploaded LAST and never name
+            // absent content. This is what an app reads to discover the current catalog file name.
+            foreach (var path in files)
+                if (AssetBundleLayout.IsRemoteCatalogPointer(Path.GetFileName(path)))
+                    await uploader.UploadFileAsync(path, Path.GetFileName(path), cancellationToken);
         }
     }
 

@@ -66,6 +66,12 @@ namespace PFound.ContentDelivery
         // By hash: the bundles that Unity does not open although their bytes are right, the error for that, and what was open.
         private readonly Dictionary<string, (string Error, List<AssetBundle> Open)> _refused = new Dictionary<string, (string, List<AssetBundle>)>();
 
+        /// <summary>
+        /// A bundle could not be opened because of its file on this device: it was damaged, gone, or could not be read just then.
+        /// The next request sets that right, so later nobody can see it any more.
+        /// </summary>
+        public bool HasFoundDamage { get; private set; }
+
         /// <param name="closing">From then on no bundle is opened any more, and what is opened just then is given back.</param>
         public LoadedBundleRegistry(BundleProvisioner provisioner, CancellationToken closing)
         {
@@ -140,13 +146,17 @@ namespace PFound.ContentDelivery
             // Unity gives no exception, only a null, which would show up somewhere else.
             var open = new List<AssetBundle>(AssetBundle.GetAllLoadedAssetBundles()); // one can be closed during the look at the file
             var (retryable, why) = await _provisioner.DeleteDamagedAsync(bundle);
+            HasFoundDamage |= retryable;
             string error = $"Unity cannot open the bundle '{bundle.Name}' at '{path}'. {why}";
             if (!retryable) _refused.Add(bundle.Hash, (error, open));
             throw new ContentDeliveryException(error, retryable);
         }
 
-        // Here every bundle ends that did not come, once for all who need it.
-        private void OnMissing(CatalogBundle bundle, System.Exception reason)
+        /// <summary>
+        /// Here every bundle ends that did not come, once for all who need it, also one that a preload has wanted. So its story
+        /// is told once, whoever asks for it.
+        /// </summary>
+        public void OnMissing(CatalogBundle bundle, System.Exception reason)
         {
             reason.Data[MissingBundle] = bundle.Name;
             if (_closing.IsCancellationRequested) return; // nobody needs it any more, so it is no news

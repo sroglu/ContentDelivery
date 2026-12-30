@@ -1,0 +1,179 @@
+using System;
+using System.Threading;
+using System.Threading.Tasks;
+using Cysharp.Threading.Tasks;
+using UnityEngine;
+using PFound.ContentDelivery.Core;
+
+namespace PFound.ContentDelivery
+{
+    /// <summary>
+    /// What a <see cref="ContentSession"/> has to know. An app names its server and perhaps other limits. The rest is there for
+    /// tests, and null stands for what the app and the device say themselves.
+    /// </summary>
+    public sealed class ContentSessionOptions
+    {
+        /// <summary>
+        /// The address of the server, without the folder of the platform. The words in braces that
+        /// <see cref="ContentPlatform.ExpandBaseUrl"/> knows may stand in it. Empty = there is no server.
+        /// </summary>
+        public string Origin;
+
+        /// <summary>So long the server may take to say which content is the newest.</summary>
+        public TimeSpan AnswerLimit = ContentUpdateOptions.DefaultAnswerLimit;
+
+        /// <summary>
+        /// So long the app waits in all. Then it opens with what it has, and the rest comes quietly. It does not count for an app
+        /// that has nothing to open.
+        /// </summary>
+        public TimeSpan TotalLimit = ContentUpdateOptions.DefaultTotalLimit;
+
+        /// <summary>
+        /// New content may come over mobile data, where every byte can cost money. Otherwise it only comes over Wi-Fi. This is
+        /// not about a bundle of the content in use: when one of them is damaged, it comes again over any line.
+        /// </summary>
+        public bool MayUseMobileData;
+
+        /// <summary>Null = <see cref="Application.version"/>.</summary>
+        public string AppVersion;
+
+        /// <summary>Null = <see cref="ContentPlatform.ActivePlatformFolder"/>.</summary>
+        public string PlatformFolder;
+
+        /// <summary>Where the app has its content inside. Null = <see cref="ContentPlatform.GetEmbeddedAssetBundlePath"/>.</summary>
+        public string AppFolder;
+
+        /// <summary>Null = <see cref="ContentPlatform.DownloadsFolder"/>.</summary>
+        public string DownloadsFolder;
+
+        /// <summary>Null = <see cref="ContentDeliveryBootstrap.DefaultTransport"/>.</summary>
+        public IDownloadTransport Transport;
+
+        /// <summary>MUST match the hasher the contents are built with. Null = xxHash3.</summary>
+        public IContentHasher Hasher;
+
+        /// <summary>Null = the device is asked.</summary>
+        public IDiskSpace DiskSpace;
+
+        /// <summary>How the device reaches the network. It is asked again before every download.</summary>
+        public Func<NetworkReachability> Reachability = () => Application.internetReachability;
+    }
+
+    /// <summary>
+    /// The content of an app from its start to its end: the newest one that is whole on this device and works here. The first
+    /// three calls belong behind the loading page:
+    /// <code>
+    /// var session = await ContentSession.OpenAsync(options, ct);   // what this device has, without the network
+    /// var outcome = await session.UpdateAsync(progress, ct);       // what the server has, within two time limits
+    /// session.Use();                                               // from now on addresses can be loaded
+    ///
+    /// session.Works();                                             // the first screen stands
+    /// await session.UseContentOfTheAppAsync();                     // or: it does not work
+    /// </code>
+    /// A session takes one content and stays with it. What comes later is for the next start. The rules for that stand in
+    /// <see cref="InstalledContent"/> and the loading in <see cref="ContentUpdate"/>. An app has one session at a time, and all
+    /// calls come from the main thread.
+    /// </summary>
+    public abstract class ContentSession
+    {
+        /// <summary>
+        /// Looks what this device has: the content inside of the app, and what has come from the server before. Nobody is asked
+        /// on the network. That takes some milliseconds. Only after a start that has not said <see cref="Works"/>, all files of
+        /// its content are read and compared with their hashes, beside the main thread.
+        /// <para>
+        /// When the fast path of the editor is on, the open project is the content. Then there is no server, nothing is written
+        /// and nothing has to be registered.
+        /// </para>
+        /// </summary>
+        /// <exception cref="OperationCanceledException">The only error that can come.</exception>
+        public static async UniTask<ContentSession> OpenAsync(ContentSessionOptions options, CancellationToken cancellationToken = default)
+        {
+            if (options == null) throw new ArgumentNullException(nameof(options));
+            if (AssetManager.HasSourceAt(AssetSourcePlace.Project)) return new OpenProjectSession();
+            return await InstalledContentSession.OpenInstalledAsync(options, cancellationToken);
+        }
+
+        /// <summary>
+        /// Is there something to open? Only an app without content inside can have nothing, until a whole content has come from
+        /// the server.
+        /// </summary>
+        public abstract bool HasContent { get; }
+
+        /// <summary>
+        /// The content has come from the server, and nobody has given it up yet: only such a one can be given up, see
+        /// <see cref="UseContentOfTheAppAsync"/>. It can change until <see cref="Use"/>.
+        /// </summary>
+        public abstract bool IsFromServer { get; }
+
+        /// <summary>
+        /// The name of the content, by the file of its catalog. <see cref="CatalogNameVersion.Parse"/> knows its build number.
+        /// Empty when there is none, and when the open project is the content. It can change until <see cref="Use"/>.
+        /// </summary>
+        public abstract string CatalogFileName { get; }
+
+        /// <summary>
+        /// Asks the server for newer content and loads what is missing of it. Before <see cref="Use"/> this session takes it,
+        /// later the next start does. This ends within the limits of the options. Only when there is nothing to open, it waits
+        /// until everything has come or has failed.
+        /// </summary>
+        /// <param name="progress">
+        /// For the loading page: from 0 to 1 over the bytes that have to come, never back. It does not move while only the server
+        /// is asked.
+        /// </param>
+        /// <returns>What has come of it, for the log and the statistics of the app. An error is an outcome too.</returns>
+        /// <exception cref="OperationCanceledException">The only error that can come. Then the loading has stopped too.</exception>
+        public abstract UniTask<UpdateOutcome> UpdateAsync(IProgress<float> progress = null, CancellationToken cancellationToken = default);
+
+        /// <summary>
+        /// The loading that <see cref="UpdateAsync"/> has begun, and what has come of it in the end. After
+        /// <see cref="UpdateResult.NotInTime"/> it goes on quietly, one bundle after the other. It is never an error.
+        /// </summary>
+        public abstract Task<UpdateOutcome> Loading { get; }
+
+        /// <summary>
+        /// From now on addresses are loaded from the content of this session. Once, and before anything is loaded by address.
+        /// </summary>
+        /// <returns>
+        /// Whether there is one. When there is none the log says why, and after another <see cref="UpdateAsync"/> this can be
+        /// called again.
+        /// </returns>
+        public abstract bool Use();
+
+        /// <summary>
+        /// The app says that its first screen stands. New content is on trial until then: after two starts without this word the
+        /// device gives it up, and one that has worked before after four. So every start with content from the server has to say
+        /// it. For the content of the app nobody has to.
+        /// <para>
+        /// Then everything that no start needs any more is deleted, if the server has said in this session what it wants: a part
+        /// of that can have come in an earlier one.
+        /// </para>
+        /// </summary>
+        public abstract void Works();
+
+        /// <summary>
+        /// The app says that the content does not work, and goes on with the content that it has inside. The other one is never
+        /// taken or loaded again on this device. Only when one of its files was damaged here, the next start loads that file again
+        /// and tries once more.
+        /// <para>
+        /// This belongs behind the loading page, after the screen has given back what it held, see
+        /// <see cref="AssetManager.ReplaceSourceAsync"/>. The first screen has to be opened again after it.
+        /// </para>
+        /// </summary>
+        /// <returns>
+        /// Whether the content has changed. False when the session has the content of the app already, or is just changing to it,
+        /// and in an app without content inside: that one goes on with what it has.
+        /// </returns>
+        /// <exception cref="InvalidOperationException">
+        /// A scene of the content is still in use, or <see cref="Use"/> was not called yet. Nothing has changed.
+        /// </exception>
+        public abstract UniTask<bool> UseContentOfTheAppAsync();
+
+        /// <summary>
+        /// Ends the session: nothing can be loaded from its content any more, and its quiet loading stops. After that another one
+        /// can be opened. For an app that begins anew without ending, and for tests. Whoever still holds something of the content
+        /// keeps it until he gives it back.
+        /// </summary>
+        /// <exception cref="InvalidOperationException">A scene of the content is still in use. Nothing has changed.</exception>
+        public abstract UniTask CloseAsync();
+    }
+}

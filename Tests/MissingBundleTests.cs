@@ -49,7 +49,7 @@ namespace PFound.ContentDelivery.Tests
         // All addresses need one bundle, which does not come: it is missing on the server, or the device has no room for it. Every
         // second one lies in another bundle that needs it, like a place that needs the common pictures.
         // Without room each load fails at once, before the next one is asked for.
-        private void RegisterSource(bool hasRoom)
+        private RemoteBundleAssetSource RegisterSource(bool hasRoom)
         {
             var catalog = new Catalog(
                 new[]
@@ -58,8 +58,10 @@ namespace PFound.ContentDelivery.Tests
                     new CatalogBundle { Name = "yard", Hash = "fedcba9876543210", SizeBytes = 1000, Dependencies = new[] { "core" } },
                 },
                 Addresses.Select((a, i) => new CatalogAsset { Address = a, Bundle = i % 2 == 0 ? "core" : "yard", AssetName = a }).ToArray());
-            AssetManager.RegisterSource(new RemoteBundleAssetSource(catalog, new UnityWebRequestTransport(), new BundlePlaces(Path.Combine(_root, "cache")), Server,
-                diskSpace: new FakeDiskSpace { Free = hasRoom ? 1 << 30 : 10 }));
+            var source = new RemoteBundleAssetSource(catalog, new UnityWebRequestTransport(), new BundlePlaces(Path.Combine(_root, "cache")), Server,
+                diskSpace: new FakeDiskSpace { Free = hasRoom ? 1 << 30 : 10 });
+            AssetManager.RegisterSource(source);
+            return source;
         }
 
         private static async UniTask Ask(params string[] addresses)
@@ -139,6 +141,23 @@ namespace PFound.ContentDelivery.Tests
             CollectionAssert.AreEqual(new[] { LineOf(Addresses[0], "SpriteAtlas"), LineOf(Addresses[1], "SpriteAtlas") }, log.Texts.Skip(1).Take(2));
             Assert.IsTrue(log.Stacks.Take(3).All(stack => stack == ""));
             StringAssert.StartsWith("[ContentDelivery] SpriteAtlas 'ghost' could not be resolved", log.Texts[3], "nothing else would say it");
+        });
+
+        [UnityTest]
+        public IEnumerator APreloadTellsItToo_AndTheLoadsAfterItDoNotTellItAgain() => UniTask.ToCoroutine(async () =>
+        {
+            var source = RegisterSource(hasRoom: false);
+            using var log = new HeardInTheLog();
+            var result = await source.PreloadAsync(AssetPhase.Deferred);
+            Assert.AreEqual(2, result.Failed);
+            Assert.AreEqual(2, log.Texts.Count, "each bundle has a story of its own");
+            StringAssert.StartsWith("[ContentDelivery] The bundle 'core' did not come.", log.Texts[0]);
+            StringAssert.StartsWith("[ContentDelivery] The bundle 'yard' did not come.", log.Texts[1]);
+            Assert.IsTrue(log.Stacks.All(stack => stack == ""));
+
+            await source.PreloadAsync(AssetPhase.Deferred);
+            await Ask(Addresses[0]);
+            CollectionAssert.AreEqual(new[] { LineOf(Addresses[0]) }, log.Texts.Skip(2), "only the address is news");
         });
     }
 }

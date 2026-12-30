@@ -191,16 +191,20 @@ namespace PFound.ContentDelivery.Editor
             File.WriteAllBytes(Path.Combine(embeddedDir, catalogFileName), stored);
             File.WriteAllText(Path.Combine(embeddedDir, AssetBundleLayout.EmbeddedCatalogPointerFileName), catalogFileName);
 
-            // Publish/CDN dir (online only): the SAME single .lzma catalog beside the bundles, plus a remote
-            // pointer naming it — so the runtime resolver discovers the catalog by name (RemoteCatalogPointerReader),
-            // never having to predict the hash-stamped file name.
+            // Publish/CDN dir (online only): the SAME single .lzma catalog beside the bundles, plus the remote
+            // pointers naming it — so the runtime resolver discovers the catalog by name (RemoteCatalogPointerReader),
+            // never having to predict the hash-stamped file name. A ContentSession asks for the pointer of its version, the
+            // older ways to start ask for the general one.
             if (!config.OfflineBuild)
             {
                 Directory.CreateDirectory(report.PublishDirectory);
                 File.WriteAllBytes(Path.Combine(report.PublishDirectory, catalogFileName), stored);
-                File.WriteAllText(
-                    Path.Combine(report.PublishDirectory, AssetBundleLayout.RemoteCatalogPointerFileName),
-                    $"{AssetBundleLayout.CatalogFileNameKey}={catalogFileName}");
+                foreach (string pointer in new[]
+                         {
+                             AssetBundleLayout.RemoteCatalogPointerFileNameFor(config.AppVersion()), AssetBundleLayout.RemoteCatalogPointerFileName,
+                         })
+                    File.WriteAllText(
+                        Path.Combine(report.PublishDirectory, pointer), $"{AssetBundleLayout.CatalogFileNameKey}={catalogFileName}");
             }
         }
 

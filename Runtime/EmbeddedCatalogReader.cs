@@ -45,9 +45,13 @@ namespace PFound.ContentDelivery
         /// Reads the catalog of <paramref name="platformFolder"/>; null = the active platform. Every miss is logged with
         /// its path: without it, a wrong folder looks exactly like an app that ships no content.
         /// </summary>
-        public static async UniTask<EmbeddedCatalogResult> TryReadEmbeddedCatalogAsync(string platformFolder = null)
+        public static UniTask<EmbeddedCatalogResult> TryReadEmbeddedCatalogAsync(string platformFolder = null) =>
+            TryReadAsync(ContentPlatform.GetEmbeddedAssetBundlePath(platformFolder));
+
+        /// <summary>The same for an app that has its content in <paramref name="folder"/>.</summary>
+        internal static async UniTask<EmbeddedCatalogResult> TryReadAsync(string folder)
         {
-            var embedded = await ReadAsync(ContentPlatform.GetEmbeddedAssetBundlePath(platformFolder));
+            var embedded = await ReadAsync(folder);
             if (!embedded.Found) Debug.LogWarning($"[ContentDelivery] No catalog inside of the app: {embedded.Problem}");
             return embedded;
         }

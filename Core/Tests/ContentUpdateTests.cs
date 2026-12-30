@@ -1,0 +1,749 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using PFound.Compression;
+using static PFound.ContentDelivery.Core.Tests.Program;
+
+namespace PFound.ContentDelivery.Core.Tests
+{
+    /// <summary>
+    /// What comes from the server while an app starts. The files are real, the server is in memory, and on the line to it
+    /// everything goes wrong that can.
+    /// </summary>
+    internal static class ContentUpdateTests
+    {
+        private static readonly TimeSpan s_never = TimeSpan.FromHours(1);
+        private static readonly TimeSpan s_soon = TimeSpan.FromMilliseconds(50);
+
+        public static void RunAll(string temp)
+        {
+            Test("nothing new is one request, and nothing is written", NothingNew);
+            Test("one changed bundle is the pointer, the catalog and this bundle, and the same session takes it", OneChangedBundle);
+            Test("without a server or a connection nobody is asked, and over mobile data only when that is allowed", NobodyIsAsked);
+            Test("a silent server costs a limited time, and the app goes on with what it has", SilentServer);
+            Test("when the time is over the loading goes on quietly, one bundle after the other, and the next start takes it", SlowServer);
+            Test("an app with nothing to open waits until all is here or has failed, however long it takes", NothingToOpen);
+            Test("a line that breaks is tried again, and what has come stays for the next start", LineBreaksInABundle);
+            Test("the catalog is tried again like a bundle, and one with wrong bytes is not kept", TroubleWithTheCatalog);
+            Test("a bundle with wrong bytes is asked for twice, and the app goes on with what it has", WrongBytes);
+            Test("content for another version or another platform is refused and leaves nothing behind", ForAnotherApp);
+            Test("what is older, bad or taken back is known by the pointer alone", KnownByItsName);
+            Test("without room nothing is loaded, and that is what is told", NoRoom);
+            Test("a tablet that leaves its Wi-Fi does not go on over mobile data", LeavesItsWiFi);
+            Test("a connection that is gone for a moment comes back", ConnectionComesBack);
+            Test("a file that goes while others come is loaded too", FileGoesMeanwhile);
+            Test("who cancels hears that and nothing else, and everything has stopped", Cancelled);
+            Test("the quiet loading does not listen to an old caller and can be stopped", StopsQuietly);
+            Test("a second call waits for the loading that runs, and tells its own page", SecondCall);
+            Test("a later call begins with nothing", LaterCall);
+            Test("after the beginning, new content is for the next start", AfterTheBeginning);
+            Test("whatever a transport or a device throws becomes an outcome", OddErrors);
+            Test("content that ends the app is taken twice, and never asked for again", BrokenContent);
+            Test("the transport and the device are only asked on the thread of the caller", OnTheCallersThread);
+
+            void Test(string name, Func<string, Task> test) =>
+                Run("ContentUpdate: " + name, () => OneThread.Run(async () =>
+                {
+                    await test(temp);
+                    return true;
+                }));
+        }
+
+        /// <summary>
+        /// A tablet with an app, and the server of its owner. Everything has a short name here: "b2" is a catalog, "lake" a bundle.
+        /// </summary>
+        private sealed class Tablet
+        {
+            private const string ServerFolder = "https://cdn/AssetBundles/Android/";
+            private const string Pointer = "remote-catalog-pointer-1.0.txt";
+
+            private static readonly IContentHasher s_hasher = new Sha256ContentHasher();
+            private readonly Dictionary<string, string> _shortNames = new Dictionary<string, string>
+            {
+                [Pointer] = "pointer", [NoteFile.FileName] = "note", [NoteFile.MarkerName] = "marker",
+            };
+
+            public readonly FakeTransport Server = new FakeTransport();
+            public readonly BadLine Line;
+            public readonly BundlePlaces Places;
+            public readonly ContentUpdateOptions Options;
+            public readonly string InTheApp;
+            public InstalledContent Installed;
+            public ContentUpdate Update;
+
+            /// <summary>Its times are so long that none of them is ever over, and the pauses so short that nobody waits.</summary>
+            public Tablet(string temp, bool hasContentInside = true)
+            {
+                Line = new BadLine(Server);
+                Options = new ContentUpdateOptions
+                {
+                    Origin = "https://cdn", PlatformFolder = "Android", AppVersion = "1.0",
+                    Transport = Line, Hasher = s_hasher, JsonParser = _ => throw new FormatException("no JSON here"),
+                    AnswerLimit = s_never, TotalLimit = s_never, SilenceLimit = s_never, CatalogLimit = s_never,
+                    RetryPause = TimeSpan.FromMilliseconds(1),
+                };
+                string downloads = Path.Combine(temp, "update_" + Guid.NewGuid().ToString("N")); // it is not there yet
+                if (!hasContentInside)
+                {
+                    Places = new BundlePlaces(downloads);
+                    return;
+                }
+                InTheApp = Publish(1, "forest");
+                var inside = new Catalog(new[] { BundleOf("forest", isLocal: true) }, Array.Empty<CatalogAsset>());
+                Places = new BundlePlaces(inside, "inside of the app", downloads);
+            }
+
+            /// <summary>Lays a content on the server and lets the pointer name it. Returns the file name of its catalog.</summary>
+            public string Publish(int build, params string[] bundles) => Publish("1.0", "Android", build, bundles);
+
+            public string Publish(string appVersion, string platform, int build, params string[] bundles)
+            {
+                foreach (string name in bundles) Server.Put(UrlOf(name), BytesOf(name));
+                var catalog = new Catalog(bundles.Select(name => BundleOf(name)), Array.Empty<CatalogAsset>(), platform: platform);
+                byte[] file = CompressionCodecs.Default.Compress(CatalogBinary.Write(catalog));
+                string named = CatalogNameVersion.Compose("camp", appVersion, build, "prod", s_hasher.Compute(file));
+                Server.Put(ServerFolder + named, file);
+                _shortNames[named] = "b" + build;
+                Name(named);
+                return named;
+            }
+
+            /// <summary>The pointer names this from now on.</summary>
+            public void Name(string catalog) => Server.Put(PointerUrl, Payload("catalogFileName=" + catalog));
+
+            public static string PointerUrl => ServerFolder + Pointer;
+            public static string UrlOfCatalog(string file) => ServerFolder + file;
+            public static string UrlOf(string bundle) => ServerFolder + s_hasher.Compute(BytesOf(bundle));
+
+            public static byte[] BytesOf(string bundle) => Payload(string.Concat(Enumerable.Repeat(bundle + " ", 20)));
+
+            private CatalogBundle BundleOf(string name, bool isLocal = false)
+            {
+                byte[] bytes = BytesOf(name);
+                string hash = s_hasher.Compute(bytes);
+                _shortNames[hash] = name;
+                return new CatalogBundle { Name = name, Hash = hash, SizeBytes = bytes.Length, Local = isLocal };
+            }
+
+            public string PathOf(string bundle) => Path.Combine(Places.DownloadsFolder, s_hasher.Compute(BytesOf(bundle)));
+
+            /// <summary>The app starts.</summary>
+            public void Open()
+            {
+                Installed = InstalledContent.Open(
+                    Places, "1.0", InTheApp, bytes => CatalogCodec.Decode(bytes, Options.JsonParser), s_hasher);
+                Update = new ContentUpdate(Installed, Places, Options);
+            }
+
+            public Task<UpdateOutcome> OpenAndRunAsync(IProgress<float> page = null)
+            {
+                Open();
+                return Update.RunAsync(page);
+            }
+
+            /// <summary>What was asked for since the last time, in this order.</summary>
+            public string Asked()
+            {
+                var asked = new List<string>();
+                while (Server.Asked.TryDequeue(out string url)) asked.Add(ShortNameOf(url.Substring(ServerFolder.Length)));
+                return string.Join(" ", asked);
+            }
+
+            /// <summary>What lies among the downloads. A piece of a file shows with its ending.</summary>
+            public string Here() => !Directory.Exists(Places.DownloadsFolder) ? "no folder" :
+                string.Join(" ", Directory.GetFiles(Places.DownloadsFolder).Select(path => ShortNameOf(Path.GetFileName(path))).OrderBy(name => name, StringComparer.Ordinal));
+
+            private string ShortNameOf(string file) => _shortNames.TryGetValue(file, out string shortName) ? shortName : file;
+        }
+
+        /// <summary>A loading page. It must never see its bar go back.</summary>
+        private sealed class Page : IProgress<float>
+        {
+            public readonly List<float> Told = new List<float>();
+
+            public void Report(float fraction)
+            {
+                Assert(fraction > (Told.Count == 0 ? 0 : Told[Told.Count - 1]) && fraction <= 1, "the bar goes on, but after " + string.Join(", ", Told) + " comes " + fraction);
+                Told.Add(fraction);
+            }
+        }
+
+        private static void AssertOutcome(UpdateResult expected, string saying, UpdateOutcome outcome, string what)
+        {
+            AssertEqual(expected, outcome.Result, what + ", and it says: " + outcome);
+            Assert(outcome.Message.Contains(saying), what + ": '" + outcome.Message + "' does not say '" + saying + "'");
+        }
+
+        private static async Task NothingNew(string temp)
+        {
+            var tablet = new Tablet(temp);
+            var page = new Page();
+            AssertOutcome(UpdateResult.NothingNew, "'" + tablet.InTheApp + "', and it is here", await tablet.OpenAndRunAsync(page), "the content of the app");
+            AssertEqual("pointer", tablet.Asked(), "one request");
+            AssertEqual("no folder", tablet.Here(), "nothing is written");
+            AssertEqual(0, page.Told.Count, "the bar stands still while only the server is asked");
+            Assert(tablet.Update.HasServerAnswered, "now it is known what is wanted");
+
+            string second = tablet.Publish(2, "forest", "lake");
+            await tablet.OpenAndRunAsync();
+            tablet.Asked();
+            AssertOutcome(UpdateResult.NothingNew, second, await tablet.OpenAndRunAsync(), "a downloaded content");
+            AssertEqual("pointer", tablet.Asked(), "one request");
+            AssertEqual(0L, (await tablet.Update.RunAsync()).Bytes, "and no byte of a content");
+        }
+
+        private static async Task OneChangedBundle(string temp)
+        {
+            var tablet = new Tablet(temp);
+            string second = tablet.Publish(2, "forest", "lake"), third = tablet.Publish(3, "forest", "lake", "sea");
+            tablet.Name(second);
+            AssertOutcome(UpdateResult.Loaded, "'" + second + "' is here with 1 new bundle(s), this session takes it", await tablet.OpenAndRunAsync(), "the first download");
+            AssertEqual("pointer b2 lake", tablet.Asked(), "the forest is in the app");
+
+            tablet.Name(third);
+            var page = new Page();
+            UpdateOutcome outcome = await tablet.OpenAndRunAsync(page);
+            AssertOutcome(UpdateResult.Loaded, third, outcome, "the next one");
+            AssertEqual("pointer b3 sea", tablet.Asked(), "the lake is here");
+            AssertEqual(third, tablet.Installed.Chosen, "the same session takes it");
+            AssertEqual(third, tablet.Installed.Begin(), "really");
+            long bytes = new FileInfo(Path.Combine(tablet.Places.DownloadsFolder, third)).Length + Tablet.BytesOf("sea").Length;
+            AssertEqual(bytes, outcome.Bytes, "the catalog and the sea");
+            Assert(page.Told.Count > 5 && page.Told[0] < 0.2f, "the bar moves with the bytes: " + string.Join(", ", page.Told));
+            AssertEqual(1f, page.Told[page.Told.Count - 1], "up to its end");
+
+            tablet.Publish(4, "forest", "sea");
+            page = new Page();
+            outcome = await tablet.OpenAndRunAsync(page);
+            AssertOutcome(UpdateResult.Loaded, "with 0 new", outcome, "a content that only leaves something out");
+            AssertEqual("pointer b4", tablet.Asked(), "nothing is missing for it");
+            AssertEqual("1", string.Join(", ", page.Told), "there was nothing to wait for");
+        }
+
+        private static async Task NobodyIsAsked(string temp)
+        {
+            var tablet = new Tablet(temp);
+            string second = tablet.Publish(2, "forest", "lake");
+            tablet.Open();
+            AssertOutcome(UpdateResult.NotAsked, "Nobody has asked", await tablet.Update.Loading, "before the first call");
+            foreach (string origin in new[] { null, "" })
+            {
+                tablet.Options.Origin = origin;
+                AssertOutcome(UpdateResult.NotAsked, "no server", await tablet.OpenAndRunAsync(), "without an address");
+            }
+            tablet.Options.Origin = "https://cdn";
+
+            tablet.Options.Connection = () => DeviceConnection.None;
+            AssertOutcome(UpdateResult.NoConnection, "no connection", await tablet.OpenAndRunAsync(), "in the car");
+            tablet.Options.Connection = () => DeviceConnection.MobileData;
+            AssertOutcome(UpdateResult.MobileData, "mobile data", await tablet.OpenAndRunAsync(), "it can cost money");
+            Assert(!tablet.Update.HasServerAnswered, "so nothing is known about what is wanted");
+            AssertEqual(" no folder " + tablet.InTheApp, tablet.Asked() + " " + tablet.Here() + " " + tablet.Installed.Chosen, "nobody was asked, nothing written, the content of the app is there");
+
+            tablet.Options.MayUseMobileData = true;
+            AssertOutcome(UpdateResult.Loaded, second, await tablet.OpenAndRunAsync(), "the parents allow it");
+        }
+
+        private static async Task SilentServer(string temp)
+        {
+            var tablet = new Tablet(temp);
+            string second = tablet.Publish(2, "forest", "lake");
+            tablet.Options.AnswerLimit = s_soon;
+            tablet.Line.Trouble(Tablet.PointerUrl, 10, IsSilent);
+            AssertOutcome(UpdateResult.NoAnswer, "did not come within 0", await tablet.OpenAndRunAsync(), "nothing comes");
+            AssertEqual("pointer " + tablet.InTheApp, tablet.Asked() + " " + tablet.Installed.Chosen, "one request, and the content of the app is there");
+            Assert(!tablet.Update.HasServerAnswered, "that was no answer");
+            await Until(() => tablet.Line.Running == 0, "the end of the request");
+
+            // The time in all counts here too.
+            tablet.Options.AnswerLimit = s_never;
+            tablet.Options.TotalLimit = s_soon;
+            var answer = new TaskCompletionSource<bool>();
+            tablet.Line.Trouble(Tablet.PointerUrl, 10, _ => answer.Task);
+            AssertOutcome(UpdateResult.NotInTime, "The server has not answered after 0", await tablet.OpenAndRunAsync(), "the answer comes later");
+            answer.SetResult(true);
+            AssertOutcome(UpdateResult.Loaded, second, await tablet.Update.Loading, "but it comes");
+
+            foreach (var nothing in new[] { TimeSpan.Zero, TimeSpan.FromMilliseconds(-1), TimeSpan.FromSeconds(-5) })
+            {
+                tablet = new Tablet(temp);
+                second = tablet.Publish(2, "forest", "lake");
+                tablet.Options.TotalLimit = nothing;
+                AssertOutcome(UpdateResult.NotInTime, "The server has not answered", await tablet.OpenAndRunAsync(), "an app that does not wait at all");
+                AssertOutcome(UpdateResult.Loaded, second, await tablet.Update.Loading, "it comes all the same");
+            }
+
+            // A pointer that is not there is the page of an error, and a hotel answers everything with its own.
+            tablet = new Tablet(temp);
+            tablet.Options.AppVersion = "1.1";
+            AssertOutcome(UpdateResult.NoAnswer, "remote-catalog-pointer-1.1.txt", await tablet.OpenAndRunAsync(), "nobody has published for this version");
+            tablet.Options.AppVersion = "1.0";
+            tablet.Server.Put(Tablet.PointerUrl, Payload("<html><body>Welcome to our hotel</body></html>"));
+            AssertOutcome(UpdateResult.NoAnswer, "names no catalog", await tablet.OpenAndRunAsync(), "a page of the hotel");
+            AssertEqual("no folder", tablet.Here(), "nothing of that is kept");
+        }
+
+        private static async Task SlowServer(string temp)
+        {
+            var tablet = new Tablet(temp);
+            string second = tablet.Publish(2, "forest", "lake", "river", "sea", "well", "tree", "rock", "cave");
+            var goOn = new TaskCompletionSource<bool>();
+            foreach (string bundle in new[] { "lake", "river", "sea", "well" }) tablet.Line.Trouble(Tablet.UrlOf(bundle), 50, _ => goOn.Task);
+            int mostAtOnce = 0;
+            foreach (string bundle in new[] { "rock", "cave" })
+                tablet.Line.Trouble(Tablet.UrlOf(bundle), 50, _ => { mostAtOnce = Math.Max(mostAtOnce, tablet.Line.Running); return Task.Delay(5); });
+
+            tablet.Options.TotalLimit = s_soon;
+            var page = new Page();
+            UpdateOutcome outcome = await tablet.OpenAndRunAsync(page);
+            AssertOutcome(UpdateResult.NotInTime, "'" + second + "' is not here after 0", outcome, "it takes too long");
+            Assert(outcome.Bytes > 4 * 50, "so much has come: " + outcome.Bytes);
+            AssertEqual("pointer b2 lake river sea well", tablet.Asked(), "four at once");
+            Assert(!tablet.Update.Loading.IsCompleted, "it goes on");
+            AssertEqual(tablet.InTheApp, tablet.Installed.Begin(), "the app opens with what it has");
+            tablet.Installed.Works();
+
+            int told = page.Told.Count;
+            goOn.SetResult(true);
+            AssertOutcome(UpdateResult.Loaded, "with 7 new bundle(s), the next start takes it", await tablet.Update.Loading, "while somebody plays");
+            AssertEqual(1, mostAtOnce, "the last ones come one after the other");
+            AssertEqual(told, page.Told.Count, "the loading page is gone, nobody tells it anything");
+            tablet.Asked();
+
+            AssertOutcome(UpdateResult.NothingNew, second, await tablet.OpenAndRunAsync(), "the next start");
+            AssertEqual("pointer " + second, tablet.Asked() + " " + tablet.Installed.Begin(), "has all of it");
+        }
+
+        private static async Task NothingToOpen(string temp)
+        {
+            var tablet = new Tablet(temp, hasContentInside: false);
+            string first = tablet.Publish(1, "forest", "lake");
+            tablet.Options.TotalLimit = TimeSpan.FromMilliseconds(1);
+            tablet.Line.Trouble(Tablet.UrlOf("lake"), 50, _ => Task.Delay(100));
+            AssertOutcome(UpdateResult.Loaded, first, await tablet.OpenAndRunAsync(), "it comes long after the time in all");
+            AssertEqual(first, tablet.Installed.Chosen, "and this session takes it");
+
+            // But a silent line does not hold it for ever, and neither does a silent server.
+            tablet = new Tablet(temp, hasContentInside: false);
+            first = tablet.Publish(1, "forest", "lake");
+            tablet.Options.TotalLimit = TimeSpan.FromMilliseconds(1);
+            tablet.Options.SilenceLimit = s_soon;
+            for (int attempt = 0; attempt < 5; attempt++) tablet.Line.Trouble(Tablet.UrlOf("lake"), 50, IsSilent);
+            AssertOutcome(UpdateResult.Failed, "'lake' stalled", await tablet.OpenAndRunAsync(), "the line stands still five times");
+            AssertEqual("pointer b1 forest lake lake lake lake lake", tablet.Asked(), "that is often enough");
+            Assert(tablet.Installed.Chosen == null, "there is nothing to open");
+
+            tablet.Options.AnswerLimit = s_soon;
+            tablet.Line.Trouble(Tablet.PointerUrl, 0, IsSilent);
+            AssertOutcome(UpdateResult.NoAnswer, "did not come within 0", await tablet.Update.RunAsync(), "the server is silent now");
+            AssertOutcome(UpdateResult.Loaded, first, await tablet.Update.RunAsync(), "somebody tries it again in the same session");
+            AssertEqual("pointer pointer b1 lake", tablet.Asked(), "only the lake was missing");
+            AssertEqual(first, tablet.Installed.Begin(), "now there is something to open");
+        }
+
+        private static async Task LineBreaksInABundle(string temp)
+        {
+            var tablet = new Tablet(temp);
+            string second = tablet.Publish(2, "forest", "lake");
+            tablet.Line.Trouble(Tablet.UrlOf("lake"), 50, LineBreaks);
+            var page = new Page();
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            tablet.Options.RetryPause = TimeSpan.FromMilliseconds(300);
+            AssertOutcome(UpdateResult.Loaded, second, await tablet.OpenAndRunAsync(page), "the line breaks once");
+            Assert(clock.ElapsedMilliseconds > 290, "a line needs a moment to come back: " + clock.Elapsed);
+            tablet.Options.RetryPause = TimeSpan.FromMilliseconds(1);
+            AssertEqual("pointer b2 lake lake", tablet.Asked(), "it comes the second time");
+            AssertEqual("b2 lake note", tablet.Here(), "whole");
+
+            string third = tablet.Publish(3, "lake", "river", "sea");
+            for (int attempt = 0; attempt < 5; attempt++) tablet.Line.Trouble(Tablet.UrlOf("river"), 50, LineBreaks);
+            UpdateOutcome outcome = await tablet.OpenAndRunAsync();
+            AssertOutcome(UpdateResult.Failed, "'" + third + "' is not here, 1 of 2 new bundle(s) did not come. river: ", outcome, "it always breaks");
+            Assert(outcome.Message.Contains("the line broke"), "it says why: " + outcome);
+            AssertEqual(second, tablet.Installed.Chosen, "the app goes on with the last content");
+            AssertEqual("b2 b3 lake note sea", tablet.Here(), "what has come stays");
+            tablet.Asked();
+            AssertOutcome(UpdateResult.Loaded, third, await tablet.OpenAndRunAsync(), "the next start");
+            AssertEqual("pointer b3 river", tablet.Asked(), "loads only the rest");
+        }
+
+        private static async Task TroubleWithTheCatalog(string temp)
+        {
+            var tablet = new Tablet(temp);
+            string second = tablet.Publish(2, "forest", "lake");
+            string url = Tablet.UrlOfCatalog(second);
+            for (int attempt = 0; attempt < 4; attempt++) tablet.Line.Trouble(url, 10, LineBreaks);
+            AssertOutcome(UpdateResult.Loaded, second, await tablet.OpenAndRunAsync(), "the line breaks four times");
+            AssertEqual("pointer b2 b2 b2 b2 b2 lake", tablet.Asked(), "it has the same patience as a bundle");
+
+            tablet = new Tablet(temp);
+            second = tablet.Publish(2, "forest", "lake");
+            url = Tablet.UrlOfCatalog(second);
+            for (int attempt = 0; attempt < 5; attempt++) tablet.Line.Trouble(url, 10, LineBreaks);
+            AssertOutcome(UpdateResult.Failed, "'" + second + "' could not be loaded: the line broke", await tablet.OpenAndRunAsync(), "and five times");
+
+            tablet.Asked();
+            tablet.Options.CatalogLimit = s_soon;
+            for (int attempt = 0; attempt < 2; attempt++) tablet.Line.Trouble(url, 10, IsSilent);
+            AssertOutcome(UpdateResult.Loaded, second, await tablet.OpenAndRunAsync(), "it stands still twice");
+            AssertEqual("pointer b2 b2 b2 lake", tablet.Asked(), "that is tried again too");
+
+            tablet = new Tablet(temp);
+            second = tablet.Publish(2, "forest", "lake");
+            tablet.Server.Put(Tablet.UrlOfCatalog(second), Tablet.BytesOf("a page of the hotel"));
+            AssertOutcome(UpdateResult.Failed, "other bytes than its name says", await tablet.OpenAndRunAsync(), "something else under its name");
+            AssertEqual("no folder " + tablet.InTheApp, tablet.Here() + " " + tablet.Installed.Chosen, "nothing of it is kept");
+        }
+
+        private static async Task WrongBytes(string temp)
+        {
+            var tablet = new Tablet(temp);
+            string second = tablet.Publish(2, "forest", "lake", "river");
+            tablet.Server.Put(Tablet.UrlOf("lake"), Payload("a page of the hotel"));
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            AssertOutcome(UpdateResult.Failed, "lake: ", await tablet.OpenAndRunAsync(), "something else under the name of the lake");
+            Assert(clock.Elapsed < TimeSpan.FromSeconds(4), "a child waits for this: " + clock.Elapsed);
+            AssertEqual("pointer b2 lake river lake", tablet.Asked(), "one more attempt, wrong bytes seldom get better");
+            AssertEqual("b2 river", tablet.Here(), "nothing of them is kept");
+            AssertEqual(tablet.InTheApp, tablet.Installed.Begin(), "the app goes on with what it has");
+
+            tablet.Server.Put(Tablet.UrlOf("lake"), Tablet.BytesOf("lake"));
+            AssertOutcome(UpdateResult.Loaded, second, await tablet.OpenAndRunAsync(), "the owner has repaired it");
+            AssertEqual("pointer b2 lake", tablet.Asked(), "the river had come");
+        }
+
+        private static async Task ForAnotherApp(string temp)
+        {
+            var tablet = new Tablet(temp);
+            string other = tablet.Publish("2.0", "Android", 9, "forest", "lake");
+            AssertOutcome(UpdateResult.Refused, "'" + other + "', which is made for another version", await tablet.OpenAndRunAsync(), "content for the next app");
+            tablet.Name("readme.txt");
+            AssertOutcome(UpdateResult.Refused, "'readme.txt', which is not the name of a catalog", await tablet.OpenAndRunAsync(), "something else");
+            AssertEqual("pointer pointer", tablet.Asked(), "the name says it");
+
+            other = tablet.Publish("1.0", "iOS", 3, "forest", "lake");
+            AssertOutcome(UpdateResult.Refused, "'" + other + "' is made for iOS, and this is Android", await tablet.OpenAndRunAsync(), "it lies in the wrong folder");
+            AssertEqual("pointer b3", tablet.Asked(), "only the catalog says it, so that one has to come");
+            AssertEqual("no folder " + tablet.InTheApp, tablet.Here() + " " + tablet.Installed.Begin(), "nothing is kept of any of them");
+
+            string silent = tablet.Publish("1.0", null, 4, "forest", "lake");
+            AssertOutcome(UpdateResult.Loaded, silent, await tablet.OpenAndRunAsync(), "a catalog that does not say for what it is made");
+        }
+
+        private static async Task KnownByItsName(string temp)
+        {
+            var tablet = new Tablet(temp);
+            string older = tablet.Publish(0, "forest", "lake"), second = tablet.Publish(2, "forest", "lake"), third = tablet.Publish(3, "forest", "river");
+            tablet.Name(older);
+            AssertOutcome(UpdateResult.TooOld, "'" + older + "', which is older than the content of the app", await tablet.OpenAndRunAsync(), "from before this app");
+            tablet.Name(second);
+            await tablet.OpenAndRunAsync();
+            tablet.Installed.Begin();
+            tablet.Installed.Works();
+            tablet.Name(third);
+            await tablet.OpenAndRunAsync();
+            tablet.Installed.Begin();
+            tablet.Asked();
+
+            tablet.Name(second);
+            AssertOutcome(UpdateResult.NothingNew, "'" + second + "', so the owner has gone back to it", await tablet.OpenAndRunAsync(), "he has seen his mistake");
+            AssertEqual(second, tablet.Installed.Begin(), "the tablet goes back too");
+            tablet.Installed.Fails(fileWasDamaged: false);
+            AssertOutcome(UpdateResult.KnownAsBad, "'" + second + "', which has not worked", await tablet.OpenAndRunAsync(), "that one does not work either");
+            AssertEqual("pointer pointer", tablet.Asked(), "a word of the server is enough for each of these");
+        }
+
+        private static async Task NoRoom(string temp)
+        {
+            var tablet = new Tablet(temp);
+            string second = tablet.Publish(2, "forest", "lake", "river");
+            tablet.Options.DiskSpace = new FakeDiskSpace { Free = Tablet.BytesOf("lake").Length + 10 };
+            AssertOutcome(UpdateResult.NoRoom, "2 of 2 new bundle(s) did not come. lake: The missing content needs", await tablet.OpenAndRunAsync(), "one of them would fit");
+            AssertEqual("pointer b2", tablet.Asked(), "but not both, so none is asked for");
+            AssertEqual(tablet.InTheApp, tablet.Installed.Begin(), "the app goes on with what it has");
+
+            // It gets full while they come. The reason of that is worth more than the one of the first bundle.
+            tablet.Options.DiskSpace = new FakeDiskSpace();
+            for (int attempt = 0; attempt < 5; attempt++) tablet.Line.Trouble(Tablet.UrlOf("lake"), 50, LineBreaks);
+            tablet.Line.Trouble(Tablet.UrlOf("river"), 50, DiskIsFull);
+            AssertOutcome(UpdateResult.NoRoom, "2 of 2 new bundle(s) did not come. river: The device is full", await tablet.OpenAndRunAsync(), "the other one has only a bad line");
+            AssertEqual("b2", tablet.Here(), "no piece takes room");
+
+            // Not even the catalog. A file stands where the folder should be.
+            tablet = new Tablet(temp);
+            second = tablet.Publish(2, "forest", "lake");
+            File.WriteAllText(tablet.Places.DownloadsFolder, "");
+            AssertOutcome(UpdateResult.NoRoom, "'" + second + "' cannot be kept", await tablet.OpenAndRunAsync(), "nothing can be written");
+            AssertEqual("pointer b2", tablet.Asked(), "so no bundle is asked for");
+        }
+
+        private static async Task LeavesItsWiFi(string temp)
+        {
+            var tablet = new Tablet(temp);
+            string second = tablet.Publish(2, "forest", "lake");
+            var now = DeviceConnection.WiFi;
+            int askedOutside = 0;
+            tablet.Options.Connection = () =>
+            {
+                if (now == DeviceConnection.MobileData) askedOutside++;
+                return now;
+            };
+            Task Leaves(CancellationToken stop)
+            {
+                now = DeviceConnection.MobileData;
+                return LineBreaks(stop);
+            }
+
+            tablet.Line.Trouble(Tablet.UrlOf("lake"), 50, Leaves);
+            AssertOutcome(UpdateResult.MobileData, "lake: The device is on mobile data", await tablet.OpenAndRunAsync(), "in the middle of the lake");
+            AssertEqual("pointer b2 lake", tablet.Asked(), "it is not asked for again");
+            AssertEqual(1, askedOutside, "and nobody waits for the Wi-Fi to come back");
+
+            now = DeviceConnection.WiFi;
+            tablet.Line.Trouble(Tablet.UrlOfCatalog(second), 10, Leaves);
+            AssertOutcome(UpdateResult.MobileData, "'" + second + "' could not be loaded: The device is on mobile data", await tablet.OpenAndRunAsync(), "in the middle of the catalog");
+            AssertEqual("pointer b2", tablet.Asked(), "nor is that one");
+
+            now = DeviceConnection.WiFi;
+            AssertOutcome(UpdateResult.Loaded, second, await tablet.OpenAndRunAsync(), "at home again");
+        }
+
+        private static async Task ConnectionComesBack(string temp)
+        {
+            var tablet = new Tablet(temp);
+            string second = tablet.Publish(2, "forest", "lake");
+            int away = 0;
+            tablet.Options.Connection = () => away-- > 0 ? DeviceConnection.None : DeviceConnection.WiFi;
+            tablet.Line.Trouble(Tablet.UrlOf("lake"), 50, stop => { away = 3; return LineBreaks(stop); });
+            AssertOutcome(UpdateResult.Loaded, second, await tablet.OpenAndRunAsync(), "behind the next corner");
+            AssertEqual("pointer b2 lake lake", tablet.Asked(), "nobody was asked without a connection");
+
+            string third = tablet.Publish(3, "forest", "river");
+            tablet.Line.Trouble(Tablet.UrlOf("river"), 50, stop => { away = int.MaxValue; return LineBreaks(stop); });
+            AssertOutcome(UpdateResult.NoConnection, "'" + third + "' is not here, 1 of 1 new bundle(s) did not come. river: The device has no connection", await tablet.OpenAndRunAsync(), "it does not come back");
+        }
+
+        private static async Task FileGoesMeanwhile(string temp)
+        {
+            var tablet = new Tablet(temp);
+            tablet.Publish(2, "forest", "lake");
+            await tablet.OpenAndRunAsync();
+            tablet.Asked();
+
+            // The app has found out that the lake is damaged and has deleted it.
+            string third = tablet.Publish(3, "forest", "lake", "river");
+            Func<CancellationToken, Task> Deletes(string bundle) => _ => { File.Delete(tablet.PathOf(bundle)); return Task.CompletedTask; };
+            tablet.Line.Trouble(Tablet.UrlOf("river"), 50, Deletes("lake"));
+            var page = new Page();
+            AssertOutcome(UpdateResult.Loaded, "'" + third + "' is here with 2 new bundle(s)", await tablet.OpenAndRunAsync(page), "the lake goes while the river comes");
+            AssertEqual("pointer b3 river lake", tablet.Asked(), "the catalog has not gone");
+            AssertEqual("b2 b3 lake note river", tablet.Here(), "all of it is here");
+
+            // That does not go on for ever.
+            string fourth = tablet.Publish(4, "lake", "river", "sea");
+            tablet.Line.Trouble(Tablet.UrlOf("sea"), 50, Deletes("lake")).Trouble(Tablet.UrlOf("lake"), 50, Deletes("river"));
+            AssertOutcome(UpdateResult.Failed, "'" + fourth + "' is not here, its files do not stay", await tablet.OpenAndRunAsync(), "then the river goes");
+            AssertEqual("pointer b4 sea lake", tablet.Asked(), "twice is enough");
+            AssertOutcome(UpdateResult.Loaded, fourth, await tablet.OpenAndRunAsync(), "the next start");
+            AssertEqual("pointer b4 river", tablet.Asked(), "loads the rest");
+        }
+
+        private static async Task Cancelled(string temp)
+        {
+            foreach (string at in new[] { "the pointer", "the catalog", "a bundle" })
+            {
+                var tablet = new Tablet(temp);
+                string second = tablet.Publish(2, "forest", "lake");
+                using var cancelled = new CancellationTokenSource();
+                string url = at == "the pointer" ? Tablet.PointerUrl : at == "the catalog" ? Tablet.UrlOfCatalog(second) : Tablet.UrlOf("lake");
+                tablet.Line.Trouble(url, 10, async stop =>
+                {
+                    cancelled.Cancel();
+                    try { await IsSilent(stop); }
+                    finally { await Task.Delay(20); } // it needs a moment to stop
+                });
+                tablet.Open();
+                Assert(await IsCancelled(tablet.Update.RunAsync(null, cancelled.Token)), "at " + at);
+                Assert(tablet.Line.Running == 0 || at != "a bundle", "a bundle has stopped by then"); // the others are left alone, see TimedDownload
+                AssertOutcome(UpdateResult.Failed, "stopped", await tablet.Update.Loading, "nobody hears of it, but it has an end: " + at);
+                Assert(!tablet.Here().Contains(".part"), "no piece is left: " + tablet.Here());
+
+                await Until(() => tablet.Line.Running == 0, "the end at " + at);
+                tablet.Asked();
+                Assert(await IsCancelled(tablet.Update.RunAsync(null, cancelled.Token)), "who is cancelled before");
+                AssertEqual("", tablet.Asked(), "asks nobody");
+                AssertOutcome(UpdateResult.Loaded, second, await tablet.Update.RunAsync(), "somebody else can go on after " + at);
+            }
+        }
+
+        private static async Task StopsQuietly(string temp)
+        {
+            foreach (bool isStopped in new[] { false, true })
+            {
+                var tablet = new Tablet(temp);
+                string second = tablet.Publish(2, "forest", "lake");
+                tablet.Options.TotalLimit = s_soon;
+                using var caller = new CancellationTokenSource();
+                var goOn = new TaskCompletionSource<bool>();
+                tablet.Line.Trouble(Tablet.UrlOf("lake"), 50, stop => Task.WhenAny(goOn.Task, IsSilent(stop)));
+                tablet.Open();
+                AssertEqual(UpdateResult.NotInTime, (await tablet.Update.RunAsync(null, caller.Token)).Result, "it goes on");
+                caller.Cancel();
+                Assert(!tablet.Update.Loading.IsCompleted, "that call is over, so its caller has no say any more");
+
+                if (isStopped)
+                {
+                    await tablet.Update.StopAsync();
+                    AssertOutcome(UpdateResult.Failed, "stopped", await tablet.Update.Loading, "the app closes the session");
+                    AssertEqual("0 b2", tablet.Line.Running + " " + tablet.Here(), "nothing is running and no piece is left");
+                }
+                else
+                {
+                    goOn.SetResult(true);
+                    AssertOutcome(UpdateResult.Loaded, second, await tablet.Update.Loading, "it comes to its end");
+                }
+            }
+        }
+
+        private static async Task SecondCall(string temp)
+        {
+            var tablet = new Tablet(temp);
+            string second = tablet.Publish(2, "forest", "lake");
+            tablet.Options.TotalLimit = s_soon;
+            var goOn = new TaskCompletionSource<bool>();
+            tablet.Line.Trouble(Tablet.UrlOf("lake"), 50, _ => goOn.Task);
+            AssertEqual(UpdateResult.NotInTime, (await tablet.OpenAndRunAsync()).Result, "the first one gives up");
+
+            tablet.Options.TotalLimit = s_never;
+            var page = new Page();
+            Task<UpdateOutcome> again = tablet.Update.RunAsync(page);
+            goOn.SetResult(true);
+            AssertOutcome(UpdateResult.Loaded, second, await again, "the second one waits for the same loading");
+            AssertEqual("pointer b2 lake", tablet.Asked(), "nothing is asked for twice");
+            Assert(page.Told.Count > 1 && page.Told[0] >= 0.5f, "its page moves from where the loading stands: " + string.Join(", ", page.Told));
+
+            AssertOutcome(UpdateResult.NothingNew, second, await tablet.Update.RunAsync(), "a later one asks again");
+            AssertEqual("pointer", tablet.Asked(), "because the server can name something else by now");
+        }
+
+        private static async Task LaterCall(string temp)
+        {
+            var tablet = new Tablet(temp);
+            tablet.Publish(2, "forest", "lake");
+            await tablet.OpenAndRunAsync(new Page());
+
+            string third = tablet.Publish(3, "forest", "lake", "sea");
+            var page = new Page();
+            UpdateOutcome outcome = await tablet.Update.RunAsync(page);
+            AssertOutcome(UpdateResult.Loaded, third, outcome, "the owner has published while the app runs");
+            Assert(page.Told.Count > 5 && page.Told[0] < 0.2f, "its bar begins at the beginning: " + string.Join(", ", page.Told));
+            AssertEqual(new FileInfo(Path.Combine(tablet.Places.DownloadsFolder, third)).Length + Tablet.BytesOf("sea").Length, outcome.Bytes, "nobody counts the lake again");
+
+            tablet.Options.TotalLimit = s_soon;
+            tablet.Line.Trouble(Tablet.PointerUrl, 10, IsSilent);
+            outcome = await tablet.Update.RunAsync();
+            AssertOutcome(UpdateResult.NotInTime, "The server has not answered", outcome, "and nobody speaks of the last content");
+            AssertEqual(0L, outcome.Bytes, "or of its bytes");
+            await tablet.Update.StopAsync();
+        }
+
+        private static async Task AfterTheBeginning(string temp)
+        {
+            var tablet = new Tablet(temp);
+            string second = tablet.Publish(2, "forest", "lake");
+            tablet.Open();
+            tablet.Installed.Begin();
+            AssertOutcome(UpdateResult.Loaded, "the next start takes it", await tablet.Update.RunAsync(), "the content of the app is in use");
+            AssertEqual(tablet.InTheApp, tablet.Installed.Chosen, "and stays that");
+            tablet.Open();
+            AssertEqual(second, tablet.Installed.Chosen, "the next start");
+        }
+
+        private static async Task OddErrors(string temp)
+        {
+            var tablet = new Tablet(temp);
+            string second = tablet.Publish(2, "forest", "lake");
+            Task Breaks(CancellationToken _) => throw new InvalidOperationException("a mistake in the transport");
+            tablet.Line.Trouble(Tablet.PointerUrl, 10, Breaks);
+            AssertOutcome(UpdateResult.NoAnswer, "a mistake in the transport", await tablet.OpenAndRunAsync(), "at the pointer");
+            for (int attempt = 0; attempt < 5; attempt++) tablet.Line.Trouble(Tablet.UrlOfCatalog(second), 10, Breaks);
+            AssertOutcome(UpdateResult.Failed, "a mistake in the transport", await tablet.OpenAndRunAsync(), "at the catalog");
+            for (int attempt = 0; attempt < 5; attempt++) tablet.Line.Trouble(Tablet.UrlOf("lake"), 10, Breaks);
+            AssertOutcome(UpdateResult.Failed, "a mistake in the transport", await tablet.OpenAndRunAsync(), "at a bundle");
+            tablet.Options.Connection = () => throw new InvalidOperationException("a mistake in the device");
+            AssertOutcome(UpdateResult.Failed, "a mistake in the device", await tablet.OpenAndRunAsync(), "before all of them");
+        }
+
+        private static async Task BrokenContent(string temp)
+        {
+            var tablet = new Tablet(temp);
+            string second = tablet.Publish(2, "forest", "lake"), broken = tablet.Publish(3, "forest", "river");
+            tablet.Name(second);
+            await tablet.OpenAndRunAsync();
+            tablet.Installed.Begin();
+            tablet.Installed.Works();
+            tablet.Installed.Sweep();
+
+            tablet.Name(broken);
+            for (int start = 0; start < 2; start++)
+            {
+                await tablet.OpenAndRunAsync();
+                AssertEqual(broken, tablet.Installed.Begin(), "it is new, and it ends the app"); // no word that it works
+            }
+            tablet.Asked();
+            for (int start = 0; start < 3; start++)
+            {
+                AssertOutcome(UpdateResult.KnownAsBad, broken, await tablet.OpenAndRunAsync(), "the third start and all later ones");
+                AssertEqual(second, tablet.Installed.Begin(), "take the last content that has worked");
+                tablet.Installed.Works();
+                tablet.Installed.Sweep();
+            }
+            AssertEqual("pointer pointer pointer", tablet.Asked(), "nothing of the broken one is asked for again");
+            AssertEqual("b2 lake note", tablet.Here(), "and its files are gone");
+        }
+
+        private static async Task OnTheCallersThread(string temp)
+        {
+            var tablet = new Tablet(temp);
+            string second = tablet.Publish(2, "forest", "lake", "river", "sea", "well", "tree");
+            var threads = new HashSet<int>();
+            tablet.Options.Connection = () =>
+            {
+                lock (threads) threads.Add(Thread.CurrentThread.ManagedThreadId);
+                return DeviceConnection.WiFi;
+            };
+            tablet.Options.Transport = new WatchedTransport(tablet.Line, threads);
+            for (int i = 0; i < 2; i++) tablet.Line.Trouble(Tablet.UrlOf("lake"), 50, LineBreaks);
+            AssertOutcome(UpdateResult.Loaded, second, await tablet.OpenAndRunAsync(), "all of it comes");
+            AssertEqual("1 " + Thread.CurrentThread.ManagedThreadId, threads.Count + " " + string.Join(", ", threads), "Unity answers its main thread only");
+        }
+
+        /// <summary>Remembers on which threads it was asked. It is one of those that say nothing before the end.</summary>
+        private sealed class WatchedTransport : IDownloadTransport
+        {
+            private readonly IDownloadTransport _inner;
+            private readonly HashSet<int> _threads;
+
+            public WatchedTransport(IDownloadTransport inner, HashSet<int> threads)
+            {
+                _inner = inner;
+                _threads = threads;
+            }
+
+            public Task<byte[]> DownloadBytesAsync(string url, CancellationToken cancellationToken = default) =>
+                Watched().DownloadBytesAsync(url, cancellationToken);
+
+            public Task DownloadToFileAsync(string url, string destinationPath, CancellationToken cancellationToken = default) =>
+                Watched().DownloadToFileAsync(url, destinationPath, cancellationToken);
+
+            private IDownloadTransport Watched()
+            {
+                lock (_threads) _threads.Add(Thread.CurrentThread.ManagedThreadId);
+                return _inner;
+            }
+        }
+    }
+}

@@ -84,9 +84,13 @@ namespace PFound.ContentDelivery.Core
         public NotedContent Find(string catalog) =>
             Good.Catalog == catalog ? Good : Trial.Catalog == catalog ? Trial : Next.Catalog == catalog ? Next : default;
 
-        /// <summary>Puts the content at the end of the line. When it stands in the line already, it keeps its place.</summary>
+        /// <summary>
+        /// Puts the content at the end of the line. When it stands in the line already, it keeps its place. It is not bad any more:
+        /// what is loaded gets its starts.
+        /// </summary>
         public void Add(NotedContent content)
         {
+            _bad.Remove(content.Catalog);
             if (Good.Catalog == content.Catalog) Good = content;
             else if (Trial.Catalog == content.Catalog) Trial = content;
             else Next = content;

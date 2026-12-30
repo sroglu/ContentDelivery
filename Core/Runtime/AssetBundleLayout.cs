@@ -21,11 +21,26 @@ namespace PFound.ContentDelivery.Core
         /// </summary>
         public const string EmbeddedCatalogPointerFileName = "embedded-catalog-pointer.txt";
 
+        private const string RemotePointerName = "remote-catalog-pointer", RemotePointerEnding = ".txt";
+
         /// <summary>
         /// Fixed pointer file the remote publishes so the app can discover the current catalog file name without a
         /// directory listing. PFound's own name (the publish step writes it, the resolver reads it).
         /// </summary>
-        public const string RemoteCatalogPointerFileName = "remote-catalog-pointer.txt";
+        public const string RemoteCatalogPointerFileName = RemotePointerName + RemotePointerEnding;
+
+        /// <summary>
+        /// The pointer that only the apps of one version ask for. Content is made for one version of the app, and all of them ask
+        /// the same server. With one pointer for all, the content for a new app would end the updates of everybody who does not
+        /// have that app yet.
+        /// </summary>
+        public static string RemoteCatalogPointerFileNameFor(string appVersion) =>
+            RemotePointerName + "-" + CatalogNameVersion.SpellAppVersion(appVersion) + RemotePointerEnding;
+
+        /// <summary>Whether a file with this name is a pointer on the server, the general one or the one of a version.</summary>
+        public static bool IsRemoteCatalogPointer(string fileName) =>
+            fileName.StartsWith(RemotePointerName, StringComparison.OrdinalIgnoreCase) &&
+            fileName.EndsWith(RemotePointerEnding, StringComparison.OrdinalIgnoreCase);
 
         /// <summary>The key in the remote pointer file whose value is the current catalog file name.</summary>
         public const string CatalogFileNameKey = "catalogFileName";
@@ -100,7 +115,7 @@ namespace PFound.ContentDelivery.Core
 
         /// <summary>
         /// Whether a file name inside a platform folder is a real shippable bundle payload (so a folder that holds one
-        /// counts as carrying embedded content). Rejects the non-payload sidecars: Unity meta files, the two pointer
+        /// counts as carrying embedded content). Rejects the non-payload sidecars: Unity meta files, the pointer
         /// files, and any catalog artifact (<c>catalog*</c>). The argument may be a bare name or a full path — only the
         /// leaf is judged.
         /// </summary>
@@ -114,7 +129,7 @@ namespace PFound.ContentDelivery.Core
                 leaf.EndsWith(".meta", StringComparison.OrdinalIgnoreCase) ||
                 IsCatalog(leaf) ||
                 string.Equals(leaf, EmbeddedCatalogPointerFileName, StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(leaf, RemoteCatalogPointerFileName, StringComparison.OrdinalIgnoreCase);
+                IsRemoteCatalogPointer(leaf);
             return !isSidecar;
         }
 

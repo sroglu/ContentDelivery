@@ -87,6 +87,9 @@ namespace PFound.ContentDelivery
             loads.Push(open);
         }
 
+        /// <summary>A bundle could not be opened, and not the content was to blame but its file on this device.</summary>
+        internal bool HasFoundDamage => _registry.HasFoundDamage;
+
         /// <summary>Reports the bundles this source currently holds resident (for the memory report).</summary>
         public IReadOnlyList<BundleMemoryRow> SnapshotBundleRows() => _registry.SnapshotMemoryRows();
 
@@ -138,8 +141,8 @@ namespace PFound.ContentDelivery
         /// </summary>
         /// <returns>
         /// How it ended. A bundle that failed is no exception, because the others are there and can be used: it is in
-        /// <see cref="SchedulerResult.Failures"/> with its reason, and a warning says so too. Without any missing bundle
-        /// all numbers are 0.
+        /// <see cref="SchedulerResult.Failures"/> with its reason, and in the log like one that a load needs. Without any
+        /// missing bundle all numbers are 0.
         /// </returns>
         public async UniTask<SchedulerResult> PreloadAsync(
             int maxPhaseInclusive, System.IProgress<SchedulerProgress> progress, CancellationToken cancellationToken = default)
@@ -148,8 +151,7 @@ namespace PFound.ContentDelivery
             using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _work.Closing);
             var result = await new DownloadScheduler(_provisioner)
                 .ProvisionAsync(BuildPreloadQueue(maxPhaseInclusive), progress, stop.Token).AsUniTask();
-            if (result.Failed > 0)
-                Debug.LogWarning($"[ContentDelivery] {result.Failed} bundle(s) could not be downloaded:\n{string.Join("\n", result.Failures)}");
+            foreach (var failure in result.Failures) _registry.OnMissing(failure.Bundle, failure.Error);
             return result;
         }
 

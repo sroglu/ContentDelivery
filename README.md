@@ -2,18 +2,22 @@
 
 Addressable content delivery: author assets into groups, build AssetBundles + a content catalog, ship
 them inside of the app (StreamingAssets), update them from a server (CDN), and load them at runtime by string
-address with per-owner reference counting. `AssetManager` is a static seam (author + build in the editor, then call
-one initialize at startup); an optional `ContentDeliveryRuntime` host adds the frame pump for deferred
-unload and the `Application.lowMemory` hook.
+address with per-owner reference counting. `AssetManager` is a static seam (author + build in the editor, then open
+one `ContentSession` at startup); a hidden host object, `ContentDeliveryRuntime`, hears from Unity that the app goes into
+the background or that memory is low, and adds the frame pump for deferred unload.
 
 ## Quick reference
 
 ```csharp
-// 1. Wire the content up once at app startup (before any load): the newest that the server has, or what the app has inside.
-ContentDeliveryInitResult start = await ContentDeliveryBootstrap.InitializeWithFallbackAsync(new RemoteContentConfig(
-    "https://cdn.example.com/game", ContentPlatform.ActivePlatformFolder(), catalogFileName: null));
+// 1. Once at app startup, behind the loading page and before any load: the newest content that is whole on this device.
+ContentSession session = await ContentSession.OpenAsync(new ContentSessionOptions { Origin = "https://cdn.example.com/game" }, ct);
+UpdateOutcome outcome = await session.UpdateAsync(loadingBar, ct);   // 15 seconds at most. Without a server it goes on too
+session.Use();
 
-// 2. Load by address, ref-counted; release when done. All who ask for an address share one load.
+// 2. In every start: say that the first screen stands. New content that never comes so far is given up.
+session.Works();                              // or: await session.UseContentOfTheAppAsync();
+
+// 3. Load by address, ref-counted; release when done. All who ask for an address share one load.
 AsyncAssetLoadHandle<Texture2D> handle = AssetManager.LoadAssetAsync<Texture2D>("ui/hero");
 Texture2D tex = await handle;
 handle.Release();
@@ -25,19 +29,21 @@ var hero = await loader.InstantiateAsync<GameObject>("props/hero");   // never a
 
 | Surface | Type |
 | --- | --- |
+| A whole start | `ContentSession` (+ `ContentSessionOptions`): what the device has, what the server has, and the way back when new content does not work |
+| What has come of it | `UpdateOutcome`: `UpdateResult`, a sentence for the log, bytes |
 | Async load / instantiate | `AssetManager` (static) → `AsyncAssetLoadHandle<T>` |
 | Owner-scoped loads | `AssetLoader : IDisposable` |
 | What has failed | `AssetManager.LoadFailed` (address, reason), once for each load |
 | Other content in a running app | `await AssetManager.ReplaceSourceAsync(old, next)`, behind a loading page |
 | Sync catalog-driven load | `ContentCatalogService` (`Current`) |
-| Startup wiring | `ContentDeliveryBootstrap.InitializeWithFallbackAsync`, or `InitializeAsync` for the content the app was built with |
+| The older ways to start | `ContentDeliveryBootstrap.InitializeWithFallbackAsync`, or `InitializeAsync` for the content the app was built with |
 | Where bundles lie on the device | in the app, or in `ContentPlatform.DownloadsFolder()`, which is not in the backup; `BundlePlaces` says which |
 | Scenes from bundles | `ContentSceneLoader.LoadSceneAsync` → `LoadedContentScene` |
-| Bundle-packed SpriteAtlases | `SpriteAtlasBinder.Enable()` (auto via bootstrap) |
+| Bundle-packed SpriteAtlases | `SpriteAtlasBinder.Enable()` (a session does it) |
 | Memory pressure / grace unload | `AssetManager.DeferredUnloadFrames`, `HandleLowMemory` + `ContentDeliveryRuntime` |
 | Download beforehand | `RemoteBundleAssetSource.PreloadAsync` → `SchedulerResult` (which bundles failed and why); `SchedulerProgress.Fraction` for a loading bar |
 | Download policy | `DownloadSchedulerOptions` (split retry + stall watchdog), `DownloadSpeedMeter` |
-| How long the start waits | `ContentServiceOptions.PointerTimeLimit`, `CatalogTimeLimit`; then the content that the app has |
+| How long the start waits | `ContentSessionOptions.AnswerLimit`, `TotalLimit`; then the content that the device has |
 | Authoring (editor) | `AssetGroup`, `CatalogEditorConfig` SOs + `PFound/Content Delivery/…` menu |
 | What lies in which bundle (editor) | `ContentBuildReport.Layout`, or without a build `BundleBuildPipeline.Plan(groups)` → `ContentLayout` |
 | Diagnostics | `ContentMemoryReporter.Capture(deep)` → `ContentMemoryReport` |
@@ -47,8 +53,9 @@ by the build itself: into the bundle that needs it, or into a shared bundle when
 writes a readable list of it, `ContentBuild/content-<platform>.txt`.
 
 A `Local` group ships inside of the app, a `Remote` one lies only on the server. Both are published, so both can change
-without an update of the app. The first publish with this version must not reach the apps from before. MODULE.md says
-why, and what else to know before a publish (§2, "What an app in the store gets").
+without an update of the app. A publish is for the apps of one version: each version has a pointer of its own on the server.
+The first publish with this version of the module must not reach the apps from before. MODULE.md says why, and what else to
+know before a publish (§2, "What an app in the store gets").
 
 ## Dependencies
 
@@ -57,8 +64,8 @@ why, and what else to know before a publish (§2, "What an app in the store gets
 
 ## Docs
 
-Deep reference: [MODULE.md](MODULE.md) — assemblies, the full API, the IAssetSource chain, the SBP
-build path, editor fast-path, what happens without network or room and when a load fails, how to change the content
+Deep reference: [MODULE.md](MODULE.md) — assemblies, the full API, the SBP build path, what one start does (§3), the
+IAssetSource chain, editor fast-path, what happens without network or room and when a load fails, how to change the content
 while the app runs, and `PFOUND_BESTHTTP` transport selection.
 
 Part of the PFound modular Unity foundation.
