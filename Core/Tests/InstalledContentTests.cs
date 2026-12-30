@@ -31,6 +31,7 @@ namespace PFound.ContentDelivery.Core.Tests
             Program.Run("InstalledContent: two starts without the word are bad, also when the next content waits already", Choose_TwoStarts);
             Program.Run("InstalledContent: a start on trial is counted on the disk before it begins", Begin_CountsFirst);
             Program.Run("InstalledContent: when the note cannot be written, nothing on trial is taken", Begin_NotCounted);
+            Program.Run("InstalledContent: there is room again in the same start, and nothing false is noted and nothing lost", Begin_RoomAgain);
             Program.Run("InstalledContent: every answer to a name of the server", Judge_EveryAnswer);
             Program.Run("InstalledContent: a name is compared with the version of the app, however that is written", Judge_Versions);
             Program.Run("InstalledContent: the server goes back, to each place in the line and to what is not known", Judge_GoesBack);
@@ -346,6 +347,24 @@ namespace PFound.ContentDelivery.Core.Tests
                             Assert(tablet.Note.IsBad(bad), bad + " is not lost, after the moments " + first + " and " + second);
                     }
 
+            // Within one start: the new note does not get its name, the old one is gone already, and the app ends in the next write.
+            for (int moment = 0; moment <= 2 * All; moment++)
+            {
+                var disk = new FakeDisk { Has = FakeDisk.Trouble.NoRename };
+                var file = new NoteFile(disk);
+                ContentNote note = file.Read("1.0", "app");
+                note.CallBad("one");
+                Assert(!file.TryWrite(note), "it has no name");
+
+                disk.Has = FakeDisk.Trouble.None;
+                disk.MomentsLeft = moment;
+                note.CallBad("two");
+                try { file.TryWrite(note); }
+                catch (AppEnded) { }
+                disk.MomentsLeft = FakeDisk.NeverEnds;
+                Assert(new NoteFile(disk).Read("1.0", "app").IsBad("one"), "the only whole one is not written over, moment " + moment);
+            }
+
             void WriteUntil(Tablet tablet, int moment, string bad)
             {
                 tablet.Disk.MomentsLeft = moment;
@@ -598,6 +617,38 @@ namespace PFound.ContentDelivery.Core.Tests
                     tablet.Disk.Has = trouble;
                     AssertEqual(tablet.InTheApp.Name, session.Begin(), trouble + ": it is not taken either");
                 }
+        }
+
+        private static void Begin_RoomAgain()
+        {
+            var tablet = new Tablet();
+            Content good = tablet.Make(4), next = tablet.Make(5);
+            tablet.StartThatWorks(good);
+            for (int start = 1; start <= 2; start++)
+            {
+                InstalledContent session = tablet.Open();
+                session.Judge(next.Name);
+                tablet.Disk.Has = FakeDisk.Trouble.NoRoom;
+                if (start == 1) tablet.Load(session, next); // only the memory knows that it is on trial
+                AssertEqual(good.Name, session.Begin(), "nobody would count, start " + start);
+                session.Works();
+                tablet.Disk.Has = FakeDisk.Trouble.None;
+                session.Sweep();
+                AssertEqual(0, tablet.Note.StartsOf(next.Name), "it was never taken, start " + start);
+            }
+            AssertEqual(next.Name, tablet.StartWithoutInternet().Chosen, "its files are here, and it has all its starts");
+
+            // The same when it waits for the next start.
+            tablet = new Tablet();
+            tablet.StartThatWorks(tablet.Make(4));
+            InstalledContent running = tablet.StartWithoutInternet();
+            running.Judge((next = tablet.Make(5)).Name);
+            tablet.Disk.Has = FakeDisk.Trouble.NoRoom;
+            tablet.Load(running, next);
+            running.Works();
+            tablet.Disk.Has = FakeDisk.Trouble.None;
+            running.Sweep();
+            AssertEqual(next.Name, tablet.StartWithoutInternet().Chosen, "its files are here too");
         }
 
         private static void Judge_EveryAnswer()
@@ -875,6 +926,7 @@ namespace PFound.ContentDelivery.Core.Tests
             AssertEqual(good.Name, session.Chosen, "the last one that has worked");
             session.Works();
             session.Fails(fileWasDamaged: false);
+            AssertThrows<InvalidOperationException>(session.Sweep, "that word was for the other content");
             Assert(tablet.StartWithoutInternet().IsContentOfTheApp, "also a good one can be found bad later");
         }
 
@@ -1588,6 +1640,7 @@ namespace PFound.ContentDelivery.Core.Tests
                 bool goesOn = !Chance(4);
                 while (goesOn && !Chance(10)) goesOn = update.MoveNext();
                 Begin(session);
+                if (_disk.Has != FakeDisk.Trouble.None && Chance(3)) ChangeDisk();
                 while (goesOn && Chance(2)) goesOn = update.MoveNext();
                 OpenFirstScreen(session);
                 while (goesOn && Chance(2)) goesOn = update.MoveNext();
@@ -1753,10 +1806,13 @@ namespace PFound.ContentDelivery.Core.Tests
             private void Begin(InstalledContent session)
             {
                 Published chosen = Named(session.Chosen);
+                int mostTries = chosen.MostTries;
                 if (!chosen.HasWorked || !_isCertain) chosen.MostTries++;
                 _inUse = Named(session.Begin());
                 _hasBegun = true;
                 Tell("  It begins with", _inUse);
+                // Only a note that has not got its name can still say that this content was taken.
+                if (_inUse != chosen && _disk.Has == FakeDisk.Trouble.NoRoom) chosen.MostTries = mostTries;
 
                 CheckTaken(_inUse);
                 if (_disk.Refused == 0) Assert(_inUse == chosen, Newest);
