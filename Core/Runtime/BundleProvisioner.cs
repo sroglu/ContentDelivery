@@ -335,7 +335,7 @@ namespace PFound.ContentDelivery.Core
             string path = GetCachePath(bundle);
             (bool, string) end = default;
             await InTurnAsync(path, isDownload: false, s_nobody,
-                _ => RunBesideCaller(() => end = DeleteWhenDamaged(path), CancellationToken.None), CancellationToken.None);
+                _ => LongWork.RunBesideCaller(() => end = DeleteWhenDamaged(path), CancellationToken.None), CancellationToken.None);
             return end;
         }
 
@@ -372,24 +372,12 @@ namespace PFound.ContentDelivery.Core
 
         private static bool IsFileError(Exception e) => e is IOException || e is UnauthorizedAccessException;
 
-        // Hashing, unpacking and writing a large bundle takes longer than a frame, and the thread of the caller may be the
-        // one that draws.
-        private static Task RunBesideCaller(Action work, CancellationToken cancellationToken)
-        {
-#if UNITY_WEBGL && !UNITY_EDITOR
-            work(); // a browser has no other thread, a Task.Run would never end there
-            return Task.CompletedTask;
-#else
-            return Task.Run(work, cancellationToken);
-#endif
-        }
-
         private async Task StoreBesideCallerAsync(Action work, CancellationToken cancellationToken)
         {
             await _storeGate.WaitAsync(cancellationToken);
             try
             {
-                await RunBesideCaller(work, cancellationToken);
+                await LongWork.RunBesideCaller(work, cancellationToken);
             }
             finally
             {

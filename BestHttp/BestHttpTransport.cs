@@ -1,6 +1,5 @@
 #if PFOUND_BESTHTTP
 using System;
-using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using BestHTTP;
@@ -26,31 +25,7 @@ namespace PFound.ContentDelivery.Transport
         public async Task DownloadToFileAsync(string url, string destinationPath, CancellationToken cancellationToken = default)
         {
             byte[] bytes = await DownloadBytesAsync(url, cancellationToken);
-#if UNITY_WEBGL && !UNITY_EDITOR
-            Write(bytes, destinationPath); // a browser has no other thread, a Task.Run would never end there
-#else
-            await Task.Run(() => Write(bytes, destinationPath)); // a large bundle takes longer than a frame
-#endif
-        }
-
-        private static void Write(byte[] bytes, string destinationPath)
-        {
-            var dir = Path.GetDirectoryName(destinationPath);
-            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-
-            // Publish atomically so a failed download never leaves a partial file at the path.
-            string temp = destinationPath + ".tmp";
-            try
-            {
-                File.WriteAllBytes(temp, bytes);
-                if (File.Exists(destinationPath)) File.Delete(destinationPath);
-                File.Move(temp, destinationPath);
-            }
-            catch
-            {
-                if (File.Exists(temp)) File.Delete(temp);
-                throw;
-            }
+            await TransportFile.WriteAsync(destinationPath, bytes);
         }
     }
 }

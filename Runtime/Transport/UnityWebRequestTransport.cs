@@ -69,34 +69,19 @@ namespace PFound.ContentDelivery.Transport
         public async Task DownloadToFileAsync(
             string url, string destinationPath, IProgress<long> received, CancellationToken cancellationToken)
         {
-            var dir = Path.GetDirectoryName(destinationPath);
-            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-
-            // Stream straight to a temp file, then publish atomically so a cancelled/failed download
-            // never leaves a partial file at the real path.
-            string temp = destinationPath + ".tmp";
-            using (await WaitForPlaceAsync(url, cancellationToken))
-            try
+            using var place = await WaitForPlaceAsync(url, cancellationToken);
+            await TransportFile.WriteAsync(destinationPath, async path =>
             {
-                using (var request = new UnityWebRequest(url, UnityWebRequest.kHttpVerbGET, CreateFile(temp), null))
+                using var request = new UnityWebRequest(url, UnityWebRequest.kHttpVerbGET, CreateFile(path), null);
+                try
                 {
-                    try
-                    {
-                        await ReceiveAsync(request, received, cancellationToken);
-                    }
-                    catch (NetworkException e) when (IsDiskFull(temp)) // asked while the piece still takes its room
-                    {
-                        throw DiskFull.Error(e.Message);
-                    }
+                    await ReceiveAsync(request, received, cancellationToken);
                 }
-                if (File.Exists(destinationPath)) File.Delete(destinationPath);
-                File.Move(temp, destinationPath);
-            }
-            catch
-            {
-                if (File.Exists(temp)) File.Delete(temp);
-                throw;
-            }
+                catch (NetworkException e) when (IsDiskFull(path)) // asked while the piece still takes its room
+                {
+                    throw DiskFull.Error(e.Message);
+                }
+            });
         }
 
         // Unity calls every trouble with the file a wrong argument.

@@ -13,10 +13,14 @@ namespace PFound.ContentDelivery.Core
 
         // The names that a piece can have: the one that a transport makes of ours, ours, and the one of earlier versions. In the
         // order in which a file gets them, so that LengthOf finds a file that is just being renamed.
-        private static readonly string[] s_endings = { Ending + ".tmp", Ending, ".tmp" };
+        private static readonly string[] s_endings = { Ending + TransportFile.Ending, Ending, TransportFile.Ending };
 
         /// <summary>The name of the file while it is written.</summary>
         public static string NameOf(string path) => path + Ending;
+
+        /// <summary>The name of the finished file, whichever of the names the piece has.</summary>
+        public static string WithoutEnding(string file) =>
+            AssetBundleLayout.WithoutEnding(AssetBundleLayout.WithoutEnding(file, TransportFile.Ending), Ending);
 
         /// <summary>
         /// Gives the finished file its name, in place of an older one. Its bytes go to the storage before that: when the

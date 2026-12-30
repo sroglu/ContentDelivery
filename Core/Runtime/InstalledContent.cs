@@ -487,7 +487,7 @@ namespace PFound.ContentDelivery.Core
             var files = new HashSet<string>(_folder.Files(), StringComparer.Ordinal);
             foreach (string file in files)
             {
-                string name = WithoutLeftoverEnding(file);
+                string name = UnfinishedFile.WithoutEnding(file);
                 bool isOurs = AssetBundleLayout.IsCatalog(name) || (areBundlesKnown && IsBundle(name));
                 // An unfinished file may be written just now. It is a leftover when the whole one is here already, but a catalog
                 // can be loaded once more.
@@ -525,7 +525,7 @@ namespace PFound.ContentDelivery.Core
         /// Whether <see cref="KeepOnly"/> takes a file with this name for a catalog. With another name it would never be deleted,
         /// or while it is in use, as something unfinished.
         /// </summary>
-        public static bool IsKnownAsCatalog(string file) => AssetBundleLayout.IsCatalog(file) && WithoutLeftoverEnding(file) == file;
+        public static bool IsKnownAsCatalog(string file) => AssetBundleLayout.IsCatalog(file) && UnfinishedFile.WithoutEnding(file) == file;
 
         // It is named by its hash.
         private static bool IsBundle(string name)
@@ -534,9 +534,5 @@ namespace PFound.ContentDelivery.Core
                 if (!Uri.IsHexDigit(letter)) return false;
             return name.Length >= ShortestHash;
         }
-
-        // The endings of UnfinishedFile, and those that a transport puts behind them.
-        private static string WithoutLeftoverEnding(string file) =>
-            AssetBundleLayout.WithoutEnding(AssetBundleLayout.WithoutEnding(file, ".tmp"), UnfinishedFile.NameOf(string.Empty));
     }
 }

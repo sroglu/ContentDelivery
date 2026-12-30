@@ -63,6 +63,7 @@ namespace PFound.ContentDelivery.Core.Tests
                 Run("EnsureBundle: a file that somebody else puts there while the download runs is not touched", () => Ensure_SomebodyElseIsFaster(temp));
                 Run("EnsureBundle: a transport that gives up by itself has failed and is not cancelled", () => Ensure_TransportGivesUp(temp));
                 Run("EnsureBundle tells how much has arrived, also without a transport that can be watched", () => Ensure_TellsWhatArrives(temp));
+                Run("The file of a transport gets its name when it is whole, and one that fails leaves nothing", () => TransportFile_WholeOrNothing(temp));
                 Run("The free room is asked for the disk of the folder, and a full disk is known by its error", () => DiskSpace_OfTheFolder(temp));
                 Run("LZMA round-trips empty + tiny inputs", () => Lzma_RoundTripEdge());
                 Run("LZMA round-trips + compresses repetitive data", () => Lzma_RoundTripCompressible());
@@ -693,20 +694,12 @@ namespace PFound.ContentDelivery.Core.Tests
                 return bytes.ToArray();
             }
 
-            public async Task DownloadToFileAsync(string url, string destinationPath, IProgress<long> received, CancellationToken cancellationToken)
-            {
-                string temp = destinationPath + ".tmp";
-                try
+            public Task DownloadToFileAsync(string url, string destinationPath, IProgress<long> received, CancellationToken cancellationToken) =>
+                TransportFile.WriteAsync(destinationPath, async path =>
                 {
-                    using (var file = new FileStream(temp, FileMode.Create)) await ReceiveAsync(url, file, received, cancellationToken);
-                    File.Move(temp, destinationPath);
-                }
-                catch
-                {
-                    File.Delete(temp);
-                    throw;
-                }
-            }
+                    using var file = new FileStream(path, FileMode.Create);
+                    await ReceiveAsync(url, file, received, cancellationToken);
+                });
 
             private async Task ReceiveAsync(string url, Stream into, IProgress<long> received, CancellationToken cancellationToken)
             {
@@ -822,8 +815,14 @@ namespace PFound.ContentDelivery.Core.Tests
 
         private static T Wait<T>(Task<T> task)
         {
-            if (Task.WaitAny(new Task[] { task }, s_longestWait) < 0) throw new TimeoutException("it does not end");
-            try { return task.GetAwaiter().GetResult(); }
+            Wait((Task)task);
+            return task.Result;
+        }
+
+        private static void Wait(Task task)
+        {
+            if (Task.WaitAny(new[] { task }, s_longestWait) < 0) throw new TimeoutException("it does not end");
+            try { task.GetAwaiter().GetResult(); }
             catch (AggregateException e) when (e.InnerException != null) { throw e.InnerException; }
         }
 
@@ -1987,6 +1986,42 @@ namespace PFound.ContentDelivery.Core.Tests
                 var atTheEnd = new Heard();
                 Wait(new BundleProvisioner(server, Fresh(root), "https://cdn/").EnsureBundleAsync(bundle, atTheEnd, CancellationToken.None));
                 AssertEqual(bundle.SizeBytes.ToString(), string.Join(", ", atTheEnd.All), "a transport that cannot be watched: all of it at once");
+            }
+        }
+
+        private static void TransportFile_WholeOrNothing(string root)
+        {
+            string folder = Path.Combine(Fresh(root), "not there yet"), path = Path.Combine(folder, "pack");
+            Wait(TransportFile.WriteAsync(path, Payload("old")));
+            AssertThere("pack", "old", "a transport that has all bytes at once");
+            Wait(TransportFile.WriteAsync(path, async given =>
+            {
+                File.WriteAllText(given, "half");
+                await Task.Yield();
+                AssertThere("pack, pack.tmp", "old", "while the new one comes");
+                File.WriteAllText(given, "new");
+            }));
+            AssertThere("pack", "new", "it takes the place of the older one");
+
+            foreach (Func<string, Task> fails in new Func<string, Task>[]
+            {
+                given => throw new NetworkException("before the first byte"),
+                async given =>
+                {
+                    File.WriteAllText(given, "half");
+                    await Task.Yield();
+                    throw new NetworkException("in the middle");
+                },
+            })
+            {
+                AssertThrows<NetworkException>(() => Wait(TransportFile.WriteAsync(path, fails)), "the error is told to the one who asked");
+                AssertThere("pack", "new", "nothing of it is left, and the older one stays");
+            }
+
+            void AssertThere(string files, string whole, string when)
+            {
+                AssertEqual(files, FilesIn(folder), when);
+                AssertEqual(whole, File.ReadAllText(path), when);
             }
         }
 
