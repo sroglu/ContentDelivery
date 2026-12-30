@@ -39,6 +39,7 @@ namespace PFound.ContentDelivery.Core
     ///   <item>New content is on trial until the app says that it works.</item>
     ///   <item>Two starts without that word make it bad, and so does the word that it does not work. This device never takes
     ///         and never loads it again.</item>
+    ///   <item>A start that ends while the app is in the background counts half: often only the child has gone home.</item>
     ///   <item>Then the last content that has worked is taken, and without one the content of the app.</item>
     ///   <item>When the owner goes back to an earlier content on the server, the devices go back too.</item>
     ///   <item>After an update of the app the content inside of it wins, and all others are forgotten.</item>
@@ -51,13 +52,19 @@ namespace PFound.ContentDelivery.Core
     /// catalog into its place, then <see cref="MissingBundles"/>, then <see cref="Ready"/>, and when that says no, all three once
     /// more. <see cref="Begin"/> before anything of the content is opened; what the server says after that is for the next start.
     /// When the first screen stands <see cref="Works"/> and <see cref="Sweep"/>, otherwise <see cref="Fails"/>, and the session
-    /// goes on with the content of the app.
+    /// goes on with the content of the app. <see cref="GoesToBackground"/> and <see cref="ComesToFront"/> whenever that happens.
     /// </para>
     /// Not made for several threads: the calls have to come one after another. Nothing here asks the network.
     /// </summary>
     public sealed class InstalledContent
     {
-        private const int StartsOnTrial = 2;
+        // Each start that has taken a content and has not said that it works raises the doubt about it.
+        private const int IsBadAt = 8;
+        private const int StartOnTrial = 4;
+        // When it ends in the background. The child has gone home while the loading page stood, and the system has ended the app
+        // later: that is no fault of the content. But everybody goes home from a first screen that hangs, so it cannot count
+        // nothing at all.
+        private const int StartInBackground = StartOnTrial / 2;
 
         private readonly DownloadedFiles _files;
         private readonly NoteFile _file;
@@ -65,6 +72,8 @@ namespace PFound.ContentDelivery.Core
         private readonly string _versionInNames; // of the app, as the names of its catalogs spell it
         private NotedContent _chosen;            // none is the content of the app
         private string _loading = string.Empty;  // the catalog of what is loaded in this session
+        private int _doubtBefore;                // about the content in use, before this start
+        private bool _isInBackground;
         private bool _hasBegun;
         private bool _hasWorked;
 
@@ -76,8 +85,7 @@ namespace PFound.ContentDelivery.Core
             _versionInNames = CatalogNameVersion.Parse(CatalogNameVersion.Compose("app", appVersion, 0)).AppVersion;
 
             // Before another one is chosen: a trial that only made room for the next content could come back with its two starts.
-            foreach (string catalog in new List<string>(_note.Tried))
-                if (_note.StartsOf(catalog) >= StartsOnTrial) _note.CallBad(catalog);
+            foreach (string catalog in _note.WithDoubt(IsBadAt)) _note.CallBad(catalog);
             Choose();
         }
 
@@ -124,7 +132,7 @@ namespace PFound.ContentDelivery.Core
         /// also a good one after one of its files was damaged.
         /// </summary>
         public bool IsOnTrial =>
-            !_chosen.IsNone && (_chosen.Catalog == _note.Trial.Catalog || _note.StartsOf(_chosen.Catalog) > 0);
+            !_chosen.IsNone && (_chosen.Catalog == _note.Trial.Catalog || _note.DoubtOf(_chosen.Catalog) > 0);
 
         // The newest one that is complete. An incomplete one is not chosen but keeps its place: often only one file is missing,
         // and the server may still name it.
@@ -270,18 +278,43 @@ namespace PFound.ContentDelivery.Core
 
             // First the count, then the content. Without the note nobody would count, and a content that ends the app would be
             // taken for ever.
-            while (IsOnTrial && !TryCountStart())
+            while (!TryCountStart())
                 _chosen = _chosen.Catalog == _note.Trial.Catalog ? GoodOrNone() : default;
             _file.TryWrite(_note); // what this start has found out. Without it the next one finds out the same.
             return Chosen;
         }
 
+        // False when it has to be counted and that does not work.
         private bool TryCountStart()
         {
-            _note.AddStart(_chosen.Catalog);
+            _doubtBefore = _note.DoubtOf(_chosen.Catalog);
+            if (!IsOnTrial) return true;
+            CountStart();
             if (_file.TryWrite(_note)) return true;
-            _note.TakeBackLastStart();
+            _note.SetDoubt(_chosen.Catalog, _doubtBefore);
             return false;
+        }
+
+        // Always from the doubt before it, so it can be done again: an app comes and goes many times in one start.
+        private void CountStart() =>
+            _note.SetDoubt(_chosen.Catalog, _doubtBefore + (_isInBackground ? StartInBackground : StartOnTrial));
+
+        /// <summary>
+        /// The app goes into the background and often does not come back from there. Until <see cref="ComesToFront"/> this start
+        /// counts half. Both can be called at any time and more than once, but not while another call is still running. The note
+        /// is written before this returns, because the app may stand still right after it.
+        /// </summary>
+        public void GoesToBackground() => SetBackground(true);
+
+        /// <summary>The app is in front again, so this start counts as a whole one again.</summary>
+        public void ComesToFront() => SetBackground(false);
+
+        private void SetBackground(bool isInBackground)
+        {
+            _isInBackground = isInBackground;
+            if (!_hasBegun || !IsOnTrial) return; // nothing is counted
+            CountStart();
+            _file.TryWrite(_note);
         }
 
         /// <summary>The app says that the first screen stands.</summary>
@@ -291,7 +324,8 @@ namespace PFound.ContentDelivery.Core
             _hasWorked = true;
             if (_chosen.IsNone) return;
 
-            _note.ForgetStarts(_chosen.Catalog);
+            _doubtBefore = 0;
+            _note.SetDoubt(_chosen.Catalog, 0);
             // It is not in the line any more when the owner has gone back while this session was running. Then it stays forgotten.
             if (!_note.Find(_chosen.Catalog).IsNone)
             {
@@ -316,10 +350,10 @@ namespace PFound.ContentDelivery.Core
             if (_chosen.IsNone) return false;
 
             string catalog = _chosen.Catalog;
+            CountStart(); // a content that had worked was not counted before
+            if (!fileWasDamaged || _note.DoubtOf(catalog) >= IsBadAt) _note.CallBad(catalog);
             _chosen = default;
             _hasWorked = false;
-            if (_note.StartsOf(catalog) == 0) _note.AddStart(catalog);
-            if (!fileWasDamaged || _note.StartsOf(catalog) >= StartsOnTrial) _note.CallBad(catalog);
             if (_note.IsBad(_loading)) _loading = string.Empty; // the owner had taken it back and named it again in this session
             _file.TryWrite(_note);
             return true;

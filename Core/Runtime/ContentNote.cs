@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Runtime.CompilerServices;
 using System.Text;
@@ -30,7 +31,8 @@ namespace PFound.ContentDelivery.Core
     /// </summary>
     internal sealed class ContentNote
     {
-        // So many starts and so many bad contents are remembered, then the oldest fall out: the note must not grow for ever.
+        // So many contents with a doubt and so many bad ones are remembered, then the oldest fall out: the note must not grow
+        // for ever.
         private const int Remembered = 20;
 
         public readonly string AppVersion;
@@ -41,9 +43,10 @@ namespace PFound.ContentDelivery.Core
         public NotedContent Trial; // has to show that it works
         public NotedContent Next;  // complete, waits for its first start
 
-        // A content stands here once for each start that has taken it and has not said that it works. By its name and not as a
-        // number beside the trial: it can lose its place in the line and come back, and must not have new starts then.
-        private readonly List<string> _tried = new List<string>();
+        // How much speaks against a content: starts have taken it and have not said that it works. By its name and not beside the
+        // trial: it can lose its place in the line and come back, and must not have new starts then. The last one that was
+        // taken stands at the end.
+        private readonly List<(string Catalog, int Doubt)> _doubts = new List<(string, int)>();
         private readonly List<string> _bad = new List<string>();
 
         public ContentNote(string appVersion, string catalogInTheApp)
@@ -52,25 +55,27 @@ namespace PFound.ContentDelivery.Core
             CatalogInTheApp = catalogInTheApp;
         }
 
-        /// <summary>What was taken and has not worked since, once for each start, the oldest first.</summary>
-        public IReadOnlyList<string> Tried => _tried;
-
         /// <summary>What does not work on this device, the oldest first.</summary>
         public IReadOnlyList<string> Bad => _bad;
 
-        public int StartsOf(string catalog) => _tried.FindAll(tried => tried == catalog).Count;
+        /// <summary>The contents against which so much speaks, or more.</summary>
+        public IReadOnlyList<string> WithDoubt(int least) =>
+            _doubts.FindAll(one => one.Doubt >= least).ConvertAll(one => one.Catalog);
 
-        public void AddStart(string catalog) => Remember(_tried, catalog);
+        /// <summary>None is 0. What the numbers mean is decided in <see cref="InstalledContent"/>.</summary>
+        public int DoubtOf(string catalog) => _doubts.Find(one => one.Catalog == catalog).Doubt;
 
-        public void TakeBackLastStart() => _tried.RemoveAt(_tried.Count - 1);
-
-        public void ForgetStarts(string catalog) => _tried.RemoveAll(tried => tried == catalog);
+        public void SetDoubt(string catalog, int doubt)
+        {
+            _doubts.RemoveAll(one => one.Catalog == catalog);
+            if (doubt > 0) Remember(_doubts, (catalog, doubt));
+        }
 
         public bool IsBad(string catalog) => _bad.Contains(catalog);
 
         public void CallBad(string catalog)
         {
-            ForgetStarts(catalog);
+            SetDoubt(catalog, 0);
             Forget(catalog);
             Remember(_bad, catalog);
         }
@@ -95,9 +100,9 @@ namespace PFound.ContentDelivery.Core
             if (Next.Catalog == catalog) Next = default;
         }
 
-        private static void Remember(List<string> list, string catalog)
+        private static void Remember<T>(List<T> list, T newest)
         {
-            list.Add(catalog);
+            list.Add(newest);
             if (list.Count > Remembered) list.RemoveAt(0);
         }
 
@@ -109,7 +114,7 @@ namespace PFound.ContentDelivery.Core
             AddContent("good", Good);
             AddContent("trial", Trial);
             AddContent("next", Next);
-            foreach (string catalog in _tried) Add("tried", catalog);
+            foreach (var (catalog, doubt) in _doubts) Add("doubt", doubt + " " + catalog);
             foreach (string catalog in _bad) Add("bad", catalog);
             return text.ToString();
 
@@ -130,14 +135,14 @@ namespace PFound.ContentDelivery.Core
         public static ContentNote FromText(string text)
         {
             var values = new Dictionary<string, string>(StringComparer.Ordinal);
-            var tried = new List<string>();
+            var doubts = new List<(string, int)>();
             var bad = new List<string>();
             foreach (string line in text.Split('\n'))
             {
                 int divider = line.IndexOf('='); // the first one: a name can hold more of them
                 if (divider < 0) continue;
                 string key = line.Substring(0, divider), value = line.Substring(divider + 1);
-                if (key == "tried") tried.Add(value);
+                if (key == "doubt" && TryReadDoubt(value, out var doubt)) doubts.Add(doubt);
                 else if (key == "bad") bad.Add(value);
                 else values[key] = value;
             }
@@ -148,11 +153,20 @@ namespace PFound.ContentDelivery.Core
                 Trial = new NotedContent(Value("trial"), Value("trialHash")),
                 Next = new NotedContent(Value("next"), Value("nextHash")),
             };
-            note._tried.AddRange(tried);
+            note._doubts.AddRange(doubts);
             note._bad.AddRange(bad);
             return note;
 
             string Value(string key) => values.TryGetValue(key, out string value) ? value : string.Empty;
+        }
+
+        // The number stands first, because a name can hold anything.
+        private static bool TryReadDoubt(string value, out (string Catalog, int Doubt) doubt)
+        {
+            string[] parts = value.Split(new[] { ' ' }, 2);
+            bool isNumber = int.TryParse(parts[0], NumberStyles.None, CultureInfo.InvariantCulture, out int number);
+            doubt = (parts[parts.Length - 1], number);
+            return isNumber && parts.Length == 2;
         }
     }
 
