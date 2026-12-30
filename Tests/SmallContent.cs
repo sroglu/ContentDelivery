@@ -1,4 +1,5 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -6,6 +7,7 @@ using System.Text;
 using NUnit.Framework;
 using UnityEditor;
 using UnityEngine;
+using UnityEngine.TestTools;
 using PFound.ContentDelivery.Core;
 using PFound.ContentDelivery.Editor;
 using PFound.ContentDelivery.Transport;
@@ -41,8 +43,13 @@ namespace PFound.ContentDelivery.Tests
             Assert.IsTrue(isGone, Folder);
         }
 
-        [TearDown]
-        public void ForgetWhatWasStarted() => ForgetTheApp();
+        // The last of all ends of a test, also after those of the classes above: one that closes what it has started still needs it.
+        [UnityTearDown]
+        public IEnumerator ForgetWhatWasStarted()
+        {
+            ForgetTheApp();
+            yield break;
+        }
 
         // ----- making files -----
 

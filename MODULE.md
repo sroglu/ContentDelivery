@@ -836,4 +836,4 @@ changes from one to the other. `MissingBundleTests` counts what is in the log. `
 mode, because the host that it is about is only there while a game plays.
 
 What a test starts, its `TearDown` ends, also when the test fails in the middle: `TestTools.ForgetTheApp()` for everything that
-the start of an app has registered.
+the start of an app has registered. The classes that stand on `SmallContent` have that already.
