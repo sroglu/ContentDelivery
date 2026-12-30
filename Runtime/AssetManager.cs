@@ -42,6 +42,8 @@ namespace PFound.ContentDelivery
         private static readonly FailureLog<AssetAddress> s_failures = new FailureLog<AssetAddress>();
         // The newest change of the content (ReplaceSourceAsync). It is over when the files of the content before are closed.
         private static Task s_change = Task.CompletedTask;
+        // Each change makes it another one. A load that began before knows by it that it does not count any more.
+        private static int s_contentNumber;
 
         // Deferred unload: when > 0, an entry whose ref-count reaches zero is kept resident for that many frames
         // (a re-load within the window revives it) before its source is released — the configurable alternative to
@@ -85,7 +87,8 @@ namespace PFound.ContentDelivery
         /// that is closed for good. From the call on every request gets the thing of <paramref name="next"/>, also for an address
         /// that was loaded before, and so does who still waits for a load of <paramref name="old"/>. They all wait until the call
         /// is over, because Unity opens no bundle as long as one of the same name is open. For the same reason nothing may be
-        /// loaded from <paramref name="next"/> itself before that, like a scene. To preload it is fine.
+        /// loaded from <paramref name="next"/> itself before that, like a scene. To preload it is fine. A source that cannot be
+        /// closed (<see cref="IClosableAssetSource"/>) is not waited for, and what it still brings goes back to it.
         /// <para>
         /// Who holds a thing of <paramref name="old"/> keeps it until he gives it back, in the same way as always. What nobody
         /// holds and no object uses is freed here, with a garbage collection and <see cref="Resources.UnloadUnusedAssets"/>, and
@@ -113,11 +116,13 @@ namespace PFound.ContentDelivery
             var changeBefore = s_change;
             var isOver = new TaskCompletionSource<bool>();
             s_change = isOver.Task;
+            s_contentNumber++;
             try
             {
                 // Up to the first wait all belongs together: nobody can ask for something in between.
                 s_sources.Replace(old, next);
                 s_failures.Clear(); // what goes wrong from now on is news
+                s_loadingAs.Clear(); // every load that still runs begins again in SetAside, or nobody wants it any more
                 // The sources in front are asked first as before. What came from another one can be in next too.
                 var inFront = line.GetRange(0, place);
                 s_assets.SetAside(loaded => !inFront.Contains(loaded.Source));
@@ -354,7 +359,11 @@ namespace PFound.ContentDelivery
                 // That another type found nothing says nothing about this one, so this one has to be asked for itself.
                 return isLoadingAsOther && !op.Reference.IsGivenBack ? await LoadInternal(op) : null;
             }
-            if (loaded.Asset is T asset) return asset;
+            if (loaded.Asset is T asset)
+            {
+                s_failures.Forget(op.Address);
+                return asset;
+            }
 
             op.Reference.GiveBack();
             Debug.LogError($"[ContentDelivery] '{op.Address.Value}' is loaded as {loaded.Asset.GetType().Name} and asked for as {typeof(T).Name}. Everybody who asks for an address has to ask for the same type.");
@@ -366,26 +375,24 @@ namespace PFound.ContentDelivery
         {
             // Marker spans the async resolve so the Profiler attributes the full time-to-resolve here.
             using var _ = s_resolveMarker.Auto();
+            int content = s_contentNumber;
             s_loadingAs[address] = typeof(T);
             try
             {
-                var change = s_change;
-                await change; // the files of the content before have to be closed first
+                await s_change; // the files of the content before have to be closed first
                 var asked = new List<IAssetSource>();
-                // When the content changes meanwhile, SharedLoads begins again. next must not be asked before.
-                while (change == s_change && TryGetNextSource(asked, out var source))
+                // When the content changes meanwhile, another load has begun for all who wait. This one asks nobody any more.
+                while (content == s_contentNumber && TryGetNextSource(asked, out var source))
                 {
                     asked.Add(source);
                     var asset = await source.LoadAsync<T>(address);
-                    if (asset == null) continue;
-                    s_failures.Forget(address);
-                    return new LoadedAsset(asset, source);
+                    if (asset != null) return new LoadedAsset(asset, source);
                 }
                 return null;
             }
             finally
             {
-                s_loadingAs.Remove(address);
+                if (content == s_contentNumber) s_loadingAs.Remove(address); // else it is the mark of another load
             }
         }
 

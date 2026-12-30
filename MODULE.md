@@ -637,7 +637,8 @@ async UniTask ChangeAsync()
   `(replaced)`. So it shows who has forgotten to give something back. It has no bundle of `old`.
 - **Two changes at once** are done one after the other, and everybody gets the thing of the last one.
 - **A source of your own** that keeps files open implements `IClosableAssetSource`. One that does not is only taken out of
-  the chain. Its running loads go to their end, and what they bring is released again.
+  the chain. Nobody waits for its running loads any more, not even when they never end, and what they still bring is
+  released again.
 
 ## File Structure
 

@@ -501,17 +501,43 @@ namespace PFound.ContentDelivery.Tests
         });
 
         [UnityTest]
-        public IEnumerator AChange_ASourceThatCannotBeClosed_EndsItsLoads_AndNobodyGetsThem() => UniTask.ToCoroutine(async () =>
+        public IEnumerator AChange_NobodyWaitsForASourceThatDoesNotAnswer() => UniTask.ToCoroutine(async () =>
         {
-            var slow = SlowSource(out var gate);
+            var slow = SlowSource(out var gate); // nobody can stop its loads
             slow.Add("a");
-            var next = Source("a");
+            slow.Add("b");
+            var next = Source("a", "b");
             var waits = Ask("a");
+            Ask("b").Release();
             await AssetManager.ReplaceSourceAsync(slow, next);
-            Assert.AreEqual(AssetLoadingStatus.LoadingAsset, waits.Status, "nobody can stop it");
+            Assert.AreSame(next.Map["a"], waits.Result);
+            Assert.AreSame(next.Map["b"], Ask("b").Result, "nor does who asks later");
+            Assert.AreEqual(2, next.LoadCalls);
+
             gate.TrySetResult();
-            Assert.AreSame(next.Map["a"], await waits);
-            CollectionAssert.AreEqual(new[] { "a" }, slow.Released, "what it has brought all the same goes back to it");
+            CollectionAssert.AreEquivalent(new[] { "a", "b" }, slow.Released, "what it brings all the same goes back to it");
+            Assert.IsTrue(AssetManager.IsAssetLoaded("a") && AssetManager.IsAssetLoaded("b"), "and the others stay");
+            CollectionAssert.IsEmpty(next.Released);
+        });
+
+        // The old source answers late, while next is asked for the same address and the same wrong type.
+        [UnityTest]
+        public IEnumerator AChange_TheEndOfAnOldLoad_DoesNotDisturbTheOneThatRuns() => UniTask.ToCoroutine(async () =>
+        {
+            var slow = SlowSource(out var gate); // has nothing
+            var nextGate = new UniTaskCompletionSource();
+            var next = Source("a");
+            next.Gate = nextGate.Task;
+            AssetManager.LoadAssetAsync<Material>("b").Release();
+            var wrong = AssetManager.LoadAssetAsync<Material>("a");
+            await AssetManager.ReplaceSourceAsync(slow, next);
+            gate.TrySetResult();
+            var right = Ask("a"); // waits for the load that looks for a Material
+            var ghost = Ask("b");
+            nextGate.TrySetResult();
+            Assert.IsNull(wrong.Result);
+            Assert.AreSame(next.Map["a"], right.Result, "the Material was not found, so it is looked for as its own type");
+            Assert.AreEqual((AssetLoadingStatus.Failed, 3), (ghost.Status, next.LoadCalls), "nobody had asked next for b as another type");
         });
 
         [UnityTest]

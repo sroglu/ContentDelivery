@@ -128,6 +128,7 @@ namespace PFound.ContentDelivery.Core.Tests
                 Run("SharedLoads: what is set aside is loaded anew, and who holds it keeps it until he gives it back", () => SharedLoads_SetAside());
                 Run("SharedLoads: what is set aside and not held is closed", () => SharedLoads_SetAsideUnused());
                 Run("SharedLoads: a load that runs when others are set aside begins again, and nobody hears of the first one", () => SharedLoads_BeginsAgain());
+                Run("SharedLoads: the load that begins again does not wait for the first one", () => SharedLoads_AnOldLoadThatHangs());
                 Run("SharedLoads: who holds the old and the new one gives back the old one first, or all of them, or a certain one", () => SharedLoads_OldOneFirst());
                 Run("GrowingPause: what happens in every frame is told ever more seldom, and each word counts the silent ones", () => GrowingPause_EveryFrame());
                 Run("GrowingPause: each key has its own, and a new trouble is told at once", () => GrowingPause_Forgets());
@@ -2344,7 +2345,7 @@ namespace PFound.ContentDelivery.Core.Tests
         /// <summary>A thing that comes when the test says so. Counts how often it was loaded and closed, and hears of failures.</summary>
         private sealed class SlowThing
         {
-            private TaskCompletionSource<string> _comes = new TaskCompletionSource<string>();
+            private readonly Queue<TaskCompletionSource<string>> _running = new Queue<TaskCompletionSource<string>>();
             public readonly SharedLoads<string, string, string> Loads;
             public readonly List<string> Unused = new List<string>();
             public readonly List<Exception> Failures = new List<Exception>();
@@ -2357,18 +2358,20 @@ namespace PFound.ContentDelivery.Core.Tests
                     (key, thing) => Closed++, isClosedLater ? Unused.Add : (Action<string>)null, (key, e) => Overtaken.Add(key + ": " + e.Message));
             }
 
-            public SharedLoads<string, string, string>.Reference Take(string owner) =>
-                Loads.Take("key", owner, () => { Loaded++; return _comes.Task; }, Failures.Add);
+            public SharedLoads<string, string, string>.Reference Take(string owner) => Loads.Take("key", owner, Load, Failures.Add);
 
-            public void Comes(string thing) => Next().SetResult(thing);
-            public void Fails(Exception e) => Next().SetException(e);
-
-            private TaskCompletionSource<string> Next()
+            private Task<string> Load()
             {
-                var now = _comes;
-                _comes = new TaskCompletionSource<string>();
-                return now;
+                Loaded++;
+                var load = new TaskCompletionSource<string>();
+                _running.Enqueue(load);
+                return load.Task;
             }
+
+            /// <summary>The oldest load that still runs. From now on the one after it is the oldest.</summary>
+            public TaskCompletionSource<string> TakeOutTheOldest() => _running.Dequeue();
+            public void Comes(string thing) => TakeOutTheOldest().SetResult(thing);
+            public void Fails(Exception e) => TakeOutTheOldest().SetException(e);
         }
 
         private static void SharedLoads_ManyAtOnce()
@@ -2697,12 +2700,12 @@ namespace PFound.ContentDelivery.Core.Tests
             var slow = new SlowThing();
             var ann = slow.Take("ann").GetAsync();
             slow.Loads.SetAside(_ => throw new InvalidOperationException("there is nothing to ask about"));
-            AssertEqual(1, slow.Loads.CountOf("key"), "it still loads");
+            AssertEqual(2, slow.Loaded, "it is loaded again");
+            AssertEqual(1, slow.Loads.CountOf("key"), "for the one who waits");
             var ben = slow.Take("ben").GetAsync();
             slow.Comes("first");
             Assert(!ann.IsCompleted && !slow.Loads.IsLoaded("key"), "nobody gets the first one");
             AssertEqual(1, slow.Closed, "it is closed");
-            AssertEqual(2, slow.Loaded, "and it is loaded again");
             slow.Comes("second");
             AssertEqual("second and second", Wait(ann) + " and " + Wait(ben), "for those who waited before and since");
             AssertEqual(1, slow.Closed, "that one stays");
@@ -2713,8 +2716,8 @@ namespace PFound.ContentDelivery.Core.Tests
             slow.Loads.SetAside(_ => true);
             slow.Fails(new InvalidOperationException("the first one"));
             slow.Loads.SetAside(_ => true);
-            slow.Comes(null);
             AssertEqual(3, slow.Loaded, "as often as it takes");
+            slow.Comes(null);
             AssertEqual(0, slow.Failures.Count, "nothing has failed yet");
             slow.Comes(null);
             AssertEqual(null, Wait(ann), "this one counts");
@@ -2735,13 +2738,51 @@ namespace PFound.ContentDelivery.Core.Tests
             slow = new SlowThing();
             var reference = slow.Take("ann");
             ann = reference.GetAsync();
-            slow.Loads.SetAside(_ => true);
             reference.GiveBack();
-            slow.Fails(new InvalidOperationException("the first one"));
-            AssertEqual(null, Wait(ann), "she has given it back, and hears no error either");
+            slow.Loads.SetAside(_ => true);
+            AssertEqual(null, Wait(ann), "she has given it back");
             AssertEqual(1, slow.Loaded, "so it is not loaded again");
+            slow.Fails(new InvalidOperationException("the first one"));
             Assert(slow.Loads.CountOf("key") == 0 && slow.Failures.Count == 0, "nothing is left of it");
             AssertEqual(1, slow.Overtaken.Count, "but its error");
+
+            // The first load has ended already when somebody looks, but it was overtaken before.
+            var closed = new List<string>();
+            var loads = new SharedLoads<string, string, string>((key, thing) => closed.Add(thing));
+            int loaded = 0;
+            var quick = loads.Take("key", "ann", () =>
+            {
+                if (++loaded == 1) loads.SetAside(_ => true);
+                return Task.FromResult("thing " + loaded);
+            });
+            AssertEqual("thing 2", Wait(quick.GetAsync()), "she gets the next one");
+            AssertEqual("thing 1", string.Join(", ", closed), "and that one is closed");
+        }
+
+        private static void SharedLoads_AnOldLoadThatHangs()
+        {
+            var slow = new SlowThing();
+            var ann = slow.Take("ann").GetAsync();
+            slow.Loads.SetAside(_ => true);
+            var hangs = slow.TakeOutTheOldest();
+            slow.Comes("second");
+            AssertEqual("second", Wait(ann), "she does not wait for the first one");
+            AssertEqual("second", Wait(slow.Take("ben").GetAsync()), "nor does who asks later");
+            hangs.SetResult("first");
+            AssertEqual(1, slow.Closed, "when it comes after all, it is closed");
+            Assert(slow.Loads.IsLoaded("key") && slow.Loads.CountOf("key") == 2, "and the one that everybody has stays");
+
+            // Nobody waited for it when it was set aside.
+            slow = new SlowThing();
+            slow.Take("ann").GiveBack();
+            slow.Loads.SetAside(_ => true);
+            hangs = slow.TakeOutTheOldest();
+            var ben = slow.Take("ben").GetAsync();
+            slow.Comes("second");
+            AssertEqual("second", Wait(ben), "who asks now gets a load of his own");
+            hangs.SetException(new InvalidOperationException("the first one"));
+            AssertEqual("key: the first one", string.Join(", ", slow.Overtaken), "that one failed much later");
+            Assert(slow.Failures.Count == 0 && slow.Loads.IsLoaded("key"), "which changes nothing for him");
         }
 
         private static void SharedLoads_OldOneFirst()
