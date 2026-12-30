@@ -2811,6 +2811,7 @@ namespace PFound.ContentDelivery.Core.Tests
             Assert(idle.CloseAsync().IsCompleted, "nothing runs, so it is closed at once");
 
             var work = new ClosableWork("the shop");
+            work.Begin().Dispose(); // ended long before the closing, and says nothing about it
             var first = work.Begin();
             var second = work.Begin();
             var stopped = Task.Delay(Timeout.Infinite, work.Closing);
