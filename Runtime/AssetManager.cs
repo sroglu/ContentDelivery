@@ -244,8 +244,8 @@ namespace PFound.ContentDelivery
         }
 
         // When the content is changed a running load begins again, and those who wait never hear of the error of the first one. So
-        // it is said here: a mistake that shows only during a change would never be found otherwise. A bundle that did not come
-        // has told its story itself. It can be the very reason for the change, and every address that needs it would have a line.
+        // it is said here: a mistake that shows only during a change would never be found otherwise. Not for a bundle that did not
+        // come: it has told its story itself, or nobody needs it any more. Every address that waits for it would have a line.
         private static void OnOvertaken(AssetAddress address, System.Exception reason)
         {
             if (reason.Data.Contains(LoadedBundleRegistry.MissingBundle)) return;

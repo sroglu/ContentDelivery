@@ -645,7 +645,7 @@ The log is written on the main thread, so it is kept short:
 | An address with another error | `Load failed for '<address>' as <type>:` and the error with its stack |
 | An asset that its bundle does not have, or has as another type | One line: `Load failed for '<address>' as <type>:` and `The bundle '<name>' came, but has no '<asset>' as <type>: there is no '<asset>' in it.` |
 | An address that nobody knows | Nothing, only `LoadFailed` tells it |
-| A load that has failed while the content was changed (§8) | A warning with the error and its stack, because `LoadFailed` does not tell it. Nothing when a bundle did not come |
+| A load that has failed while the content was changed (§8) | A warning with the error and its stack, because `LoadFailed` does not tell it. Nothing when a bundle did not come: it has told that itself, or it is one of the old content that nobody needs any more |
 
 A game can ask again in every frame. So the same bundle or address is told again after 1 second, then after 2, 4, 8 and
 so on, later once a minute, and the line counts what was left out: `(+57 since this was last said)`. When it has worked

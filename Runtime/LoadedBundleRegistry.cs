@@ -129,8 +129,8 @@ namespace PFound.ContentDelivery
         // Here every bundle ends that did not come, once for all who need it.
         private void OnMissing(CatalogBundle bundle, System.Exception reason)
         {
-            if (_closing.IsCancellationRequested) return; // nobody needs it any more
             reason.Data[MissingBundle] = bundle.Name;
+            if (_closing.IsCancellationRequested) return; // nobody needs it any more, so it is no news
             _failures.Tell(bundle.Hash, () =>
             {
                 _provisioner.Places.Find(bundle, out string path);
