@@ -49,6 +49,9 @@ namespace PFound.ContentDelivery.Core.Tests
             Program.Run("InstalledContent: the chosen content can have lost a file when the server names it", Judge_LostAFile);
             Program.Run("InstalledContent: what is ready is taken at once, after the beginning at the next start", Ready_NowOrNext);
             Program.Run("InstalledContent: an app with its own content hears of a good download that is here", AnotherWaits_WithTheContentOfTheApp);
+            Program.Run("InstalledContent: the app ends anywhere while a pack is given up, and then it is whole or gone", GiveUpPack_EndsAnywhere);
+            Program.Run("InstalledContent: a pack is given up on a full device, and asked for again", GiveUpPack_FullDisk);
+            Program.Run("InstalledContent: a pack that is given up is not here, also when the device does not delete its file", GiveUpPack_StuckFile);
             Program.Run("InstalledContent: what is ready too late, or was not asked for, is not taken", Ready_NotAskedFor);
             Program.Run("InstalledContent: what is not complete is not ready, and says so", Ready_NotComplete);
             Program.Run("InstalledContent: what works is good and is not counted any more", Works_IsGood);
@@ -229,10 +232,10 @@ namespace PFound.ContentDelivery.Core.Tests
             public readonly string Name;
             public readonly Catalog Catalog;
 
-            public Content(string name, IEnumerable<CatalogBundle> bundles)
+            public Content(string name, IEnumerable<CatalogBundle> bundles, params CatalogPack[] packs)
             {
                 Name = name;
-                Catalog = new Catalog(bundles, Array.Empty<CatalogAsset>());
+                Catalog = new Catalog(bundles, Array.Empty<CatalogAsset>(), null, packs);
             }
 
             public byte[] File => BytesOf(Name);
@@ -1491,6 +1494,77 @@ namespace PFound.ContentDelivery.Core.Tests
             Assert(session.Ready(good.Name), "only the memory knows it");
             session.Begin();
             Assert(session.IsContentOfTheApp && !session.IsAnotherWaiting, "on trial and a full disk");
+        }
+
+        private static Tablet WithTheSea(out Content good)
+        {
+            var tablet = new Tablet();
+            good = tablet.Add(new Content(tablet.Make(4).Name, new[] { "forest", "lake4", "sea", "waves", "fish" }.Select(Bundle),
+                new CatalogPack { Name = "coast", Bundles = new[] { "sea", "waves", "fish" } }));
+            tablet.StartThatWorks(good);
+            InstalledContent session = tablet.StartWithoutInternet();
+            foreach (CatalogBundle bundle in session.AskForPack("coast")) tablet.Disk.Stored[bundle.Hash] = BytesOf(bundle.Name);
+            Assert(session.HasPack("coast"), "it is here");
+            session.Works();
+            return tablet;
+        }
+
+        private static int PartsOfTheSea(Tablet tablet) => new[] { "sea", "waves", "fish" }.Count(name => tablet.Disk.Stored.ContainsKey(HashOf(name)));
+
+        private static void GiveUpPack_EndsAnywhere()
+        {
+            bool wasWhole = false, wasGone = false;
+            for (int moments = 0; moments < 12; moments++)
+            {
+                Tablet tablet = WithTheSea(out Content good);
+                InstalledContent session = tablet.StartWithoutInternet();
+                tablet.Disk.EndAfter(moments, () => session.GiveUpPack("coast"));
+
+                session = tablet.StartWithoutInternet();
+                int parts = PartsOfTheSea(tablet);
+                string when = "the app ended after " + moments + " moments, and " + parts + " parts are here";
+                Assert(parts == 0 || parts == 3, when);
+                AssertEqual(parts == 3, session.HasPack("coast"), when);
+                AssertEqual(parts == 0, session.IsGivenUp("coast"), when);
+                AssertEqual(0, session.PacksToLoad.Count, when);
+                AssertEqual(good.Name, session.Chosen, when);
+                wasWhole |= parts == 3;
+                wasGone |= parts == 0;
+            }
+            Assert(wasWhole && wasGone, "the moments go from before the first step to after the last one");
+        }
+
+        private static void GiveUpPack_FullDisk()
+        {
+            // The first note does not fit, the one after the deletion does.
+            Tablet tablet = WithTheSea(out Content good);
+            InstalledContent session = tablet.StartWithoutInternet();
+            tablet.Disk.Has = FakeDisk.Trouble.NoRoom;
+            tablet.Disk.Deleting = _ => tablet.Disk.Has = FakeDisk.Trouble.None;
+            Assert(session.GiveUpPack("coast"), "a full device is why somebody does it");
+            session = tablet.StartWithoutInternet();
+            Assert(session.IsGivenUp("coast") && session.PacksToLoad.Count == 0 && PartsOfTheSea(tablet) == 0, "it is noted now");
+
+            // It is asked for again, and that is only noted when it has come.
+            tablet.Disk.Has = FakeDisk.Trouble.NoRoom;
+            tablet.Disk.Deleting = _ => { };
+            foreach (CatalogBundle bundle in session.AskForPack("coast")) tablet.Disk.Stored[bundle.Hash] = BytesOf(bundle.Name);
+            tablet.Disk.Has = FakeDisk.Trouble.None;
+            session.NoteAskedPacks();
+            session = tablet.StartWithoutInternet();
+            Assert(session.HasPack("coast") && session.Chosen == good.Name, "the next start does not delete it");
+        }
+
+        private static void GiveUpPack_StuckFile()
+        {
+            Tablet tablet = WithTheSea(out _);
+            InstalledContent session = tablet.StartWithoutInternet();
+            tablet.Disk.Stuck.Add(HashOf("sea"));
+            session.GiveUpPack("coast");
+            Assert(!session.HasPack("coast") && PartsOfTheSea(tablet) == 1, "it is not here, whatever lies there");
+            tablet.Disk.Stuck.Clear();
+            tablet.StartWithoutInternet();
+            AssertEqual(0, PartsOfTheSea(tablet), "the next start tries again");
         }
 
         private static void Ready_NotAskedFor()

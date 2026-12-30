@@ -55,7 +55,8 @@ namespace PFound.ContentDelivery.Core
     ///   <item>After an update of the app the content inside of it wins, and all others are forgotten.</item>
     ///   <item>A pack (<see cref="CatalogPack"/>) comes when somebody asks for it, and a content is complete without the others. No
     ///         start waits for a pack that this device does not have. But newer content is only ready with those that it has: an
-    ///         update takes nothing away. What was asked for once is remembered for ever, also when the app is updated.</item>
+    ///         update takes nothing away. What was asked for once is remembered, also when the app is updated, until somebody gives the
+    ///         pack up. Then its files are deleted, and it only comes when somebody asks again.</item>
     /// </list>
     /// What a device knows about its contents stands in a note among the downloads (<see cref="ContentNote"/>). It is written
     /// before a content on trial is touched, so an app that ends at any moment does not try the same one for ever. A start
@@ -84,6 +85,7 @@ namespace PFound.ContentDelivery.Core
         private readonly ContentNote _note;
         private readonly Catalog _inside; // null without content inside
         private readonly AskedPacks _asked;
+        private readonly HashSet<string> _toDelete = new HashSet<string>(StringComparer.Ordinal); // files of packs given up, still in use
         private readonly string _versionInNames; // of the app, as the names of its catalogs spell it
         private NotedContent _chosen;            // none is the content of the app
         private NotedContent _inUse;             // since the beginning. With Fails nothing is chosen any more, and it can be in use still
@@ -103,6 +105,7 @@ namespace PFound.ContentDelivery.Core
             _file = new NoteFile(folder);
             _note = _file.Read(appVersion, catalogInTheApp);
             IsFirstStartOfThisVersion = _file.IsOfAnotherVersion;
+            DeleteGivenUp(); // the app may have ended in the middle of that, or something of it was in use
             _versionInNames = CatalogNameVersion.SpellAppVersion(appVersion);
 
             // The last start has taken the good content and has not said how it was. When there is a doubt about it in the note,
@@ -205,7 +208,76 @@ namespace PFound.ContentDelivery.Core
         /// does not know: nothing of it is missing then. False when there is no content.
         /// </summary>
         public bool HasPack(string pack) =>
-            ChosenCatalog is Catalog catalog && (!catalog.TryGetPack(pack, out _) || catalog.GetPackClosure(pack).All(_files.IsHere));
+            ChosenCatalog is Catalog catalog && (!catalog.TryGetPack(pack, out _) || IsWhole(catalog, pack));
+
+        // Of a pack that was given up a file can still lie there because it is in use. It is not here any more all the same.
+        private bool IsWhole(Catalog catalog, string pack) =>
+            catalog.GetPackClosure(pack).All(IsGivenUp(pack) ? _files.IsInTheApp : (Func<CatalogBundle, bool>)_files.IsHere);
+
+        /// <summary>Somebody has given the pack up, and nobody has asked for it since.</summary>
+        public bool IsGivenUp(string pack) => _asked.GivenUp.Contains(pack);
+
+        /// <summary>
+        /// Whether <see cref="GiveUpPack"/> would make room: the pack is a download. Not one that the app has inside, also when newer
+        /// content brings it in another form: an app would be without something that it was built with.
+        /// </summary>
+        public bool CanGiveUpPack(string pack) =>
+            KnowsPack(pack) && !IsInTheApp(ChosenCatalog, pack) && !(_inside != null && _inside.TryGetPack(pack, out _) && IsInTheApp(_inside, pack));
+
+        private bool IsInTheApp(Catalog catalog, string pack) => catalog.GetPackClosure(pack).All(_files.IsInTheApp);
+
+        /// <summary>
+        /// Says whether a file among the downloads is in use just now. Such a one is not deleted with its pack until
+        /// <see cref="FilesWereClosed"/>, or until the next start. Without a word nothing is.
+        /// </summary>
+        public Func<string, bool> IsInUse { get; set; } = _ => false;
+
+        /// <summary>
+        /// This device does not want the pack any more, and its files are deleted, in each content that is noted: an earlier one is kept
+        /// for going back, and it has the pack in its own form. What something else needs stays. No content is less complete by
+        /// that. It is noted first, so the next start goes on when the app ends in the middle.
+        /// </summary>
+        /// <returns>False when nothing was given up, see <see cref="CanGiveUpPack"/>.</returns>
+        public bool GiveUpPack(string pack)
+        {
+            if (!CanGiveUpPack(pack)) return false;
+            _asked.GiveUp(pack);
+            DeleteGivenUp();
+            _asked.Write(); // on a full device there is room for it only now
+            return true;
+        }
+
+        /// <summary>Something that was in use is not any more, so what waited for that can be deleted.</summary>
+        public void FilesWereClosed()
+        {
+            if (_toDelete.Any(file => !IsInUse(file))) DeleteGivenUp();
+        }
+
+        // Also what is just loaded: a part of it can have come for the pack before that was given up. A catalog that cannot be read is
+        // passed over. Its content needs a new catalog first, and then everything that is missing is loaded.
+        private void DeleteGivenUp()
+        {
+            _toDelete.Clear();
+            if (_asked.GivenUp.Count == 0) return;
+            var catalogs = _files.CatalogsOf(new[] { _inUse, _note.Good, _note.Trial, _note.Next, _loading });
+            if (_inside != null) catalogs.Add(_inside);
+
+            var needed = new HashSet<string>(StringComparer.Ordinal);
+            foreach (Catalog catalog in catalogs)
+            {
+                var kept = catalog.AllPacks.Select(pack => pack.Name)
+                    .Where(pack => !IsGivenUp(pack) && (_asked.Names.Contains(pack) || IsWhole(catalog, pack)));
+                needed.UnionWith(catalog.BundlesWith(kept).Select(AssetBundleLayout.NameOfDownload));
+                foreach (string pack in _asked.GivenUp)
+                    if (catalog.TryGetPack(pack, out _)) _toDelete.UnionWith(_files.DownloadsHere(catalog.GetPackClosure(pack)));
+            }
+            _toDelete.ExceptWith(needed);
+            foreach (string file in _toDelete.Where(file => !IsInUse(file)).ToList())
+            {
+                _files.Delete(file);
+                _toDelete.Remove(file);
+            }
+        }
 
         /// <summary>
         /// Whether the content that is <see cref="Chosen"/> has a pack of this name, here or not. False when there is no content.
@@ -229,6 +301,9 @@ namespace PFound.ContentDelivery.Core
                 ? _files.DeleteBrokenAndListMissing(catalog.GetPackClosure(pack), compareBytes: false)
                 : Array.Empty<CatalogBundle>();
         }
+
+        /// <summary>Tries once more to note which packs are wanted, if that did not work before.</summary>
+        public void NoteAskedPacks() => _asked.Write();
 
         /// <summary>How many bytes of the pack are downloads, whether they are here or not. 0 for a name that this content does not know.</summary>
         public long SizeOfPack(string pack) =>
@@ -399,6 +474,7 @@ namespace PFound.ContentDelivery.Core
             // lost bundle back is still the last one that has worked.
             _note.Add(_loading);
             _loading = default;
+            DeleteGivenUp();
             if (!_hasBegun) Choose();
             _file.TryWrite(_note);
             return true;
@@ -649,6 +725,21 @@ namespace PFound.ContentDelivery.Core
         }
 
         public bool IsInTheApp(CatalogBundle bundle) => _isInTheApp(bundle);
+
+        /// <summary>What stands in the catalogs of these contents, as far as they lie here and can be read.</summary>
+        public List<Catalog> CatalogsOf(IEnumerable<NotedContent> contents)
+        {
+            var catalogs = new List<Catalog>();
+            foreach (NotedContent content in contents.Distinct())
+                if (!content.IsNone && TryOpen(content, out Catalog catalog)) catalogs.Add(catalog);
+            return catalogs;
+        }
+
+        /// <summary>The files of these bundles that lie among the downloads, whole or not.</summary>
+        public IEnumerable<string> DownloadsHere(IEnumerable<CatalogBundle> bundles) =>
+            bundles.Where(LiesThere).Select(AssetBundleLayout.NameOfDownload);
+
+        public void Delete(string file) => _folder.Delete(file);
 
         private bool LiesThere(CatalogBundle bundle) => _folder.TryGetSize(AssetBundleLayout.NameOfDownload(bundle), out _);
 

@@ -436,6 +436,30 @@ namespace PFound.ContentDelivery.Tests
             Assert.AreEqual((true, "sea4", "pointer"), (_session.HasPack("coast"), await WordAsync("sea"), Asked()), "the next start has it");
         });
 
+        [UnityTest]
+        public IEnumerator APackThatIsGivenUp_IsDeleted_ButNotWhileItIsOpen() => UniTask.ToCoroutine(async () =>
+        {
+            _options.AppFolder = _seaApart.App;
+            Name(_seaApart);
+            await StartAsync();
+            await _session.LoadPackAsync("coast");
+            string file = Path.Combine(_options.DownloadsFolder, FileOf("sea4"));
+            var sea = AssetManager.LoadAssetAsync<TextAsset>("sea");
+            await sea.Task;
+
+            Assert.IsFalse(await _session.GiveUpPackAsync("no pack"));
+            Assert.IsTrue(_session.CanGiveUpPack("coast") && await _session.GiveUpPackAsync("coast"));
+            Assert.AreEqual((false, true, true), (_session.HasPack("coast"), _session.IsGivenUp("coast"), File.Exists(file)), "somebody still holds it");
+            sea.Release();
+            Assert.IsFalse(File.Exists(file), "now nobody does");
+            Assert.AreEqual("forest1", await WordAsync("forest"), "the content is as good as before");
+
+            await StartAsync();
+            Assert.AreEqual((false, 0, false), (_session.HasPack("coast"), _session.PacksToLoad.Count, _session.IsAnotherWaiting), "nothing brings it back");
+            AssertOutcome(UpdateResult.Loaded, "with 1 new bundle(s)", await _session.LoadPackAsync("coast"));
+            Assert.AreEqual("sea4", await WordAsync("sea"));
+        });
+
         // ----- a start with trouble -----
 
         [UnityTest]

@@ -49,7 +49,7 @@ namespace PFound.ContentDelivery
             _provisioner = new BundleProvisioner(
                 transport, places, baseUrl,
                 hasher: hasher ?? new XxHash3ContentHasher(), diskSpace: diskSpace ?? new DeviceDiskSpace(), findObstacle: findObstacle);
-            _registry = new LoadedBundleRegistry(_provisioner, _work.Closing);
+            _registry = new LoadedBundleRegistry(_provisioner, _work.Closing, () => BundleClosed.Invoke());
         }
 
         public UniTask<T> LoadAsync<T>(AssetAddress address) where T : Object =>
@@ -92,6 +92,17 @@ namespace PFound.ContentDelivery
 
         /// <summary>A bundle could not be opened, and not the content was to blame but its file on this device.</summary>
         internal bool HasFoundDamage => _registry.HasFoundDamage;
+
+        /// <summary>A bundle was closed, so its file is not in use any more.</summary>
+        internal event System.Action BundleClosed = () => { };
+
+        /// <summary>Whether a bundle out of this file among the downloads is open, or is just being opened.</summary>
+        internal bool IsOpen(string file)
+        {
+            foreach (var bundle in _catalog.AllBundles)
+                if (AssetBundleLayout.NameOfDownload(bundle) == file && _registry.IsOpen(bundle)) return true;
+            return false;
+        }
 
         /// <summary>Reports the bundles this source currently holds resident (for the memory report).</summary>
         public IReadOnlyList<BundleMemoryRow> SnapshotBundleRows() => _registry.SnapshotMemoryRows();

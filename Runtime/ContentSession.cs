@@ -222,6 +222,26 @@ namespace PFound.ContentDelivery
         public abstract UniTask<UpdateOutcome> LoadPackAsync(string pack, IProgress<float> progress = null);
 
         /// <summary>
+        /// Whether <see cref="GiveUpPackAsync"/> would make room: the pack is a download, here or not. Never one that the app has inside.
+        /// A session that never gets other content says no.
+        /// </summary>
+        public virtual bool CanGiveUpPack(string pack) => false;
+
+        /// <summary>Somebody has given the pack up on this device, in any session, and nobody has asked for it since.</summary>
+        public virtual bool IsGivenUp(string pack) => false;
+
+        /// <summary>
+        /// Takes a pack off this device to make room, after <see cref="Use"/>. It is not in <see cref="PacksToLoad"/> any more, no
+        /// update brings it, and <see cref="HasPack"/> says no at once. When it is on its way that stops. Its bundles are deleted,
+        /// also those that an earlier content has of it, but nothing that something else needs. A bundle that is open just now stays
+        /// until it is closed, or until the next start. The content is as good as before, and <see cref="LoadPackAsync"/> brings the
+        /// pack again.
+        /// </summary>
+        /// <returns>False when nothing was given up, see <see cref="CanGiveUpPack"/>.</returns>
+        /// <exception cref="InvalidOperationException"><see cref="Use"/> was not called yet.</exception>
+        public virtual UniTask<bool> GiveUpPackAsync(string pack) => UniTask.FromResult(false);
+
+        /// <summary>
         /// The app says that its first screen stands. New content is on trial until then: after two starts without this word the
         /// device gives it up, and one that has worked before after four. So every start with content from the server has to say
         /// it. For the content of the app nobody has to.

@@ -57,11 +57,7 @@ namespace PFound.ContentDelivery
         private readonly CancellationToken _closing;
         // An open bundle belongs to Unity, and anybody can unload it: AssetBundle.UnloadAllAssetBundles does. So it can be gone
         // before its last reference is.
-        private readonly SharedLoads<string, OpenClosure, OpenBundle> _bundles =
-            new SharedLoads<string, OpenClosure, OpenBundle>((hash, open) =>
-            {
-                if (open.Bundle != null) open.Bundle.Unload(false);
-            });
+        private readonly SharedLoads<string, OpenClosure, OpenBundle> _bundles;
         private readonly FailureLog<string> _failures = new FailureLog<string>();
         // By hash: the bundles that Unity does not open although their bytes are right, the error for that, and what was open.
         private readonly Dictionary<string, (string Error, List<AssetBundle> Open)> _refused = new Dictionary<string, (string, List<AssetBundle>)>();
@@ -73,8 +69,14 @@ namespace PFound.ContentDelivery
         public bool HasFoundDamage { get; private set; }
 
         /// <param name="closing">From then on no bundle is opened any more, and what is opened just then is given back.</param>
-        public LoadedBundleRegistry(BundleProvisioner provisioner, CancellationToken closing)
+        /// <param name="closed">Is told after each bundle that was closed.</param>
+        public LoadedBundleRegistry(BundleProvisioner provisioner, CancellationToken closing, System.Action closed)
         {
+            _bundles = new SharedLoads<string, OpenClosure, OpenBundle>((hash, open) =>
+            {
+                if (open.Bundle != null) open.Bundle.Unload(false);
+                closed();
+            });
             _provisioner = provisioner;
             _closing = closing;
         }
@@ -103,6 +105,9 @@ namespace PFound.ContentDelivery
                 throw;
             }
         }
+
+        /// <summary>Whether it is open or just being opened.</summary>
+        public bool IsOpen(CatalogBundle bundle) => _bundles.CountOf(bundle.Hash) > 0;
 
         /// <summary>Gives back what <see cref="AcquireClosureAsync"/> took; a bundle that nobody needs any more is unloaded.</summary>
         public void ReleaseClosure(OpenClosure open)

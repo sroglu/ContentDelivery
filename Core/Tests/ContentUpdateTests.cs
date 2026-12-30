@@ -51,6 +51,12 @@ namespace PFound.ContentDelivery.Core.Tests
             Test("a pack that was cut off is no fault of the content, and goes on with what is here", PackIsCutOff);
             Test("a pack that the app only names comes too, and an update of the app does not take it away", PackOfTheApp);
             Test("a damaged pack comes again, and the content stays", PackIsDamaged);
+            Test("a pack that is given up is gone in every form, stays away, and comes again when somebody asks", PackIsGivenUp);
+            Test("what another pack needs stays when one is given up", PackIsGivenUpBesideAnother);
+            Test("a pack that is given up on its way stops, and nothing of it stays", PackIsGivenUpOnItsWay);
+            Test("a pack that is given up while newer content comes is not there with it", PackIsGivenUpWhileContentComes);
+            Test("what is in use of a pack that is given up is deleted when it is closed, or by the next start", PackIsGivenUpInUse);
+            Test("what the app has inside cannot be given up, also not in a newer form", PackOfTheAppStays);
             Test("the transport and the device are only asked on the thread of the caller", OnTheCallersThread);
 
             void Test(string name, Func<string, Task> test) =>
@@ -110,6 +116,15 @@ namespace PFound.ContentDelivery.Core.Tests
                 Places = new BundlePlaces(inside, "inside of the app", downloads);
             }
 
+            /// <summary>An app that has the pack "coast" inside, with this one bundle.</summary>
+            public Tablet(string temp, string coastInside) : this(temp, hasContentInside: false)
+            {
+                InTheApp = Publish(1, "forest", coastInside);
+                var inside = new Catalog(
+                    new[] { BundleOf("forest", isLocal: true), BundleOf(coastInside, isLocal: true) }, Array.Empty<CatalogAsset>(), null, PacksOf(new[] { coastInside }));
+                Places = new BundlePlaces(inside, "inside of the app", Places.DownloadsFolder);
+            }
+
             /// <summary>Lays a content on the server and lets the pointer name it. Returns the file name of its catalog.</summary>
             public string Publish(int build, params string[] bundles) => Publish("1.0", "Android", build, bundles);
 
@@ -125,11 +140,12 @@ namespace PFound.ContentDelivery.Core.Tests
                 return named;
             }
 
-            // What begins with "sea" belongs to the pack "coast".
+            // What begins with "sea" belongs to the pack "coast", with "sand" to "desert", and with "sun" to both.
             private static IEnumerable<CatalogPack> PacksOf(string[] bundles)
             {
-                string[] coast = bundles.Where(name => name.StartsWith("sea ")).ToArray();
-                if (coast.Length > 0) yield return new CatalogPack { Name = "coast", Bundles = coast };
+                foreach (var (pack, own) in new[] { ("coast", "sea "), ("desert", "sand ") })
+                    if (bundles.Any(name => name.StartsWith(own)))
+                        yield return new CatalogPack { Name = pack, Bundles = bundles.Where(name => name.StartsWith(own) || name.StartsWith("sun ")).ToArray() };
             }
 
             /// <summary>The pointer names this from now on.</summary>
@@ -381,6 +397,152 @@ namespace PFound.ContentDelivery.Core.Tests
             tablet.Options.Origin = "";
             tablet.Open();
             AssertOutcome(UpdateResult.NotAsked, "no server", await tablet.Update.LoadPackAsync("coast"), "an app that asks nobody");
+        }
+
+        // The app names the first form of the pack, so that one stays beside the newer one.
+        private static async Task<Tablet> WithPackInTwoFormsAsync(string temp)
+        {
+            var tablet = new Tablet(temp, true, "sea a");
+            await tablet.OpenAndRunAsync();
+            tablet.Play();
+            await tablet.Update.LoadPackAsync("coast");
+            tablet.Publish(2, "forest", "lake", "sea b");
+            await tablet.OpenAndRunAsync();
+            tablet.Play();
+            await tablet.OpenAndRunAsync();
+            tablet.Play();
+            AssertEqual("asked-packs.txt b2 lake note sea a sea b", tablet.Here(), "both forms are here");
+            tablet.Asked();
+            return tablet;
+        }
+
+        private static async Task PackIsGivenUp(string temp)
+        {
+            Tablet tablet = await WithPackInTwoFormsAsync(temp);
+            string inUse = tablet.Installed.Chosen;
+            Assert(tablet.Installed.CanGiveUpPack("coast") && !tablet.Installed.CanGiveUpPack("moon"), "only what is a download");
+            Assert(!await tablet.Update.GiveUpPackAsync("moon"), "nobody knows it");
+            Assert(await tablet.Update.GiveUpPackAsync("coast"), "it is given up");
+            for (int start = 0; start <= 2; start++)
+            {
+                AssertEqual("asked-packs.txt b2 lake note", tablet.Here(), "both forms are gone, start " + start);
+                Assert(!tablet.Installed.HasPack("coast") && tablet.Installed.IsGivenUp("coast"), "it is not here, start " + start);
+                Assert(tablet.Installed.KnowsPack("coast") && tablet.Installed.SizeOfPack("coast") > 0, "and can be offered again, start " + start);
+                AssertEqual(0, tablet.Installed.PacksToLoad.Count, "nobody wants it, start " + start);
+                AssertEqual(inUse, tablet.Installed.Chosen, "the content is as good as before, start " + start);
+                Assert(!tablet.Installed.IsAnotherWaiting, "and no other one waits, start " + start);
+                await tablet.OpenAndRunAsync();
+                AssertEqual("pointer", tablet.Asked(), "nothing is loaded, start " + start);
+                tablet.Play();
+            }
+
+            tablet.Publish(3, "forest", "lake", "sea c");
+            AssertOutcome(UpdateResult.Loaded, "with 0 new", await tablet.OpenAndRunAsync(), "an update does not bring it");
+            tablet.Play();
+            AssertOutcome(UpdateResult.Loaded, "with 1 new", await tablet.Update.LoadPackAsync("coast"), "somebody asks again");
+            Assert(tablet.Installed.HasPack("coast") && !tablet.Installed.IsGivenUp("coast"), "it is here");
+            tablet.Publish(4, "forest", "lake", "sea d");
+            AssertOutcome(UpdateResult.Loaded, "with 1 new", await tablet.OpenAndRunAsync(), "and every update brings it");
+            tablet.Play();
+            Assert(tablet.Installed.HasPack("coast"), "as before");
+        }
+
+        private static async Task PackIsGivenUpBesideAnother(string temp)
+        {
+            var tablet = new Tablet(temp);
+            tablet.Publish(2, "forest", "sea a", "sun x", "sand a");
+            await tablet.OpenAndRunAsync();
+            tablet.Play();
+            await tablet.Update.LoadPackAsync("coast");
+            await tablet.Update.LoadPackAsync("desert");
+            await tablet.Update.GiveUpPackAsync("coast");
+            AssertEqual("asked-packs.txt b2 note sand a sun x", tablet.Here(), "the desert needs the sun");
+            Assert(tablet.Installed.HasPack("desert") && !tablet.Installed.HasPack("coast"), "and is whole");
+            await tablet.Update.GiveUpPackAsync("desert");
+            AssertEqual("asked-packs.txt b2 note", tablet.Here(), "now nobody needs it");
+        }
+
+        private static async Task PackIsGivenUpOnItsWay(string temp)
+        {
+            var tablet = new Tablet(temp);
+            tablet.Publish(2, "forest", "sea a", "sea b");
+            await tablet.OpenAndRunAsync();
+            tablet.Play();
+            tablet.Line.Trouble(Tablet.UrlOf("sea b"), 50, IsSilent);
+            Task<UpdateOutcome> loading = tablet.Update.LoadPackAsync("coast");
+            await Until(() => tablet.Here().Contains("sea a") && tablet.Line.Running == 1, "the first part");
+            Task<bool> givenUp = tablet.Update.GiveUpPackAsync("coast");
+            Task<UpdateOutcome> again = tablet.Update.LoadPackAsync("coast");
+            Assert(await givenUp, "it is given up");
+            AssertOutcome(UpdateResult.Failed, "was stopped", await loading, "the first who waited");
+            AssertOutcome(UpdateResult.Loaded, "is here", await again, "who asks right after that begins anew");
+            Assert(tablet.Installed.HasPack("coast"), "and keeps it");
+            await tablet.Update.GiveUpPackAsync("coast");
+            AssertEqual("asked-packs.txt b2 note", tablet.Here(), "nothing of it stays");
+            AssertEqual(0, tablet.Installed.PacksToLoad.Count, "nobody wants it");
+            await tablet.Update.StopAsync();
+        }
+
+        private static async Task PackIsGivenUpWhileContentComes(string temp)
+        {
+            var tablet = new Tablet(temp);
+            tablet.Publish(2, "forest", "lake", "sea a");
+            await tablet.OpenAndRunAsync();
+            tablet.Play();
+            await tablet.Update.LoadPackAsync("coast");
+            string third = tablet.Publish(3, "forest", "hill", "sea b");
+            tablet.Installed.Works();
+            Task<UpdateOutcome> update = tablet.Update.RunAsync();
+            await Until(() => tablet.Here().Contains("sea b"), "its new form"); // perhaps the update is over then, that is fine too
+            await tablet.Update.GiveUpPackAsync("coast");
+            AssertOutcome(UpdateResult.Loaded, "is here", await update, "the content comes all the same");
+            Assert(!tablet.Here().Contains("sea"), "without the pack: " + tablet.Here());
+            tablet.Open();
+            AssertEqual(third, tablet.Installed.Chosen, "and is whole");
+            Assert(!tablet.Installed.HasPack("coast"), "also at the next start");
+        }
+
+        private static async Task PackIsGivenUpInUse(string temp)
+        {
+            Tablet tablet = await WithPackInTwoFormsAsync(temp);
+            string open = Path.GetFileName(tablet.PathOf("sea b"));
+            tablet.Installed.IsInUse = file => file == open;
+            await tablet.Update.GiveUpPackAsync("coast");
+            AssertEqual("asked-packs.txt b2 lake note sea b", tablet.Here(), "somebody still reads that one");
+            Assert(!tablet.Installed.HasPack("coast"), "but it is not here any more");
+            tablet.Installed.FilesWereClosed();
+            Assert(tablet.Here().Contains("sea b"), "it was another file");
+            open = "none";
+            tablet.Installed.FilesWereClosed();
+            AssertEqual("asked-packs.txt b2 lake note", tablet.Here(), "now it is closed");
+
+            tablet = await WithPackInTwoFormsAsync(temp);
+            tablet.Installed.IsInUse = _ => true;
+            await tablet.Update.GiveUpPackAsync("coast");
+            Assert(tablet.Here().Contains("sea a sea b"), "all of it is open, and the app ends");
+            tablet.Open();
+            AssertEqual("asked-packs.txt b2 lake note", tablet.Here(), "the next start does it");
+
+            tablet = await WithPackInTwoFormsAsync(temp);
+            tablet.Installed.IsInUse = _ => true;
+            await tablet.Update.GiveUpPackAsync("coast");
+            AssertOutcome(UpdateResult.NothingNew, "is here", await tablet.Update.LoadPackAsync("coast"), "asked again before that");
+            tablet.Installed.IsInUse = _ => false;
+            tablet.Installed.FilesWereClosed();
+            Assert(tablet.Installed.HasPack("coast"), "it stays");
+        }
+
+        private static async Task PackOfTheAppStays(string temp)
+        {
+            var tablet = new Tablet(temp, "sea a");
+            await tablet.OpenAndRunAsync();
+            tablet.Play();
+            Assert(tablet.Installed.HasPack("coast") && !tablet.Installed.CanGiveUpPack("coast"), "it lies inside of the app");
+            tablet.Publish(2, "forest", "sea b");
+            await tablet.OpenAndRunAsync();
+            tablet.Play();
+            Assert(tablet.Installed.SizeOfPack("coast") > 0, "now it is a download");
+            Assert(!await tablet.Update.GiveUpPackAsync("coast") && tablet.Installed.HasPack("coast"), "and stays");
         }
 
         private static async Task PackIsDamaged(string temp)

@@ -174,6 +174,7 @@ namespace PFound.ContentDelivery.Core
 
         private readonly CancellationTokenSource _stopPacks = new CancellationTokenSource();
         private readonly Dictionary<string, PackLoading> _packs = new Dictionary<string, PackLoading>(StringComparer.Ordinal);
+        private Task _givenUp = Task.CompletedTask; // the ends of those that were given up on their way
 
         public ContentUpdate(InstalledContent installed, BundlePlaces places, ContentUpdateOptions options)
         {
@@ -236,7 +237,7 @@ namespace PFound.ContentDelivery.Core
         {
             _stop.Cancel();
             _stopPacks.Cancel();
-            return Task.WhenAll(_packs.Values.Select(pack => pack.End).Append(Loading));
+            return Task.WhenAll(_packs.Values.Select(pack => pack.End).Append(Loading).Append(_givenUp));
         }
 
         /// <summary>
@@ -255,8 +256,30 @@ namespace PFound.ContentDelivery.Core
             bool isOnItsWay = _packs.TryGetValue(pack, out PackLoading loading) && !loading.End.IsCompleted;
             if (!isOnItsWay) loading = _packs[pack] = new PackLoading();
             loading.Progress = progress ?? s_nobody;
-            if (!isOnItsWay) loading.End = LoadPackAsync(pack, loading, _stopPacks.Token);
+            if (!isOnItsWay)
+            {
+                loading.Stop = CancellationTokenSource.CreateLinkedTokenSource(_stopPacks.Token);
+                loading.End = LoadPackAsync(pack, loading, loading.Stop.Token);
+            }
             return loading.End;
+        }
+
+        /// <summary>
+        /// The device does not want this pack any more: its files are deleted, see <see cref="InstalledContent.GiveUpPack"/>. When it is
+        /// on its way that stops, and who waits for it hears <see cref="UpdateResult.Failed"/>. Can be asked for again at any time.
+        /// </summary>
+        /// <returns>False when nothing was given up, see <see cref="InstalledContent.CanGiveUpPack"/>.</returns>
+        public async Task<bool> GiveUpPackAsync(string pack)
+        {
+            if (!_installed.GiveUpPack(pack)) return false;
+            if (!_packs.TryGetValue(pack, out PackLoading loading) || loading.End.IsCompleted) return true;
+            _packs.Remove(pack); // whoever asks from now on begins a new one
+            loading.Stop.Cancel();
+            _givenUp = Task.WhenAll(_givenUp, loading.End);
+            await loading.End;
+            // What has come in the last moment. When somebody has asked again meanwhile it stays.
+            if (_installed.IsGivenUp(pack)) _installed.GiveUpPack(pack);
+            return true;
         }
 
         private async Task<UpdateOutcome> LoadPackAsync(string pack, PackLoading loading, CancellationToken stop)
@@ -276,6 +299,7 @@ namespace PFound.ContentDelivery.Core
                     BundleFailure told = WorstOf(result.Failures);
                     return PackOutcome(ResultOf(told.Error), "is not here, " + result.Failed + " of " + missing.Count + " bundle(s) did not come. " + told);
                 }
+                _installed.NoteAskedPacks(); // before it came there may have been no room for that
                 return _installed.HasPack(pack)
                     ? PackOutcome(UpdateResult.Loaded, "is here with " + missing.Count + " new bundle(s).")
                     : PackOutcome(UpdateResult.Failed, "is not here, its files do not stay or the content is another one by now.");
@@ -300,6 +324,7 @@ namespace PFound.ContentDelivery.Core
             private Action<Exception> _pageHasFailed;
 
             public Task<UpdateOutcome> End;
+            public CancellationTokenSource Stop;
             public IProgress<float> Progress;
             public long Bytes;
 

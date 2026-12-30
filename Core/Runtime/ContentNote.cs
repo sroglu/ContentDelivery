@@ -280,31 +280,56 @@ namespace PFound.ContentDelivery.Core
 
     /// <summary>
     /// The packs that somebody has asked for on this device, one name in each line. Not in the note: that one is about contents
-    /// and begins anew with each version of the app, and a pack stays wanted.
+    /// and begins anew with each version of the app, and a pack stays wanted. Those that somebody has given up stand there too, with
+    /// a sign before the name, until somebody asks for them again: so one write changes both.
     /// </summary>
     internal sealed class AskedPacks
     {
         public const string FileName = "asked-packs.txt"; // neither the name of a catalog nor a hash, as with the note
 
+        private const string GivenUpSign = "- ";
+
         private readonly IDownloadsFolder _folder;
-        private readonly List<string> _names;
+        private readonly List<string> _names = new List<string>();
+        private readonly List<string> _givenUp = new List<string>();
+        private bool _isOnDisk = true;
 
         public AskedPacks(IDownloadsFolder folder)
         {
             _folder = folder;
             bool isThere = folder.TryRead(FileName, out byte[] bytes) || folder.TryRead(UnfinishedFile.NameOf(FileName), out bytes);
-            _names = isThere
-                ? Encoding.UTF8.GetString(bytes).Split(new[] { '\n' }, StringSplitOptions.RemoveEmptyEntries).ToList()
-                : new List<string>();
+            if (!isThere) return;
+            foreach (string line in Encoding.UTF8.GetString(bytes).Split(new[] { '\n' }, StringSplitOptions.RemoveEmptyEntries))
+                if (line.StartsWith(GivenUpSign, StringComparison.Ordinal)) _givenUp.Add(line.Substring(GivenUpSign.Length));
+                else _names.Add(line);
         }
 
         public IReadOnlyList<string> Names => _names;
 
-        public void Add(string pack)
+        public IReadOnlyList<string> GivenUp => _givenUp;
+
+        public void Add(string pack) => Move(pack, _givenUp, _names);
+
+        public void GiveUp(string pack) => Move(pack, _names, _givenUp);
+
+        private void Move(string pack, List<string> from, List<string> to)
         {
-            if (_names.Contains(pack)) return;
-            _names.Add(pack);
-            if (_folder.TryWriteUnfinished(FileName, Encoding.UTF8.GetBytes(string.Join("\n", _names)))) _folder.TryFinish(FileName);
+            bool isNew = from.Remove(pack);
+            if (!to.Contains(pack))
+            {
+                to.Add(pack);
+                isNew = true;
+            }
+            if (isNew) _isOnDisk = false;
+            Write();
+        }
+
+        /// <summary>Does nothing when the file says it already. When there was no room before, there may be some now.</summary>
+        public void Write()
+        {
+            if (_isOnDisk) return;
+            string text = string.Join("\n", _names.Concat(_givenUp.Select(pack => GivenUpSign + pack)));
+            _isOnDisk = _folder.TryWriteUnfinished(FileName, Encoding.UTF8.GetBytes(text)) && _folder.TryFinish(FileName);
         }
     }
 

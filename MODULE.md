@@ -630,8 +630,16 @@ foreach (string pack in session.PacksToLoad) session.LoadPackAsync(pack).Forget(
 - `LoadPackAsync` never throws and never harms the content. It ends with an `UpdateOutcome`: `Loaded` or `NothingNew`, or the
   reason. The bundles that have come stay. The bar counts the whole pack, so the next call goes on where the last one was. A
   second call for a pack that is on its way waits for that one.
-- What was asked for once is wanted for ever. It stands in `asked-packs.txt` among the downloads, also after an update of the
-  app, and in `PacksToLoad` until it is here. The session does not load it by itself, because the app knows better when.
+- What was asked for once is wanted until somebody gives it up. It stands in `asked-packs.txt` among the downloads, also after an
+  update of the app, and in `PacksToLoad` until it is here. The session does not load it by itself, because the app knows better
+  when.
+- `GiveUpPackAsync` takes a pack off the device to make room. `HasPack` says no at once, nothing brings the pack by itself any more, and
+  `LoadPackAsync` brings it again. Its bundles are deleted in every form that the device has (the content inside of the app can
+  name an older one), but none that something else needs. A bundle that is open stays until it is closed, or until the next
+  start. When the app ends in the middle, the next start goes on: a pack is whole or gone. The content stays complete, and no
+  other one waits because of it. `CanGiveUpPack` says whether there is something to win: never for a pack that the app has inside, also not
+  when newer content brings it in another form. `IsGivenUp` is for an app that brings packs on its own account: it must not bring
+  that one.
 - Newer content is only ready with the packs that the device has in the present one, so an update takes none away. Those
   that were asked for and are not here do not hold it up. A pack can also come while newer content waits for the next start.
   Then that content waits until it has its own form of the pack: without internet the device stays with the content and the

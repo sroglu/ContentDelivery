@@ -33,6 +33,7 @@ namespace PFound.ContentDelivery
             _options = options;
             _installed = installed;
             _update = new ContentUpdate(installed, places, options);
+            _installed.IsInUse = file => _source != null && _source.IsOpen(file);
         }
 
         public static async UniTask<ContentSession> OpenInstalledAsync(ContentSessionOptions options, CancellationToken cancellationToken)
@@ -144,9 +145,14 @@ namespace PFound.ContentDelivery
             return true;
         }
 
-        private RemoteBundleAssetSource SourceOf(Catalog catalog) => new RemoteBundleAssetSource(
-            catalog, _options.Transport, _places, new RemoteContentConfig(_options.Origin, _options.PlatformFolder, null).ResolveContentUrl(),
-            _options.Hasher, _options.DiskSpace, _update.FindObstacle);
+        private RemoteBundleAssetSource SourceOf(Catalog catalog)
+        {
+            var source = new RemoteBundleAssetSource(
+                catalog, _options.Transport, _places, new RemoteContentConfig(_options.Origin, _options.PlatformFolder, null).ResolveContentUrl(),
+                _options.Hasher, _options.DiskSpace, _update.FindObstacle);
+            source.BundleClosed += _installed.FilesWereClosed;
+            return source;
+        }
 
         public override bool HasPack(string pack) => _installed.HasPack(pack);
 
@@ -159,6 +165,15 @@ namespace PFound.ContentDelivery
         public override UniTask<UpdateOutcome> LoadPackAsync(string pack, IProgress<float> progress) =>
             _isInUse
                 ? _update.LoadPackAsync(pack, progress).AsUniTask()
+                : throw new InvalidOperationException("The session has no content in use yet, so nobody knows what is in the pack '" + pack + "'.");
+
+        public override bool CanGiveUpPack(string pack) => _installed.CanGiveUpPack(pack);
+
+        public override bool IsGivenUp(string pack) => _installed.IsGivenUp(pack);
+
+        public override UniTask<bool> GiveUpPackAsync(string pack) =>
+            _isInUse
+                ? _update.GiveUpPackAsync(pack).AsUniTask()
                 : throw new InvalidOperationException("The session has no content in use yet, so nobody knows what is in the pack '" + pack + "'.");
 
         public override void Works()
