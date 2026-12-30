@@ -267,6 +267,15 @@ namespace PFound.ContentDelivery.Core.Tests
             answer.SetResult(true);
             AssertOutcome(UpdateResult.Loaded, second, await tablet.Update.Loading, "but it comes");
 
+            foreach (var nothing in new[] { TimeSpan.Zero, TimeSpan.FromMilliseconds(-1), TimeSpan.FromSeconds(-5) })
+            {
+                tablet = new Tablet(temp);
+                second = tablet.Publish(2, "forest", "lake");
+                tablet.Options.TotalLimit = nothing;
+                AssertOutcome(UpdateResult.NotInTime, "The server has not answered", await tablet.OpenAndRunAsync(), "an app that does not wait at all");
+                AssertOutcome(UpdateResult.Loaded, second, await tablet.Update.Loading, "it comes all the same");
+            }
+
             // A pointer that is not there is the page of an error, and a hotel answers everything with its own.
             tablet = new Tablet(temp);
             tablet.Options.AppVersion = "1.1";

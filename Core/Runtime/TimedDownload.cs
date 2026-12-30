@@ -15,9 +15,10 @@ namespace PFound.ContentDelivery.Core
         /// <summary>
         /// Ends when the limit of a download is over. .NET counts at most 24 days and throws when it gets more, and by then the
         /// download runs already. Who gives more, up to <see cref="TimeSpan.MaxValue"/>, wants to say that there is no limit.
+        /// A limit of less than nothing was over before; .NET would throw, or wait for ever.
         /// </summary>
         public static Task DelayAsync(TimeSpan limit, CancellationToken cancellationToken) =>
-            Task.Delay(limit < s_longestDelay ? limit : s_longestDelay, cancellationToken);
+            limit <= TimeSpan.Zero ? Task.CompletedTask : Task.Delay(limit < s_longestDelay ? limit : s_longestDelay, cancellationToken);
 
         /// <summary>
         /// When the time is over, the download is cancelled and that is a <see cref="NetworkException"/>. Only a cancellation by

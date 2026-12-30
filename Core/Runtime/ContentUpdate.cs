@@ -79,6 +79,9 @@ namespace PFound.ContentDelivery.Core
     /// <summary>What a <see cref="ContentUpdate"/> has to know about the server, the app and the device.</summary>
     public sealed class ContentUpdateOptions
     {
+        public static readonly TimeSpan DefaultAnswerLimit = TimeSpan.FromSeconds(5);
+        public static readonly TimeSpan DefaultTotalLimit = TimeSpan.FromSeconds(15);
+
         /// <summary>The address of the server, without the folder of the platform. Empty = there is none.</summary>
         public string Origin;
 
@@ -105,10 +108,10 @@ namespace PFound.ContentDelivery.Core
         public bool MayUseMobileData;
 
         /// <summary>So long the server may take to say which content is the newest.</summary>
-        public TimeSpan AnswerLimit = TimeSpan.FromSeconds(5);
+        public TimeSpan AnswerLimit = DefaultAnswerLimit;
 
-        /// <summary>So long the app waits in all, when it has something to open.</summary>
-        public TimeSpan TotalLimit = TimeSpan.FromSeconds(15);
+        /// <summary>So long the app waits in all, when it has something to open. Zero = not at all, everything comes quietly.</summary>
+        public TimeSpan TotalLimit = DefaultTotalLimit;
 
         // A bundle for which nothing arrives for so long has failed.
         internal TimeSpan SilenceLimit = TimeSpan.FromSeconds(10);
