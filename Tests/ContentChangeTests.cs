@@ -11,6 +11,7 @@ using NUnit.Framework;
 using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
+using UnityEngine.SceneManagement;
 using UnityEngine.TestTools;
 using PFound.ContentDelivery.Core;
 using PFound.ContentDelivery.Editor;
@@ -262,6 +263,18 @@ namespace PFound.ContentDelivery.Tests
             await source.CloseAsync();
             AssertTheBlueOnesOpen();
             source.ReleaseSceneBundle(ticket); // once too often changes nothing, also now
+        });
+
+        [UnityTest]
+        public IEnumerator ASceneThatUnityDoesNotLoad_GivesItsBundlesBack() => UniTask.ToCoroutine(async () =>
+        {
+            var source = Open(_red);
+            var error = await ErrorOf(ContentSceneLoader.LoadSceneAsync(source, "meadow", LoadSceneMode.Additive));
+            Assert.IsInstanceOf<InvalidOperationException>(error);
+            StringAssert.Contains("play mode", error.Message, "Unity loads no scene like that in a test without play mode, and its reason is told");
+            CollectionAssert.IsEmpty(source.SnapshotBundleRows());
+            await source.CloseAsync();
+            AssertTheBlueOnesOpen();
         });
 
         // ----- other content in a running app -----
