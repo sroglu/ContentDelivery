@@ -70,6 +70,7 @@ namespace PFound.ContentDelivery.Tests
                 WriteText("sea3");
                 _third = Build(config, Groups(s_addresses));
                 _broken = Build(config, Groups("forest", "lake")); // the owner has forgotten the sea
+                WriteText("sea4");
                 var sea = Group("sea", "sea.txt");
                 (sea.Distribution, sea.Pack) = (DistributionMode.Remote, "coast");
                 _seaApart = Build(config, Groups("forest", "lake").Append(sea).ToArray());
@@ -85,7 +86,7 @@ namespace PFound.ContentDelivery.Tests
             var random = new System.Random(word.Sum(letter => letter));
             var text = new StringBuilder(word).Append(' ');
             while (text.Length < 40000) text.Append((char)random.Next('a', 'z' + 1));
-            string path = $"{Folder}/{word.TrimEnd('1', '2', '3')}.txt";
+            string path = $"{Folder}/{word.TrimEnd('1', '2', '3', '4')}.txt";
             File.WriteAllText(path, text.ToString());
             AssetDatabase.ImportAsset(path);
         }
@@ -418,18 +419,18 @@ namespace PFound.ContentDelivery.Tests
             Assert.AreEqual("forest1", await WordAsync("forest"), "the app opens without it");
             Asked();
 
-            Put(_seaApart.PathOf(FileOf("sea3")), breaksAfter: 100);
+            Put(_seaApart.PathOf(FileOf("sea4")), breaksAfter: 100);
             AssertOutcome(UpdateResult.Failed, "'coast' is not here", await _session.LoadPackAsync("coast"));
             CollectionAssert.AreEqual(new[] { "coast" }, _session.PacksToLoad);
 
-            Put(_seaApart.PathOf(FileOf("sea3")));
+            Put(_seaApart.PathOf(FileOf("sea4")));
             var page = new Page();
             AssertOutcome(UpdateResult.Loaded, "with 1 new bundle(s)", await _session.LoadPackAsync("coast", page));
-            Assert.AreEqual((1f, "sea3"), (page.Told.Last(), await WordAsync("sea")));
+            Assert.AreEqual((1f, "sea4"), (page.Told.Last(), await WordAsync("sea")));
             Asked();
 
             await StartAsync();
-            Assert.AreEqual((true, "sea3", "pointer"), (_session.HasPack("coast"), await WordAsync("sea"), Asked()), "the next start has it");
+            Assert.AreEqual((true, "sea4", "pointer"), (_session.HasPack("coast"), await WordAsync("sea"), Asked()), "the next start has it");
         });
 
         // ----- a start with trouble -----
