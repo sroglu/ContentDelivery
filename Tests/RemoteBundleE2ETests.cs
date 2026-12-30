@@ -109,7 +109,7 @@ namespace PFound.ContentDelivery.Tests
         private RemoteBundleAssetSource OpenSource() => OpenSource(_catalog, new UnityWebRequestTransport(), _cache);
 
         private RemoteBundleAssetSource OpenSource(Catalog catalog, IDownloadTransport transport, string cache) => new RemoteBundleAssetSource(
-            catalog, transport, cache, new Uri(_origin).AbsoluteUri, hasher: new Sha256ContentHasher());
+            catalog, transport, new BundlePlaces(cache), new Uri(_origin).AbsoluteUri, hasher: new Sha256ContentHasher());
 
         private string FreshCache() => Path.Combine(_root, "cache_" + Guid.NewGuid().ToString("N"));
 
@@ -286,7 +286,7 @@ namespace PFound.ContentDelivery.Tests
             Directory.CreateDirectory(server);
             AssetManager.ResetForTests();
             AssetManager.RegisterSource(new RemoteBundleAssetSource(
-                _catalog, new UnityWebRequestTransport(), cache, new Uri(server).AbsoluteUri, hasher: new Sha256ContentHasher()));
+                _catalog, new UnityWebRequestTransport(), new BundlePlaces(cache), new Uri(server).AbsoluteUri, hasher: new Sha256ContentHasher()));
             using var log = new HeardInTheLog();
             await AssetManager.LoadAssetAsync<GameObject>(PrefabAddress).Task;
             await AssetManager.LoadAssetAsync<GameObject>(PrefabAddress).Task; // soon after the first time, so nothing is said of it

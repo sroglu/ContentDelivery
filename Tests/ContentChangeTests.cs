@@ -113,7 +113,7 @@ namespace PFound.ContentDelivery.Tests
         }
 
         private RemoteBundleAssetSource Open(Content content, string cache = null, IDownloadTransport transport = null) => new RemoteBundleAssetSource(
-            content.Catalog, transport ?? new UnityWebRequestTransport(), cache ?? FreshCache(), new Uri(content.Server).AbsoluteUri);
+            content.Catalog, transport ?? new UnityWebRequestTransport(), new BundlePlaces(cache ?? FreshCache()), new Uri(content.Server).AbsoluteUri);
 
         private string FreshCache() => Path.Combine(Root, "cache", Guid.NewGuid().ToString("N"));
 

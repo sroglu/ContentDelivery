@@ -45,6 +45,8 @@ namespace PFound.ContentDelivery.Tests
             return made;
         }
 
+        private static byte[] SomeCatalog() => CatalogBinary.Write(new Catalog(Array.Empty<CatalogBundle>(), Array.Empty<CatalogAsset>()));
+
         private static string Join(IEnumerable<AuthoringIssue> issues, MessageType severity) =>
             string.Join("\n", issues.Where(i => i.Severity == severity).Select(i => i.Message));
 
@@ -80,8 +82,7 @@ namespace PFound.ContentDelivery.Tests
             StringAssert.Contains(CatalogName, Errors(), "says which file is damaged");
 
             // A catalog alone is enough: when every group is Remote, no bundle lies beside it.
-            File.WriteAllBytes(Path.Combine(_folder, CatalogName),
-                CatalogBinary.Write(new Catalog(Array.Empty<CatalogBundle>(), Array.Empty<CatalogAsset>())));
+            File.WriteAllBytes(Path.Combine(_folder, CatalogName), SomeCatalog());
             Assert.AreEqual("", Errors());
         }
 
@@ -105,7 +106,7 @@ namespace PFound.ContentDelivery.Tests
             File.WriteAllText(Path.Combine(_folder, Pointer), CatalogName + "\n");
             AssertRed(CatalogName, "a pointer without its catalog");
 
-            byte[] whole = CatalogBinary.Write(new Catalog(Array.Empty<CatalogBundle>(), Array.Empty<CatalogAsset>()));
+            byte[] whole = SomeCatalog();
             foreach (int length in new[] { 0, whole.Length / 2 })
             {
                 File.WriteAllBytes(Path.Combine(_folder, CatalogName), whole.Take(length).ToArray());
@@ -138,8 +139,7 @@ namespace PFound.ContentDelivery.Tests
         public void CatalogOfTheOtherMode_IsAWarningOfTheManifest()
         {
             File.WriteAllText(Path.Combine(_folder, Pointer), CatalogName); // it says "dev"
-            File.WriteAllBytes(Path.Combine(_folder, CatalogName),
-                CatalogBinary.Write(new Catalog(Array.Empty<CatalogBundle>(), Array.Empty<CatalogAsset>())));
+            File.WriteAllBytes(Path.Combine(_folder, CatalogName), SomeCatalog());
             var manifest = Make<ContentBuildManifest>();
             manifest.Config = Make<CatalogEditorConfig>();
             string Warnings() => Join(manifest.CompareWithLastBuild(new List<AssetGroup>(), "Android", _folder), MessageType.Warning);
@@ -162,6 +162,7 @@ namespace PFound.ContentDelivery.Tests
         [Test]
         public void PublishedCatalogWithoutAHigherNumber_IsAnError()
         {
+            using var contentOfTheGame = SmallContent.PutContentOfTheGameAside(); // it has a number too
             var config = ConfigAfterBuild(7);
             string Errors() => Join(config.Validate(), MessageType.Error);
             Assert.AreEqual("", Errors(), "the next one is 8");
@@ -181,6 +182,59 @@ namespace PFound.ContentDelivery.Tests
 
             config.OfflineBuild = true;
             StringAssert.DoesNotContain("again", Errors(), "nothing is published");
+        }
+
+        // The last number lies in the config. A button sets it back, and so does an older config out of git.
+        [Test]
+        public void NumberThatWasSetBack_IsAnError_WhenTheAppHasAHigherOneInside()
+        {
+            using var contentOfTheGame = SmallContent.PutContentOfTheGameAside();
+            var config = ConfigAfterBuild(0);
+            string inside = ContentPlatform.GetEmbeddedAssetBundlePath(config.PlatformFolder());
+            Directory.CreateDirectory(inside);
+            string BuildInside(string appVersion, int number)
+            {
+                string name = CatalogNameVersion.Compose("game", appVersion, number, "dev", "abcd");
+                File.WriteAllText(Path.Combine(inside, Pointer), name);
+                File.WriteAllBytes(Path.Combine(inside, name), SomeCatalog());
+                return name;
+            }
+            string Errors() => Join(config.Validate(), MessageType.Error);
+            Assert.AreEqual("", Errors(), "nothing was built yet");
+
+            string catalog = BuildInside(config.AppVersion(), 3);
+            StringAssert.Contains("gets the build number 1, and the one inside of the app has 3 already: " + catalog, Errors());
+            StringAssert.Contains("Set 'Build # override' to 4", Errors());
+            config.BuildNumberOverride = "3";
+            StringAssert.Contains("gets the build number 3, and the one inside of the app has 3 already", Errors());
+            config.BuildNumberOverride = "4";
+            Assert.AreEqual("", Errors());
+
+            config.BuildNumberOverride = "";
+            BuildInside("0.0.1", 3);
+            Assert.AreEqual("", Errors(), "a new version of the app is newer in any case");
+        }
+
+        // Earlier versions had their downloads in two folders below persistentDataPath.
+        [TestCase("file://{persistentDataPath}", true)]
+        [TestCase("file://{persistentDataPath}/AssetBundles/", true)]
+        [TestCase("file://{persistentDataPath}/PFoundContent/cache", true)]
+        [TestCase("file://{persistentDataPath}/server", false)]
+        [TestCase("file://{PROJECT}", false)]
+        [TestCase("https://cdn.example.com/game", false)]
+        [TestCase("", false)]
+        public void ServerInAFolderThatEveryStartDeletes_IsAnError(string baseUrl, bool isRed)
+        {
+            using var contentOfTheGame = SmallContent.PutContentOfTheGameAside();
+            var config = Make<CatalogEditorConfig>();
+            config.Environments.Add(new ContentEnvironmentEntry { Name = "prod", BaseUrl = "https://cdn.example.com" });
+            config.Environments.Add(new ContentEnvironmentEntry { Name = "mine", BaseUrl = baseUrl });
+            string errors = Join(config.Validate(), MessageType.Error);
+            Assert.AreEqual(isRed, errors.Contains("Every start of an app deletes"), errors);
+            if (isRed) StringAssert.Contains($"'mine' would lie in file://{Application.persistentDataPath}/", errors);
+
+            config.OfflineBuild = true;
+            StringAssert.DoesNotContain("Every start of an app deletes", Join(config.Validate(), MessageType.Error), "nobody asks a server");
         }
 
         [Test]

@@ -8,7 +8,7 @@ using PFound.ContentDelivery.Core;
 
 namespace PFound.ContentDelivery.Editor
 {
-    /// <summary>One content environment: a name and its CDN origin (may carry {PROJECT}/{persistentDataPath} tokens).</summary>
+    /// <summary>One content environment: a name and its CDN origin (may carry tokens, for example {PROJECT}).</summary>
     [System.Serializable]
     public struct ContentEnvironmentEntry
     {
@@ -50,7 +50,8 @@ namespace PFound.ContentDelivery.Editor
 
         [FoldoutGroup("Environments (shared source — no drift)"), ShowInInspector, ReadOnly]
         [DictionaryDrawerSettings(KeyLabel = "Token", ValueLabel = "Resolves To", IsReadOnly = true)]
-        [Tooltip("Tokens you can put in a BaseUrl above — shown with what they resolve to on THIS machine.")]
+        [Tooltip("Tokens you can put in a BaseUrl above — shown with what they resolve to on THIS machine. Behind {persistentDataPath} " +
+                 "write a folder of your own: every start of an app deletes the AssetBundles right in it.")]
         Dictionary<string, string> BaseUrlTokens => new Dictionary<string, string>
         {
             { "{PROJECT}",              ProjectRoot() },
@@ -194,7 +195,8 @@ namespace PFound.ContentDelivery.Editor
         void ClearBuild()
         {
             if (!EditorUtility.DisplayDialog("Clear Build",
-                    $"Delete the embedded build for {PlatformFolder()} from StreamingAssets?", "Clear", "Cancel")) return;
+                    $"Delete the embedded build for {PlatformFolder()} from StreamingAssets, and the packages that earlier versions of " +
+                    "this library have left there?", "Clear", "Cancel")) return;
             CatalogEditorBuildRunner.ClearEmbedded(PlatformFolder());
             AssetDatabase.Refresh();
         }
@@ -362,12 +364,14 @@ namespace PFound.ContentDelivery.Editor
 
             if (OfflineBuild) yield break; // env/upload ignored offline
 
-            // With the same number, an app that has the newer content inside would still take the older one from the server.
-            if (ResolveNextBuildNumber() <= _catalogBuildNumber)
-                yield return AuthoringIssue.Error(
-                    $"The next catalog gets the build number {ResolveNextBuildNumber()} again. Apps tell by this number which content is " +
-                    "newer, so a catalog that is published needs a higher one than the catalog inside of the newest app. " +
-                    (ReuseLastBuildNumber ? "Turn 'Reuse last build #' off." : "Raise 'Build # override' or leave it empty."));
+            string noHigherNumber = BuildNumberError();
+            if (noHigherNumber != null) yield return AuthoringIssue.Error(noHigherNumber);
+
+            foreach (var env in Environments)
+            {
+                string noServer = DeletedServerError(env);
+                if (noServer != null) yield return AuthoringIssue.Error(noServer);
+            }
 
             if (Environments.Count == 0)
                 yield return AuthoringIssue.Warning("No environments defined — online builds have no CDN origin to target.");
@@ -386,6 +390,37 @@ namespace PFound.ContentDelivery.Editor
                 else if (Mode == BuildMode.Development && remote)
                     yield return AuthoringIssue.Warning($"Development mode but active environment '{ActiveEnvironment}' points at a remote CDN ({activeUrl}) — a dev build would publish to production.");
             }
+        }
+
+        // With the same number, an app that has the newer content inside would still take the older one from the server. The last
+        // number can be set back, by the button or by git, but then the catalog inside of the app still tells it. Null = the next
+        // one is higher.
+        string BuildNumberError()
+        {
+            const string Reason = "Apps tell by this number which content is newer, so a catalog that is published needs a higher one than " +
+                                  "the catalog inside of the newest app.";
+            int next = ResolveNextBuildNumber();
+            if (next <= _catalogBuildNumber)
+                return $"The next catalog gets the build number {next} again. {Reason} " +
+                       (ReuseLastBuildNumber ? "Turn 'Reuse last build #' off." : "Raise 'Build # override' or leave it empty.");
+
+            string fileInside = LiveEmbeddedCatalog(EmbeddedFolder()).FileName;
+            CatalogNameVersion inside = CatalogNameVersion.Parse(fileInside), coming = CatalogNameVersion.Parse(NextCatalogPreview);
+            if (coming.AppVersion != inside.AppVersion || coming.Build > inside.Build) return null;
+            return $"The next catalog gets the build number {next}, and the one inside of the app has {inside.Build} already: {fileInside}. " +
+                   $"{Reason} Set 'Build # override' to {inside.Build + 1}.";
+        }
+
+        // A server of your own on this machine can lie where earlier versions had their downloads. Null = it does not.
+        string DeletedServerError(ContentEnvironmentEntry env)
+        {
+            string bundles = new RemoteContentConfig(ResolveTokens(env.BaseUrl), PlatformFolder(), catalogFileName: null).ResolveContentUrl();
+            bool isDeleted = System.Uri.TryCreate(bundles, System.UriKind.Absolute, out var server) &&
+                ContentPlatform.FoldersOfEarlierVersions(Application.persistentDataPath).Any(folder => new System.Uri(folder + "/").IsBaseOf(server));
+            return isDeleted
+                ? $"The bundles of the environment '{env.Name}' would lie in {bundles}. Every start of an app deletes this folder, because earlier " +
+                  "versions of the library had their downloads there. Take one of your own, for example file://{persistentDataPath}/server."
+                : null;
         }
 
         // A network/prod-looking origin: http(s) and not localhost. file:// and localhost read as local/dev; empty = offline.

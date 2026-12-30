@@ -56,6 +56,10 @@ namespace PFound.ContentDelivery.Tests
         [Test]
         public void DownloadsOfEarlierVersions_AreDeleted_AndNothingElse()
         {
+            // Somebody can have put files of his own there, a server for a test. Then he finds in the log who has taken them.
+            foreach (string folder in new[] { Path.Combine(_root, "AssetBundles"), Path.Combine(_root, "PFoundContent", "cache") })
+                LogAssert.Expect(LogType.Log, new Regex("Deleted '" + Regex.Escape(folder) + "'"));
+
             for (int start = 1; start <= 2; start++) // the second one finds nothing
             {
                 ContentPlatform.DeleteDownloadsOfEarlierVersions(_root);

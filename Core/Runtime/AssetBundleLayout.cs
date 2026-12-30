@@ -41,6 +41,11 @@ namespace PFound.ContentDelivery.Core
             return hasSlash ? baseUrl + segment : baseUrl + "/" + segment;
         }
 
+        /// <summary>
+        /// Whether a path leads into the package of an Android app ("jar:file://...") or to a server. .NET finds no file there.
+        /// </summary>
+        public static bool IsUrl(string path) => path.Contains("://");
+
         /// <summary>The <c>AssetBundles/&lt;platform&gt;</c> tail appended to any root (URL or local base).</summary>
         public static string PlatformSubPath(string platformDirectory) =>
             CombineUrl(AssetBundlesFolder, platformDirectory);
