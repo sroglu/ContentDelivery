@@ -45,6 +45,9 @@ namespace PFound.ContentDelivery.Core.Tests
             Test("a page that throws is told nothing more, its error is heard, and nothing comes twice", PageThrows);
             Test("content that ends the app is taken twice, and never asked for again", BrokenContent);
             Test("a pack comes when somebody asks for it, stays, and every update brings it along", PackComes);
+            Test("a pack that comes while newer content waits is not lost with it", PackComesWhileContentWaits);
+            Test("a pack whose new form is not on the server holds the update back, until newer content comes", PackIsNotOnTheServer);
+            Test("broken content does not take away the pack of the good one", PackOfTheGoodContent);
             Test("a pack that was cut off is no fault of the content, and goes on with what is here", PackIsCutOff);
             Test("a pack that the app only names comes too, and an update of the app does not take it away", PackOfTheApp);
             Test("a damaged pack comes again, and the content stays", PackIsDamaged);
@@ -233,6 +236,79 @@ namespace PFound.ContentDelivery.Core.Tests
             tablet.Play();
             Assert(tablet.Installed.HasPack("coast"), "so nothing was taken away");
             AssertEqual("asked-packs.txt b3 lake note sea a sea c", tablet.Here(), "and nothing old stays");
+        }
+
+        /// <summary>The coast of the app is here, and the second content with another coast waits for the next start.</summary>
+        private static async Task<(Tablet, string Second)> ContentWaitsAndPackComesAsync(string temp)
+        {
+            var tablet = new Tablet(temp, true, "sea a");
+            await tablet.OpenAndRunAsync();
+            tablet.Play();
+            string second = tablet.Publish(2, "forest", "lake", "sea b");
+            AssertOutcome(UpdateResult.Loaded, "the next start takes it", await tablet.Update.RunAsync(), "nobody has the coast yet");
+            AssertOutcome(UpdateResult.Loaded, "is here", await tablet.Update.LoadPackAsync("coast"), "now somebody wants it");
+            tablet.Asked();
+            return (tablet, second);
+        }
+
+        private static async Task PackComesWhileContentWaits(string temp)
+        {
+            var (tablet, second) = await ContentWaitsAndPackComesAsync(temp);
+            tablet.Options.Connection = () => DeviceConnection.None;
+            for (int start = 0; start < 5; start++)
+            {
+                await tablet.OpenAndRunAsync();
+                tablet.Play();
+                Assert(tablet.Installed.HasPack("coast"), "without internet it can still be used, start " + start);
+                AssertEqual(tablet.InTheApp, tablet.Installed.Chosen, "with the content it belongs to");
+            }
+
+            tablet.Options.Connection = () => DeviceConnection.WiFi;
+            AssertOutcome(UpdateResult.Loaded, "with 1 new bundle(s), this session takes it", await tablet.OpenAndRunAsync(), "the line is back");
+            AssertEqual("pointer b2 sea b", tablet.Asked(), "only the new coast was missing");
+            tablet.Play();
+            AssertEqual(second, tablet.Installed.Chosen, "the content that has waited");
+            Assert(tablet.Installed.HasPack("coast"), "with its coast");
+        }
+
+        private static async Task PackIsNotOnTheServer(string temp)
+        {
+            var (tablet, _) = await ContentWaitsAndPackComesAsync(temp);
+            for (int start = 0; start < 5; start++)
+            {
+                for (int attempt = 0; attempt < 5; attempt++) tablet.Line.Trouble(Tablet.UrlOf("sea b"), 0, LineBreaks);
+                AssertOutcome(UpdateResult.Failed, "sea b", await tablet.OpenAndRunAsync(), "the reason has the name of the bundle");
+                tablet.Play();
+                Assert(tablet.Installed.HasPack("coast"), "the device stays with what it has, start " + start);
+            }
+
+            string third = tablet.Publish(3, "forest", "lake", "sea c");
+            AssertOutcome(UpdateResult.Loaded, "this session takes it", await tablet.OpenAndRunAsync(), "the owner has published again");
+            tablet.Play();
+            AssertEqual(third, tablet.Installed.Chosen, "nothing holds it back");
+            Assert(tablet.Installed.HasPack("coast"), "with its coast");
+            AssertEqual("asked-packs.txt b3 lake note sea a sea c", tablet.Here(), "what has waited is gone, and the coast of the app stays");
+        }
+
+        private static async Task PackOfTheGoodContent(string temp)
+        {
+            var tablet = new Tablet(temp, true, "sea a");
+            string second = tablet.Publish(2, "forest", "lake", "sea b");
+            await tablet.OpenAndRunAsync();
+            tablet.Play();
+            await tablet.Update.LoadPackAsync("coast");
+
+            tablet.Publish(3, "forest", "moon", "sea c");
+            await tablet.OpenAndRunAsync();
+            tablet.Installed.Begin();
+            Assert(tablet.Installed.Fails(await tablet.Installed.LookForDamageAsync()), "the first screen does not open");
+            tablet.Installed.Works(); // the content of the app
+            tablet.Installed.Sweep();
+
+            tablet.Options.Connection = () => DeviceConnection.None;
+            await tablet.OpenAndRunAsync();
+            AssertEqual(second, tablet.Installed.Begin(), "the last one that has worked");
+            Assert(tablet.Installed.HasPack("coast"), "with its coast, also without internet");
         }
 
         private static async Task PackIsCutOff(string temp)

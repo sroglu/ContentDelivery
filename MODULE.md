@@ -628,7 +628,12 @@ foreach (string pack in session.PacksToLoad) session.LoadPackAsync(pack).Forget(
 - What was asked for once is wanted for ever. It stands in `asked-packs.txt` among the downloads, also after an update of the
   app, and in `PacksToLoad` until it is here. The session does not load it by itself, because the app knows better when.
 - Newer content is only ready with the packs that the device has in the present one, so an update takes none away. Those
-  that were asked for and are not here do not hold it up.
+  that were asked for and are not here do not hold it up. A pack can also come while newer content waits for the next start.
+  Then that content waits until it has its own form of the pack: without internet the device stays with the content and the
+  pack it has, and the next start with the server loads what is missing.
+- So publish all bundles of a pack before the catalog. When one is missing on the server, a device that has the pack stays with
+  its present content. Each start tries again and ends with `Failed` and the name of the bundle, until the bundle is there or
+  a newer content is published. Devices without the pack take the update all the same.
 - Nothing outside of a pack may need a file in it, or every start needs that bundle. `BundleBuildPipeline.Plan` shows that.
 
 An app has one session at a time, because both would write that file. A second `OpenAsync` throws an

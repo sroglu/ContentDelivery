@@ -236,16 +236,18 @@ namespace PFound.ContentDelivery.Core
                 ? catalog.AllPacks.Select(pack => pack.Name).Where(HasPack).ToList()
                 : Array.Empty<string>();
 
+        // A content that waits also needs the packs that are here for the chosen one: one of them can have come after Ready.
+        private bool IsHere(NotedContent content) =>
+            content.Catalog == _note.Next.Catalog ? _files.IsComplete(content, PacksHere()) : _files.IsComplete(content);
+
         // The newest one that is complete. An incomplete one is not chosen but keeps its place: often only one file is missing,
-        // and the server may still name it.
+        // and the server may still name it. The one that waits comes last, because it is measured by the one it follows.
         private void Choose()
         {
-            if (TryChoose(_note.Next))
-            {
-                _note.Trial = _note.Next;
-                _note.Next = default;
-            }
-            else if (!TryChoose(_note.Trial) && !TryChoose(_note.Good)) ChooseTheApp();
+            if (!TryChoose(_note.Trial) && !TryChoose(_note.Good)) ChooseTheApp();
+            if (!IsHere(_note.Next) || !TryChoose(_note.Next)) return;
+            _note.Trial = _note.Next;
+            _note.Next = default;
         }
 
         private bool TryChoose(NotedContent content)
@@ -281,7 +283,7 @@ namespace PFound.ContentDelivery.Core
             bool isOlder = named.IsOlderThan(CatalogNameVersion.Parse(_note.CatalogInTheApp));
             bool hasGoneBack = isInTheApp || isOlder ? ForgetAll() : ForgetWhatCameAfter(catalog, named);
 
-            bool isHere = isInTheApp || isOlder || _files.IsComplete(_note.Find(catalog));
+            bool isHere = isInTheApp || isOlder || IsHere(_note.Find(catalog));
             if (isHere) _loading = default;
             else if (!IsToLoad(catalog)) _loading = new NotedContent(catalog, string.Empty); // otherwise its catalog may be here
 
