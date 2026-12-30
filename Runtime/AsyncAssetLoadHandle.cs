@@ -71,6 +71,9 @@ namespace PFound.ContentDelivery
         /// <summary>The resolved asset; null until <see cref="Loaded"/>, and null on a miss/failure.</summary>
         public T Result => _op != null ? _op.Asset : null;
 
+        /// <summary>What awaiting the handle throws. The log has it already.</summary>
+        internal Exception Error => _op != null ? _op.Error : null;
+
         /// <summary>Optional UniTask bridge — completes when the load is terminal. Frame-polls status.</summary>
         public UniTask Task
         {

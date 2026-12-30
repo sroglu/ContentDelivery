@@ -6,6 +6,7 @@ using Cysharp.Threading.Tasks;
 using NUnit.Framework;
 using UnityEngine;
 using UnityEngine.TestTools;
+using PFound.ContentDelivery.Core;
 
 namespace PFound.ContentDelivery.Tests
 {
@@ -15,7 +16,7 @@ namespace PFound.ContentDelivery.Tests
         public void Reset()
         {
             AssetManager.DeferredUnloadFrames = 0; // back to immediate-unload for each test
-            AssetManager.ResetForTests();
+            AssetManager.ResetForTests(onlyFakes: true);
         }
 
         [TearDown]
@@ -228,10 +229,64 @@ namespace PFound.ContentDelivery.Tests
             slow.Error = new System.IO.IOException("the line broke");
             AssetManager.LoadAssetAsync<TestAsset>("b").Release();
             gate.TrySetResult(); // and nothing in the log: an error there would fail the test
-            slow.Error = new System.OperationCanceledException();
-            Assert.AreEqual(AssetLoadingStatus.Failed, AssetManager.LoadAssetAsync<TestAsset>("b").Status, "it has ended");
+
+            var stops = new UniTaskCompletionSource();
+            var closed = new FakeClosableSource { Gate = stops.Task, Error = new System.OperationCanceledException() };
+            AssetManager.RegisterSource(closed);
+            var cancelled = Ask("b");
+            closed.CloseAsync().Forget(); // by the game itself, that waits for it
+            stops.TrySetResult();
+            Assert.AreEqual(AssetLoadingStatus.Failed, cancelled.Status, "it has ended");
             CollectionAssert.IsEmpty(told);
         }
+
+        [UnityTest]
+        public IEnumerator AMissWithAReason_IsToldWhenNobodyElseHasTheAsset() => UniTask.ToCoroutine(async () =>
+        {
+            var behind = Source("a");
+            foreach (var source in new[] { behind, new FakeKnowingSource("the second one"), new FakeKnowingSource("the first one") }) AssetManager.RegisterSource(source);
+            var told = new HeardFailures();
+            Assert.AreSame(behind.Map["a"], await Ask("a"), "those behind are still asked");
+            CollectionAssert.IsEmpty(told);
+
+            LogAssert.Expect(LogType.Error, new Regex("Load failed for 'b' as TestAsset: .*the first one has lost it"));
+            Assert.IsNull(await Ask("b"), "who waits gets nothing, and no error");
+            CollectionAssert.AreEqual(new[] { "b: the first one has lost it" }, told);
+        });
+
+        [UnityTest]
+        public IEnumerator AMissWithAReason_IsForgottenWhenTheContentChanges() => UniTask.ToCoroutine(async () =>
+        {
+            var isClosed = new UniTaskCompletionSource();
+            var old = new FakeClosableSource { Closing = isClosed.Task }; // the change takes its time
+            var gate = new UniTaskCompletionSource();
+            AssetManager.RegisterSource(old);
+            AssetManager.RegisterSource(new FakeKnowingSource("a tool") { Gate = gate.Task }, AssetSourcePlace.Override);
+            var told = new HeardFailures();
+            var waits = Ask("a");
+            var change = AssetManager.ReplaceSourceAsync(old, new FakeAssetSource());
+            AssetManager.UnregisterSource(AssetManager.Sources[0]);
+            gate.TrySetResult(); // it answers now, but its load does not count any more
+            isClosed.TrySetResult();
+            await change;
+            Assert.IsNull(await waits);
+            CollectionAssert.AreEqual(new[] { "a: nobody has it" }, told, "that is what the new load has found");
+        });
+
+        // It has a time limit of its own, and what .NET throws then looks like a wish of somebody.
+        [UnityTest]
+        public IEnumerator ASourceThatGivesUpByItself_HasFailedLikeAnyOther([Values] bool canBeClosed) => UniTask.ToCoroutine(async () =>
+        {
+            var source = canBeClosed ? new FakeClosableSource() : new FakeAssetSource();
+            source.Error = new System.Threading.Tasks.TaskCanceledException("no answer in 5 seconds");
+            source.Gate = UniTask.DelayFrame(1); // of an error that comes at once UniTask keeps only that it was a cancellation
+            AssetManager.RegisterSource(source);
+            var told = new HeardFailures();
+            LogAssert.Expect(LogType.Error, new Regex("Load failed for 'a' as TestAsset: .*has given up: no answer in 5 seconds"));
+            var error = await ErrorOf(Ask("a"));
+            Assert.IsTrue(error is ContentDeliveryException { Retryable: true } && error.InnerException == source.Error, "no cancellation, which many swallow");
+            CollectionAssert.AreEqual(new[] { $"a: {source.GetType().Name} has given up: no answer in 5 seconds" }, told);
+        });
 
         [UnityTest]
         public IEnumerator LoadFailed_AListenerThatThrows_DisturbsNobody() => UniTask.ToCoroutine(async () =>
@@ -458,6 +513,30 @@ namespace PFound.ContentDelivery.Tests
         });
 
         [UnityTest]
+        public IEnumerator AChange_ASourceBehind_HearsOneReleaseForEachAssetThatItGave([Values] bool whileItLoads) => UniTask.ToCoroutine(async () =>
+        {
+            var gate = new UniTaskCompletionSource();
+            var behind = Source("b");
+            if (whileItLoads) behind.Gate = gate.Task;
+            var old = Source();
+            AssetManager.RegisterSource(behind);
+            AssetManager.RegisterSource(old);
+            var first = Ask("b");
+            await AssetManager.ReplaceSourceAsync(old, Source());
+            var second = Ask("b");
+            gate.TrySetResult();
+            await second;
+            Assert.AreEqual(2, behind.LoadCalls, "asked again, because next could have had it");
+            Assert.AreEqual(whileItLoads ? 1 : 0, behind.Released.Count, "only what has come for nobody");
+
+            first.Release();
+            Assert.AreEqual(1, behind.Released.Count);
+            Assert.IsTrue(AssetManager.IsAssetLoaded("b"), "the second one is still in use");
+            second.Release();
+            CollectionAssert.AreEqual(new[] { "b", "b" }, behind.Released);
+        });
+
+        [UnityTest]
         public IEnumerator AChange_NextIsNotAskedBeforeTheOldOneIsClosed() => UniTask.ToCoroutine(async () =>
         {
             var answers = new UniTaskCompletionSource();
@@ -501,17 +580,71 @@ namespace PFound.ContentDelivery.Tests
         });
 
         [UnityTest]
-        public IEnumerator AChange_ASourceThatCannotBeClosed_EndsItsLoads_AndNobodyGetsThem() => UniTask.ToCoroutine(async () =>
+        public IEnumerator AChange_NobodyWaitsForASourceThatDoesNotAnswer() => UniTask.ToCoroutine(async () =>
+        {
+            var slow = SlowSource(out var gate); // nobody can stop its loads
+            slow.Add("a");
+            slow.Add("b");
+            var next = Source("a", "b");
+            var waits = Ask("a");
+            Ask("b").Release();
+            await AssetManager.ReplaceSourceAsync(slow, next);
+            Assert.AreSame(next.Map["a"], waits.Result);
+            Assert.AreSame(next.Map["b"], Ask("b").Result, "nor does who asks later");
+            Assert.AreEqual(2, next.LoadCalls);
+
+            gate.TrySetResult();
+            CollectionAssert.AreEquivalent(new[] { "a", "b" }, slow.Released, "what it brings all the same goes back to it");
+            Assert.IsTrue(AssetManager.IsAssetLoaded("a") && AssetManager.IsAssetLoaded("b"), "and the others stay");
+            CollectionAssert.IsEmpty(next.Released);
+        });
+
+        // The old source answers late, while next is asked for the same address and the same wrong type.
+        [UnityTest]
+        public IEnumerator AChange_TheEndOfAnOldLoad_DoesNotDisturbTheOneThatRuns() => UniTask.ToCoroutine(async () =>
+        {
+            var slow = SlowSource(out var gate); // has nothing
+            var nextGate = new UniTaskCompletionSource();
+            var next = Source("a");
+            next.Gate = nextGate.Task;
+            AssetManager.LoadAssetAsync<Material>("b").Release();
+            var wrong = AssetManager.LoadAssetAsync<Material>("a");
+            await AssetManager.ReplaceSourceAsync(slow, next);
+            gate.TrySetResult();
+            var right = Ask("a"); // waits for the load that looks for a Material
+            var ghost = Ask("b");
+            nextGate.TrySetResult();
+            Assert.IsNull(wrong.Result);
+            Assert.AreSame(next.Map["a"], right.Result, "the Material was not found, so it is looked for as its own type");
+            Assert.AreEqual((AssetLoadingStatus.Failed, 3), (ghost.Status, next.LoadCalls), "nobody had asked next for b as another type");
+        });
+
+        [UnityTest]
+        public IEnumerator AChange_AnErrorOfALoadThatBeginsAgain_IsNoFailure_ButInTheLog() => UniTask.ToCoroutine(async () =>
         {
             var slow = SlowSource(out var gate);
-            slow.Add("a");
+            slow.Error = new System.InvalidOperationException("a mistake in the code");
             var next = Source("a");
+            var told = new HeardFailures();
             var waits = Ask("a");
             await AssetManager.ReplaceSourceAsync(slow, next);
-            Assert.AreEqual(AssetLoadingStatus.LoadingAsset, waits.Status, "nobody can stop it");
+            LogAssert.Expect(LogType.Warning, new Regex("The content was changed while 'a' was loading.*InvalidOperationException: a mistake in the code"));
             gate.TrySetResult();
             Assert.AreSame(next.Map["a"], await waits);
-            CollectionAssert.AreEqual(new[] { "a" }, slow.Released, "what it has brought all the same goes back to it");
+            CollectionAssert.IsEmpty(told);
+        });
+
+        [UnityTest]
+        public IEnumerator AChange_WhatIsCancelledWithIt_IsNotInTheLog() => UniTask.ToCoroutine(async () =>
+        {
+            var slow = SlowSource(out var gate);
+            slow.Error = new System.OperationCanceledException(); // a game stops its own source, which the module cannot close
+            var waits = Ask("a");
+            await AssetManager.ReplaceSourceAsync(slow, Source("a"));
+            using var log = new HeardInTheLog();
+            gate.TrySetResult();
+            CollectionAssert.IsEmpty(log.Texts);
+            Assert.IsNotNull(waits.Result);
         });
 
         [UnityTest]
@@ -530,13 +663,78 @@ namespace PFound.ContentDelivery.Tests
         {
             var old = Source("a");
             var other = Source();
+            var closed = new FakeClosableSource();
+            await closed.CloseAsync();
             AssetManager.RegisterSource(old);
             AssetManager.RegisterSource(other);
             await Ask("a");
-            foreach (var (from, to) in new (IAssetSource, IAssetSource)[] { (null, Source()), (old, null), (Source(), Source()), (old, old), (old, other) })
+            foreach (var (from, to) in new (IAssetSource, IAssetSource)[] { (null, Source()), (old, null), (Source(), Source()), (old, old), (old, other), (old, closed) })
                 Assert.IsInstanceOf<System.ArgumentException>(await ErrorOf(AssetManager.ReplaceSourceAsync(from, to)));
             Assert.IsTrue(AssetManager.IsAssetLoaded("a"), "nothing has changed");
             CollectionAssert.AreEqual(new IAssetSource[] { other, old }, AssetManager.Sources.Take(2));
+        });
+
+        [Test]
+        public void AfterAReset_NothingOfTheTestsBeforeIsLeft([Values] bool hasAnError)
+        {
+            // One has failed in the middle of a change whose source never closes.
+            var old = new FakeClosableSource { Closing = new UniTaskCompletionSource().Task };
+            AssetManager.RegisterSource(old);
+            AssetManager.ReplaceSourceAsync(old, new FakeAssetSource()).Forget();
+            Reset();
+            // And one while a load runs. Its source has nothing, so the load would go on to the next source.
+            var slow = SlowSource(out var gate);
+            if (hasAnError) slow.Error = new System.IO.IOException("trouble of the test before");
+            Ask("a");
+            Reset();
+
+            var source = Source("a");
+            AssetManager.RegisterSource(source);
+            var told = new HeardFailures();
+            Assert.AreSame(source.Map["a"], Ask("a").Result, "at once");
+            gate.TrySetResult(); // and nothing in the log: an error there would fail the test
+            Assert.AreEqual(1, source.LoadCalls, "nobody else has asked it");
+            CollectionAssert.IsEmpty(told);
+        }
+
+        // With real bundles. A test resets at its end, and the next one at its beginning.
+        [UnityTest]
+        public IEnumerator AfterAReset_NothingIsLoadedBeforeTheFilesOfTheTestBeforeAreClosed() => UniTask.ToCoroutine(async () =>
+        {
+            var isClosed = new UniTaskCompletionSource();
+            var old = new FakeClosableSource { Closing = isClosed.Task };
+            AssetManager.RegisterSource(old);
+            var change = AssetManager.ReplaceSourceAsync(old, Source("a"));
+            for (int i = 0; i < 2; i++) AssetManager.ResetForTests();
+            var source = Source("a");
+            AssetManager.RegisterSource(source);
+            var waits = Ask("a");
+            await UniTask.DelayFrame(10);
+            Assert.AreEqual(0, source.LoadCalls);
+            isClosed.TrySetResult();
+            await change;
+            Assert.AreSame(source.Map["a"], await waits);
+        });
+
+        // Without a loader: all who ask are one owner, and a copy is one of its own.
+        [UnityTest]
+        public IEnumerator UnloadAsset_DoesNotTakeWhatACopyStandsOn([Values] bool withAChange) => UniTask.ToCoroutine(async () =>
+        {
+            var old = Source("prefab");
+            var next = Source("prefab");
+            AssetManager.RegisterSource(old);
+            var copy = await AssetManager.InstantiateAsync<TestAsset>("prefab");
+            AssetManager.UnloadAsset("prefab");
+            Assert.AreEqual(1, AssetManager.RefCountFor("prefab", AssetLoaderId.Global), "the copy has it, and the report counts it as before");
+
+            if (withAChange) await AssetManager.ReplaceSourceAsync(old, next);
+            await Ask("prefab");
+            AssetManager.UnloadAsset("prefab"); // for the line before
+            CollectionAssert.AreEqual(withAChange ? new[] { "prefab" } : new string[0], next.Released);
+            CollectionAssert.IsEmpty(old.Released, "the copy is still there");
+            AssetManager.Destroy(copy);
+            CollectionAssert.AreEqual(new[] { "prefab" }, old.Released);
+            Assert.IsFalse(AssetManager.IsAssetLoaded("prefab"), "nothing stays open");
         });
 
         [UnityTest]

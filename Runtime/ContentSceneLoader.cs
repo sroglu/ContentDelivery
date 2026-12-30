@@ -65,7 +65,8 @@ namespace PFound.ContentDelivery
     {
         /// <summary>
         /// Provisions + loads the bundle for the scene at <paramref name="sceneAddress"/>, then loads the scene into
-        /// the engine in <paramref name="mode"/>. The bundle stays resident until the returned handle is unloaded.
+        /// the engine in <paramref name="mode"/>. The bundle stays resident until the returned handle is unloaded. When the
+        /// engine does not load the scene, the bundle is given back and its error is thrown.
         /// Throws if the address does not resolve to a scene bundle (fail-fast — a bad scene address is a bug).
         /// </summary>
         public static async UniTask<LoadedContentScene> LoadSceneAsync(
@@ -77,7 +78,16 @@ namespace PFound.ContentDelivery
             if (!ticket.IsValid)
                 throw new InvalidOperationException($"No scene bundle resolves for address '{sceneAddress}'.");
 
-            await SceneManager.LoadSceneAsync(ticket.ScenePath, mode).ToUniTask();
+            try
+            {
+                await SceneManager.LoadSceneAsync(ticket.ScenePath, mode).ToUniTask();
+            }
+            catch
+            {
+                // Nobody gets a scene to unload, and as long as its bundle is held the content cannot be changed.
+                source.ReleaseSceneBundle(ticket);
+                throw;
+            }
             Scene scene = SceneManager.GetSceneByPath(ticket.ScenePath);
             return new LoadedContentScene(source, ticket, scene);
         }

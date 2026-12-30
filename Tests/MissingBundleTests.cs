@@ -7,6 +7,7 @@ using Cysharp.Threading.Tasks;
 using NUnit.Framework;
 using UnityEngine;
 using UnityEngine.TestTools;
+using UnityEngine.U2D;
 using PFound.ContentDelivery.Core;
 using PFound.ContentDelivery.Transport;
 
@@ -69,7 +70,8 @@ namespace PFound.ContentDelivery.Tests
             Assert.IsTrue(handles.All(h => h.Status == AssetLoadingStatus.Failed));
         }
 
-        private static string LineOf(string address) => $"[ContentDelivery] Load failed for '{address}' as GameObject: the bundle 'core' did not come.";
+        private static string LineOf(string address, string type = "GameObject") =>
+            $"[ContentDelivery] Load failed for '{address}' as {type}: the bundle 'core' did not come.";
 
         [UnityTest]
         public IEnumerator IsToldOnceWithItsStory_AndEachAddressInOneShortLine([Values] bool hasRoom) => UniTask.ToCoroutine(async () =>
@@ -85,7 +87,7 @@ namespace PFound.ContentDelivery.Tests
             StringAssert.Contains(hasRoom ? $"'{Server}/{Hash}'" : "needs 1000 bytes, and only 10 are free", firstLine);
             if (hasRoom) StringAssert.Contains("404", firstLine, "the last error");
 
-            CollectionAssert.AreEqual(Addresses.Select(LineOf), log.Texts.Skip(1), "each address once, in one line");
+            CollectionAssert.AreEqual(Addresses.Select(a => LineOf(a)), log.Texts.Skip(1), "each address once, in one line");
             Assert.IsTrue(log.Types.All(type => type == LogType.Error));
             Assert.IsTrue(log.Stacks.All(stack => stack == ""), "a stack is longer than all the rest");
             int letters = log.Texts.Sum(text => text.Length);
@@ -133,6 +135,28 @@ namespace PFound.ContentDelivery.Tests
             await source.PreloadAsync(AssetPhase.Deferred);
             await Ask(Addresses[0]);
             CollectionAssert.AreEqual(new[] { LineOf(Addresses[0]) }, log.Texts.Skip(2), "only the address is news");
+        });
+
+        // Unity asks for an atlas by itself, and nobody waits for the answer.
+        [UnityTest]
+        public IEnumerator AnAtlasThatNeedsIt_HasOneShortLineToo() => UniTask.ToCoroutine(async () =>
+        {
+            RegisterSource(hasRoom: false);
+            var menu = new SpriteAtlas();
+            AssetManager.RegisterSource(new FakeAssetSource { Map = { ["menu"] = menu } });
+            var given = new List<SpriteAtlas>();
+            using var log = new HeardInTheLog();
+            SpriteAtlasBinder.Enable();
+            foreach (string tag in new[] { "menu", Addresses[0], Addresses[1], "ghost" }) SpriteAtlasBinder.OnAtlasRequested(tag, given.Add);
+            await AssetManager.LoadAssetAsync<SpriteAtlas>("ghost"); // the same load as the last of them
+            await UniTask.Yield();
+            SpriteAtlasBinder.Disable();
+
+            CollectionAssert.AreEqual(new[] { menu }, given, "for the others the request stays open");
+            Assert.AreEqual(4, log.Texts.Count, "the bundle, the two that need it, and the one that nobody knows");
+            CollectionAssert.AreEqual(new[] { LineOf(Addresses[0], "SpriteAtlas"), LineOf(Addresses[1], "SpriteAtlas") }, log.Texts.Skip(1).Take(2));
+            Assert.IsTrue(log.Stacks.Take(3).All(stack => stack == ""));
+            StringAssert.StartsWith("[ContentDelivery] SpriteAtlas 'ghost' could not be resolved", log.Texts[3], "nothing else would say it");
         });
     }
 }

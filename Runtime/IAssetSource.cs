@@ -9,15 +9,30 @@ namespace PFound.ContentDelivery
     /// </summary>
     public interface IAssetSource
     {
+        /// <summary>
+        /// The asset, or null when this source does not have it. All who want an address share one load. But after a change of
+        /// the content (<see cref="AssetManager.ReplaceSourceAsync"/>) a source that stays is asked again, also for what
+        /// somebody still holds and for what it is just loading.
+        /// </summary>
         UniTask<T> LoadAsync<T>(AssetAddress address) where T : Object;
 
         /// <summary>
-        /// Releases any source-side resources (e.g. ref-counted bundles) backing an address once its
-        /// last reference is gone. Called by <see cref="AssetManager"/> when the address ref-count hits
-        /// zero. Sources without backing resources (Resources) implement this as a no-op. An error goes into
-        /// the log, and the address counts as released all the same.
+        /// Nobody needs any more what one <see cref="LoadAsync{T}"/> has given. It is called once for each load that gave an
+        /// asset, so a source that has given an address twice must keep it until the second call. It frees what stands behind
+        /// it (e.g. ref-counted bundles). Sources without backing resources (Resources) implement this as a no-op. An error
+        /// goes into the log, and the address counts as released all the same.
         /// </summary>
         void Release(AssetAddress address);
+    }
+
+    /// <summary>
+    /// A source that can say why it has nothing for an address that it knows: its bundle came without the asset, or has it as
+    /// another type. The sources behind it are asked all the same.
+    /// </summary>
+    internal interface IExplainingAssetSource : IAssetSource
+    {
+        /// <param name="missed">Is told why, before the load ends with null. Not called for an address that the source does not know.</param>
+        UniTask<T> LoadAsync<T>(AssetAddress address, System.Action<System.Exception> missed) where T : Object;
     }
 
     /// <summary>

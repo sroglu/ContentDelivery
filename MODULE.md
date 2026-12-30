@@ -97,7 +97,7 @@ All shipped assemblies are `autoReferenced: false` — a consumer references the
 - `BundleProvisioner` — gives the file of a bundle. One that is in no place yet is fetched: download → hash-verify → (LZMA-)decompress → downloads folder (1×). A bundle that is stored as it is goes straight into a file and is checked there. A file has its name only when it is whole and checked (§6). One download at a time for each bundle; `DeleteDamagedAsync` for a download that does not open.
 - `SharedLoads<TKey, TOwner, T>` — things that many ask for and that are loaded once: one load, a reference for each request, one release. `AssetManager` keeps the assets in it and `LoadedBundleRegistry` the open bundles (§4). `SetAside` is for a change of the content: who holds a thing keeps it, and the next request loads anew.
 - `ClosableWork` — the work that runs on something that can be closed: asks it to stop, lets nothing new begin, waits for the last of it.
-- `GrowingPause<TKey>` — how often something that happens again and again is worth a word (§7).
+- `GrowingPause<TKey>` — how often something that happens again and again is worth a word (§7), or another try (§4).
 - `DownloadScheduler` (+ `DownloadSchedulerOptions`, `SchedulerProgress`, `SchedulerResult`, `BundleFailure`, `SchedulerConcurrency`) — concurrent multi-bundle provisioning with a **split retry policy** (distinct transient-network vs integrity/corrupt budgets + backoffs), a per-transfer **stall watchdog** (`StallTimeout`), disk precheck, and an optional `DownloadSpeedMeter` feed. The progress counts the bytes that have arrived, the result names what failed and why. `SlowDown` is for the time when the app is in use already, `FindObstacle` for what must not be loaded just now.
 - `DownloadSpeedMeter` (`DownloadSpeedRating`) — classifies throughput Good/Bad against a byte/sec threshold and raises transition events (`RatingChanged` / `GoodDetected` / `BadDetected`).
 - `DeferredUnloadQueue<TKey>` — frame-delayed release queue (grace window before unload; `Enqueue` / `Cancel` / `Pump` / `Flush`); backs `AssetManager.DeferredUnloadFrames`.
@@ -169,11 +169,12 @@ void HandleLowMemory();                        // flush non-pinned residency + U
 event Action LowMemoryHandled;
 ```
 `AsyncAssetLoadHandle<T>` exposes `Status`, `IsDone` / `IsTerminal`, `Result`, `UniTask Task`,
-`Release()`, and is directly awaitable — the awaiter returns the asset, `null` on a clean miss, and
+`Release()`, and is directly awaitable — the awaiter returns the asset, `null` when no source has it (why: §7), and
 rethrows the captured exception on a pipeline failure. `Release()` gives back the reference of this one
 request, once, and it may be called before the asset is there. `UnloadAsset` gives back one reference of the owner,
 and nobody knows which of his requests he means. All who ask without a loader are one owner. Use either `Release()`
-or `UnloadAsset` for a request, not both.
+or `UnloadAsset` for a request, not both. What a copy stands on belongs to the copy: `Destroy` gives it back, or the
+`Dispose` of its loader, and never `UnloadAsset`.
 
 **Scoped loader — `AssetLoader : IDisposable`:**
 ```csharp
@@ -233,6 +234,7 @@ UniTask PreloadPhasesSequentialAsync(AssetPhase | int maxPhaseInclusive);  // ph
 ```csharp
 UniTask CloseAsync();              // for good: stops downloads, waits for what Unity works on, gives back all bundles
 string  ReasonToStayOpen { get; }  // why CloseAsync would refuse now (a scene is in use); null = it would not
+bool    IsClosed { get; }          // from the call of CloseAsync on. To go back to its content, make a new source
 // A load on a closed source fails with an ObjectDisposedException that says so. Assets that somebody holds live on.
 // The source that the AssetManager asks is closed by ReplaceSourceAsync (§8).
 ```
@@ -252,7 +254,9 @@ static UniTask<LoadedContentScene> ContentSceneLoader.LoadSceneAsync(
 static void Enable(Func<string, AssetAddress> resolveAddress = null);  // hook SpriteAtlasManager.atlasRequested
 static void Disable();                                                 // default resolver: address == atlas tag
 // On a late-bound atlas request it loads the atlas (Include-in-Build off, packed into a bundle) via AssetManager
-// under the SpriteAtlasBinder.AtlasLoader owner and hands it to the engine callback.
+// under the SpriteAtlasBinder.AtlasLoader owner and hands it to the engine callback. When it does not come, the request
+// stays open, and the log says it like for any other load (§7). An atlas that no source has is a warning, also when the
+// log has said already what its bundle lacks.
 ```
 
 **Download policy — `DownloadSchedulerOptions` / `DownloadSpeedMeter`:**
@@ -659,7 +663,8 @@ dependency closure** (`GetBundleClosure`, dependencies-first) via `BundleProvisi
 (in the app, or among the downloads, or download → hash-verify → LZMA-decompress), loads them ref-counted
 through `LoadedBundleRegistry`, and pulls the asset out by its in-bundle name (including `main[sub]`
 sub-asset selectors for sprite-in-atlas / mesh-in-fbx). An address unknown to the catalog returns
-`null` so the fallback can serve it.
+`null` so the fallback can serve it. So does one whose bundle came without the asset, or with it as another
+type. When no other source has it either, `LoadFailed` and the log say what the bundle lacks (§7).
 
 **All who ask for a thing share it** (`SharedLoads`). That many ask at once is the normal case, not the exception:
 
@@ -672,7 +677,7 @@ sub-asset selectors for sprite-in-atlas / mesh-in-fbx). An address unknown to th
 | An address is asked for as another type than it is loaded as | `null`, no reference, and an error in the log that names both types. A base type is fine |
 | A bundle fails after some of its dependencies were opened | They are given back |
 | A source cannot release an asset | An error in the log. The asset counts as released all the same, and the others are released too |
-| Unity cannot open the file of a bundle | An error with the name, the path and what became of the file. A download that is damaged or cannot be read is deleted, so the next request fetches it again. A file with the right bytes stays: Unity had another reason and says it in the log, for example that a bundle with this name is open already. Nothing inside of the app is ever deleted. When its file is damaged, the error says that the app itself is. In an Android app nobody can check that, there the error names both reasons |
+| Unity cannot open the file of a bundle | An error with the name, the path and what became of the file. A download that is damaged or cannot be read is deleted, so the next request fetches it again. A file with the right bytes stays: Unity had another reason and says it in the log, for example that a bundle with this name is open already. Such a file is tried again when a bundle was closed since, or when the log would tell it again (§7). Until then every request gets the same error at once: Unity writes an error of its own for each try. Nothing inside of the app is ever deleted. When its file is damaged, the error says that the app itself is. In an Android app nobody can check that, there the error names both reasons |
 
 **Never ask for a component.** A bundle finds an asset by its main type only, so `LoadAssetAsync<Transform>`
 returns nothing in a build, while the open project finds it. In the editor and in development builds this is an
@@ -722,9 +727,15 @@ AssetManager.LoadFailed += (address, reason) => ...;   // reason is null when no
 ```
 
 - It is raised once for each load, however many wait for it, and before they hear of it. They get what they always get:
-  nothing for an address that nobody knows, else the error.
-- It is not raised for a load that was cancelled, for one that everybody gave back before it had ended, and for a
-  request with the wrong type (that is an error in the log, §4).
+  nothing when no source has the asset, else the error.
+- There is a reason too when a source knows the address and does not have the asset: its bundle came without it, or has it
+  as another type. That is a mistake in the content or in the code, and a game that passes over an address that nobody
+  knows must not pass over this one. Those who wait get nothing, and no error. Only `Resources` cannot say that it has the
+  address as another type, so there this looks like an address that nobody knows.
+- It is not raised for a load that was cancelled because its source was closed, for one that everybody gave back before it
+  had ended, and for a request with another type than the one that is loaded already (that is an error in the log, §4). A
+  source that gives up by itself with an `OperationCanceledException`, for example when a time of its own is over, has
+  failed like any other.
 - When a listener throws, that is in the log. The other listeners and those who wait still get the reason of the load.
 - A listener that asks for the same address again at once can make a ring, because that load can fail at once too.
 
@@ -735,7 +746,9 @@ The log is written on the main thread, so it is kept short:
 | A bundle that did not come, for a load or a preload | The whole story, once: its name, its place on the device, the address on the server, the last error |
 | Each address that needed it | One line: `Load failed for '<address>' as <type>: the bundle '<name>' did not come.` |
 | An address with another error | `Load failed for '<address>' as <type>:` and the error with its stack |
+| An asset that its bundle does not have, or has as another type | One line: `Load failed for '<address>' as <type>:` and `The bundle '<name>' came, but has no '<asset>' as <type>: there is no '<asset>' in it.` |
 | An address that nobody knows | Nothing, only `LoadFailed` tells it |
+| A load that has failed while the content was changed (§8) | A warning with the error and its stack, because `LoadFailed` does not tell it. Nothing when a bundle did not come |
 
 A game can ask again in every frame. So the same bundle or address is told again after 1 second, then after 2, 4, 8 and
 so on, later once a minute, and the line counts what was left out: `(+57 since this was last said)`. When it has worked
@@ -771,7 +784,7 @@ async UniTask ChangeAsync()
 | --- | --- |
 | Asks after the call has begun | The thing of `next`, also for an address that was loaded before. He waits until the call is over |
 | Still waits for a load of `old` | The thing of `next` too. An error of `old` is no failure any more |
-| Holds a thing of `old` | He keeps it until he gives it back as always (`Release`, `UnloadAsset`, `Dispose`, `Destroy`). That never touches the thing of `next`. Whoever holds both gives back the old one first with `UnloadAsset` |
+| Holds a thing of `old` | He keeps it until he gives it back as always (`Release`, `UnloadAsset`, `Dispose`, `Destroy`). That never touches the thing of `next`. Whoever holds both gives back the old one first with `UnloadAsset`. So for one address use only one of the two, `Release` for each handle or `UnloadAsset` for each load: mixed, the thing of `next` can stay open |
 | Holds a thing of a source that stands before `old` | Nothing changes for him: that one is still asked first |
 
 - **What nobody holds is freed** by the call itself, with a garbage collection and `Resources.UnloadUnusedAssets`. That
@@ -793,7 +806,11 @@ async UniTask ChangeAsync()
   `(replaced)`. So it shows who has forgotten to give something back. It has no bundle of `old`.
 - **Two changes at once** are done one after the other, and everybody gets the thing of the last one.
 - **A source of your own** that keeps files open implements `IClosableAssetSource`. One that does not is only taken out of
-  the chain. Its running loads go to their end, and what they bring is released again.
+  the chain. Nobody waits for its running loads any more, not even when they never end, and what they still bring is
+  released again.
+- **A source behind `old`** stays, and is asked again for what `next` does not have, also when somebody still holds the
+  first asset. It hears one `Release` for each load that gave something. So a source of your own that frees by address has
+  to count them, as `RemoteBundleAssetSource` does.
 
 ## File Structure
 
