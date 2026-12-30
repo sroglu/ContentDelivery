@@ -107,7 +107,10 @@ namespace PFound.ContentDelivery.Core
         /// Opens the bytes of a catalog file, see <see cref="CatalogCodec"/>. Throws when they are damaged.
         /// </param>
         /// <param name="hasher">Has made the hashes that <see cref="Ready"/> gets, and the names of the bundles.</param>
-        /// <remarks>After a start without the good word this reads all bundles of that content, and that can take a while.</remarks>
+        /// <remarks>
+        /// After a start without the good word this reads all bundles of that content and compares them. For 100 MB that takes
+        /// half a second on a Mac with SHA-256, so it is best called away from the main thread. The three functions run there too.
+        /// </remarks>
         public static InstalledContent Open(
             string folder, string appVersion, string catalogInTheApp,
             Func<CatalogBundle, bool> isInTheApp, Func<byte[], Catalog> decode, IContentHasher hasher)
