@@ -117,7 +117,7 @@ namespace PFound.ContentDelivery.Core.Tests
                 Run("Two failures on the way to a catalog are both told", () => Acquire_TellsBothReasons(temp));
                 Run("A silent server costs the start of an app a limited time, for the pointer and for the catalog", () => Acquire_TimeLimits(temp));
                 Run("RankedList puts a later item before its equals, never before a lower rank", () => RankedList_Order());
-                Run("FolderSweep keeps exactly the named files and their .meta files", () => FolderSweep_KeepsOnlyNamed(temp));
+                Run("FolderSweep keeps exactly the named files and folders and their .meta files", () => FolderSweep_KeepsOnlyNamed(temp));
                 Run("A damaged bundle that does not open is deleted and fetched again, a whole one stays", () => DeleteDamaged_OnlyWrongBytes(temp));
                 Run("A bundle that cannot be read is deleted too, but not when the app has too many files open", () => DeleteDamaged_NotReadable(temp));
                 Run("A damaged bundle that cannot be deleted stays, and the reason is told", () => DeleteDamaged_NotDeletable(temp));
@@ -2462,19 +2462,23 @@ namespace PFound.ContentDelivery.Core.Tests
             foreach (string name in new[]
             {
                 "pack1", "pack1.meta", "pointer.txt",            // of this build; Unity has not seen the pointer yet
-                "old", "old.meta", "catalog_old.lzma", "gone.meta", "Other.meta",
+                "old", "old.meta", "catalog_old.lzma", "gone.meta", "Other.meta", "Kept.meta",
             })
                 File.WriteAllText(Path.Combine(dir, name), name);
-            Directory.CreateDirectory(Path.Combine(dir, "Other", "deep"));
-            File.WriteAllText(Path.Combine(dir, "Other", "deep", "pack1"), "a file of the same name somewhere else");
+            foreach (string folder in new[] { "Other", "Kept" })
+            {
+                Directory.CreateDirectory(Path.Combine(dir, folder, "deep"));
+                File.WriteAllText(Path.Combine(dir, folder, "deep", "pack1"), "a file of the same name somewhere else");
+            }
 
-            FolderSweep.KeepOnly(dir, new HashSet<string> { "pack1", "pointer.txt", "not written" });
+            FolderSweep.KeepOnly(dir, new HashSet<string> { "pack1", "pointer.txt", "not written", "Kept" });
 
             var left = new List<string>();
             foreach (string path in Directory.GetFileSystemEntries(dir)) left.Add(Path.GetFileName(path));
             left.Sort(StringComparer.Ordinal);
-            AssertEqual("pack1, pack1.meta, pointer.txt", string.Join(", ", left), "the build and nothing else");
+            AssertEqual("Kept, Kept.meta, pack1, pack1.meta, pointer.txt", string.Join(", ", left), "the build and nothing else");
             AssertEqual("pack1", File.ReadAllText(Path.Combine(dir, "pack1")), "what stays is not touched");
+            Assert(File.Exists(Path.Combine(dir, "Kept", "deep", "pack1")), "and a folder keeps all that is in it");
         }
 
         /// <summary>A thing that comes when the test says so. Counts how often it was loaded and closed.</summary>

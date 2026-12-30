@@ -192,7 +192,14 @@ namespace PFound.ContentDelivery.Tests
             var config = MakeConfig("config" + isOffline, isOffline);
             using (PutContentOfTheGameAside())
             {
+                string ofAnEarlierVersion = Path.Combine(ContentDeliveryPaths.StreamingAssetsContentDirectory, "00aa");
+                string ofAnotherPlatform = ContentPlatform.GetEmbeddedAssetBundlePath("AnotherPlatform");
+                Directory.CreateDirectory(ofAnotherPlatform);
+                File.WriteAllText(ofAnEarlierVersion, "a Local bundle, where the build once put it");
                 var report = CatalogEditorBuildRunner.Build(config, Start_Seaside_Village_Cards());
+                Assert.IsFalse(File.Exists(ofAnEarlierVersion), "it would ship as well, and nobody opens it");
+                Assert.IsTrue(Directory.Exists(ofAnotherPlatform), "that one belongs to another app");
+
                 var catalog = (await EmbeddedCatalogReader.TryReadEmbeddedCatalogAsync()).Catalog;
                 string downloads = Path.Combine(Root, "downloads_of_app_build" + isOffline);
                 var source = await ContentDeliveryBootstrap.InitializeAsync(

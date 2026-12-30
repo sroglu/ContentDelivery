@@ -106,7 +106,7 @@ All shipped assemblies are `autoReferenced: false` — a consumer references the
 - `CatalogAcquirer` (`AcquiredCatalog`) — opens the newest catalog, with the one inside of the app as the fallback (the decisions behind `RemoteCatalogResolver`); `CatalogAcquisitionPlan` / `CatalogSource` — embedded-vs-cached-vs-download decision.
 - `RemoteCatalogPointerReader` (`RemoteCatalogPointer`: the name, or `Error` = why there is none).
 - `AssetBundleLayout` — the names of folders and files. A bundle has one on the server, one in the app and one among the downloads: `NameOnServer`, `NameInTheApp`, `NameOfDownload`.
-- `FolderSweep` — makes a folder hold exactly the named files (and their `.meta`), for the package inside of the app.
+- `FolderSweep` — makes a folder hold exactly the named files and folders (and their `.meta`), for the package inside of the app.
 
 **`PFound.ContentDelivery.Editor`**
 - `AssetGroup` (`AssetEntry`, `DistributionMode`, `BundlePackingMode`) — authored content unit.
@@ -446,7 +446,8 @@ it, and the bundles are opened in it. Never spell the path a second time. When t
 are missing on a device, and the editor does not show it. The bundles that ship wait in `ContentBuild/app/` until the
 package is made, outside of `Assets`, so that none goes into the app twice. One that is missing there stops the
 build. After a build the folder holds exactly that build: its bundles that ship, its catalog and the pointer.
-Everything else in it is deleted (`FolderSweep`), so do not keep files of your own there.
+Everything else in it is deleted (`FolderSweep`), so do not keep files of your own there. The same goes for files that lie
+right in `PFoundContent/`: earlier versions of the module put the Local bundles there first, and they would ship too.
 
 **Pointer-driven resolution** (embedded + remote): each staged catalog is named by a pointer file, so the
 runtime never predicts the hash-stamped name — `embedded-catalog-pointer.txt` (StreamingAssets) and
@@ -606,7 +607,7 @@ ContentDelivery/
 │  │  ├─ RemoteCatalogPointerReader.cs · TimedDownload.cs   # a download with a time limit (pointer, catalog)
 │  │  ├─ IDownloadTransport.cs · ContentDeliveryExceptions.cs
 │  │  ├─ IContentHasher.cs · ContentHash.cs      # Sha256ContentHasher (Core default)
-│  │  ├─ FolderSweep.cs              # a folder holds exactly the named files (the package inside of the app)
+│  │  ├─ FolderSweep.cs              # a folder holds exactly what is named (the package inside of the app)
 │  │  ├─ RankedList.cs               # a list in the order of a rank (the source chain)
 │  │  └─ PFound.ContentDelivery.Core.asmdef
 │  └─ Tests/                         # standalone csc/mono runner (Program.cs)
@@ -675,8 +676,8 @@ the natural caller.
 
 ## Limitations / Known Gaps
 
-- **Catalog updates are whole-catalog swaps**, not shard/diff: a changed `Catalog.Version` re-pulls
-  content; there is no partial catalog merge.
+- **Catalog updates are whole-catalog swaps**, not shard/diff: there is no partial catalog merge. Downloaded are only
+  the bundles that the app does not have yet (§2).
 - **There is one shared bundle for all common files of a kind** (Local, Remote). Whoever needs one of them gets all
   of them, in the phase of the first who asks. Common files are shared whole: when two bundles use one mesh each of a
   large model, the whole model is in the shared bundle.

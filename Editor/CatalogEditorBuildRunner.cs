@@ -87,6 +87,9 @@ namespace PFound.ContentDelivery.Editor
 
             StagePackage(report, catalog, config, ContentPlatform.GetEmbeddedAssetBundlePath(config.PlatformFolder()));
 
+            // Earlier versions of this library built the Local bundles right into its folder. Left there, they would ship as well.
+            FolderSweep.KeepOnly(ContentDeliveryPaths.StreamingAssetsContentDirectory, new HashSet<string> { AssetBundleLayout.AssetBundlesFolder });
+
             AssetDatabase.Refresh();
             string mode = config.Mode == BuildMode.Production ? "prod" : "dev";
             Debug.Log($"[ContentDelivery] Built {report.BundleCount} bundle(s) [{groups.Count} group(s), {mode}, {(config.OfflineBuild ? "OFFLINE" : "online")}] → embedded {config.PlatformFolder()}.");
