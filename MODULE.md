@@ -446,8 +446,12 @@ it, and the bundles are opened in it. Never spell the path a second time. When t
 are missing on a device, and the editor does not show it. The bundles that ship wait in `ContentBuild/app/` until the
 package is made, outside of `Assets`, so that none goes into the app twice. One that is missing there stops the
 build. After a build the folder holds exactly that build: its bundles that ship, its catalog and the pointer.
-Everything else in it is deleted (`FolderSweep`), so do not keep files of your own there. The same goes for files that lie
-right in `PFoundContent/`: earlier versions of the module put the Local bundles there first, and they would ship too.
+Everything else in it is deleted (`FolderSweep`), so do not keep files of your own there.
+
+Earlier versions of the module left Local bundles in two more places. Nobody opens them any more, and every app would take
+them along. So a build deletes them, and so does "App Clear Embedded Package": all files that lie right in
+`StreamingAssets/PFoundContent/`, and each folder in `StreamingAssets/AssetBundles/` that holds an
+`embedded-catalog-pointer.txt`, for all platforms. Other folders there are not touched.
 
 **Pointer-driven resolution** (embedded + remote): each staged catalog is named by a pointer file, so the
 runtime never predicts the hash-stamped name — `embedded-catalog-pointer.txt` (StreamingAssets) and

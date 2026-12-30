@@ -186,20 +186,47 @@ namespace PFound.ContentDelivery.Tests
 
         // ----- the app build -----
 
+        // Earlier versions of the library put the Local bundles right into their folder, and once more into a package for each
+        // platform beside it.
+        private static readonly string[] s_ofEarlierVersions =
+        {
+            "PFoundContent/00aa",
+            "AssetBundles/Android/00bb", "AssetBundles/Android/embedded-catalog-pointer.txt",
+            "AssetBundles/StandaloneOSX/00cc", "AssetBundles/StandaloneOSX/embedded-catalog-pointer.txt",
+        };
+
+        private static readonly string[] s_ofOthers = { "PFoundContent/AssetBundles/AnotherPlatform/00dd.bundle", "AssetBundles/OfAnotherTool/pack" };
+
+        private static string InTheApp(string path) => Path.Combine(Application.streamingAssetsPath, path);
+
+        private static void Lay(IEnumerable<string> files)
+        {
+            foreach (string file in files)
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(InTheApp(file)));
+                File.WriteAllText(InTheApp(file), "an empty folder would not do, Unity itself deletes one whose .meta is gone");
+            }
+            AssetDatabase.Refresh(); // makes the .meta files
+        }
+
+        private static void AssertOnlyOthersAreLeft()
+        {
+            foreach (string file in s_ofEarlierVersions)
+                Assert.IsFalse(File.Exists(InTheApp(file)), file + " would ship as well, and nobody opens it");
+            foreach (string platform in new[] { "Android", "StandaloneOSX" })
+                Assert.IsFalse(File.Exists(InTheApp($"AssetBundles/{platform}.meta")), "Unity makes a folder again when it finds this");
+            foreach (string file in s_ofOthers) Assert.IsTrue(File.Exists(InTheApp(file)), file + " belongs to somebody else");
+        }
+
         [UnityTest]
         public IEnumerator AppBuild_LeavesInTheAppWhatItNeeds([Values] bool isOffline) => UniTask.ToCoroutine(async () =>
         {
             var config = MakeConfig("config" + isOffline, isOffline);
             using (PutContentOfTheGameAside())
             {
-                string ofAnEarlierVersion = Path.Combine(ContentDeliveryPaths.StreamingAssetsContentDirectory, "00aa");
-                string ofAnotherPlatform = Path.Combine(ContentPlatform.GetEmbeddedAssetBundlePath("AnotherPlatform"), "00bb.bundle");
-                Directory.CreateDirectory(Path.GetDirectoryName(ofAnotherPlatform));
-                File.WriteAllText(ofAnEarlierVersion, "a Local bundle, where the build once put it");
-                File.WriteAllText(ofAnotherPlatform, "an empty folder would not do, Unity itself deletes one whose .meta is gone");
+                Lay(s_ofEarlierVersions.Concat(s_ofOthers));
                 var report = CatalogEditorBuildRunner.Build(config, Start_Seaside_Village_Cards());
-                Assert.IsFalse(File.Exists(ofAnEarlierVersion), "it would ship as well, and nobody opens it");
-                Assert.IsTrue(File.Exists(ofAnotherPlatform), "that one belongs to another app");
+                AssertOnlyOthersAreLeft();
 
                 var catalog = (await EmbeddedCatalogReader.TryReadEmbeddedCatalogAsync()).Catalog;
                 string downloads = Path.Combine(Root, "downloads_of_app_build" + isOffline);
@@ -219,6 +246,19 @@ namespace PFound.ContentDelivery.Tests
                 if (isOffline) CollectionAssert.IsEmpty(Directory.GetFiles(report.PublishDirectory), "there is nothing to publish");
             }
         });
+
+        [Test]
+        public void ClearingThePackageOfAPlatform_AlsoTakesWhatEarlierVersionsLeft()
+        {
+            using (PutContentOfTheGameAside())
+            {
+                CatalogEditorBuildRunner.ClearEmbedded("Android"); // a project in which nobody has built yet
+                Lay(s_ofEarlierVersions.Concat(s_ofOthers).Append("PFoundContent/AssetBundles/Android/00ee.bundle"));
+                CatalogEditorBuildRunner.ClearEmbedded("Android");
+                Assert.IsFalse(Directory.Exists(ContentPlatform.GetEmbeddedAssetBundlePath("Android")));
+                AssertOnlyOthersAreLeft();
+            }
+        }
 
         // ----- files of special kinds -----
 

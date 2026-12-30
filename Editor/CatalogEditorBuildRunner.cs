@@ -86,10 +86,7 @@ namespace PFound.ContentDelivery.Editor
                 platform: config.PlatformFolder(), mode: config.ModeToken());
 
             StagePackage(report, catalog, config, ContentPlatform.GetEmbeddedAssetBundlePath(config.PlatformFolder()));
-
-            // Earlier versions of this library built the Local bundles right into its folder. Left there, they would ship as well.
-            FolderSweep.KeepOnly(ContentDeliveryPaths.StreamingAssetsContentDirectory, new HashSet<string> { AssetBundleLayout.AssetBundlesFolder });
-
+            DeleteWhatEarlierVersionsLeft();
             AssetDatabase.Refresh();
             string mode = config.Mode == BuildMode.Production ? "prod" : "dev";
             Debug.Log($"[ContentDelivery] Built {report.BundleCount} bundle(s) [{groups.Count} group(s), {mode}, {(config.OfflineBuild ? "OFFLINE" : "online")}] → embedded {config.PlatformFolder()}.");
@@ -119,15 +116,38 @@ namespace PFound.ContentDelivery.Editor
             await CdnUpload.UploadPublishDirectoryAsync(uploader, publishDirectory);
         }
 
-        /// <summary>Removes the staged embedded package for a platform (bundles + catalog + pointer).</summary>
+        /// <summary>
+        /// Removes the staged embedded package for a platform (bundles + catalog + pointer), and what earlier versions of this
+        /// library have left in the app.
+        /// </summary>
         public static void ClearEmbedded(string platformFolder)
         {
             string dir = ContentPlatform.GetEmbeddedAssetBundlePath(platformFolder);
-            if (Directory.Exists(dir)) Directory.Delete(dir, true);
-            string meta = dir + ".meta";
-            if (File.Exists(meta)) File.Delete(meta);
+            DeleteFolder(dir);
+            DeleteWhatEarlierVersionsLeft();
             AssetDatabase.Refresh();
             Debug.Log($"[ContentDelivery] Cleared embedded package: {dir}");
+        }
+
+        // They put the Local bundles right into the folder of this library, and once more into a package for each platform beside
+        // it. Nobody opens these any more, and every app would take them along. The pointer shows that a package is ours.
+        private static void DeleteWhatEarlierVersionsLeft()
+        {
+            string content = ContentDeliveryPaths.StreamingAssetsContentDirectory;
+            if (Directory.Exists(content)) FolderSweep.KeepOnly(content, new HashSet<string> { AssetBundleLayout.AssetBundlesFolder });
+
+            string packages = Path.Combine(Application.streamingAssetsPath, AssetBundleLayout.AssetBundlesFolder);
+            if (!Directory.Exists(packages)) return;
+            foreach (string package in Directory.GetDirectories(packages))
+                if (File.Exists(Path.Combine(package, AssetBundleLayout.EmbeddedCatalogPointerFileName))) DeleteFolder(package);
+        }
+
+        // With its .meta, otherwise Unity makes the folder again.
+        private static void DeleteFolder(string folder)
+        {
+            if (Directory.Exists(folder)) Directory.Delete(folder, true);
+            string meta = folder + ".meta";
+            if (File.Exists(meta)) File.Delete(meta);
         }
 
         // ----- staging -----
