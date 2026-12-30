@@ -195,6 +195,8 @@ namespace PFound.ContentDelivery.Tests
         {
             string cache = FreshCache();
             await Open(_red, cache).PreloadAsync(AssetPhase.Deferred);
+            // The scene needs this one after the first, and nobody may open it any more: Unity would tell the log that it cannot.
+            File.WriteAllText(Path.Combine(cache, Path.GetFileName(_red.FileOf("places"))), "no bundle");
             var source = Open(_red, cache);
             var asset = source.LoadAsync<Sprite>("hero").Preserve(); // the files are there, so Unity is opening the first one now
             var scene = source.AcquireSceneBundleAsync("meadow").Preserve();

@@ -81,9 +81,11 @@ namespace PFound.ContentDelivery
             try
             {
                 foreach (var bundle in closure)
+                {
                     open.Primary = (await _bundles.Take(
                         bundle.Hash, open, () => OpenAsync(bundle), reason => OnMissing(bundle, reason)).GetAsync()).Bundle;
-                _closing.ThrowIfCancellationRequested(); // the last of them was just being opened when it began
+                    _closing.ThrowIfCancellationRequested(); // this one was on its way when the closing began, and is the last one
+                }
                 return open;
             }
             catch
