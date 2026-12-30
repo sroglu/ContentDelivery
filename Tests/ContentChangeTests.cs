@@ -11,6 +11,7 @@ using NUnit.Framework;
 using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
+using UnityEngine.SceneManagement;
 using UnityEngine.TestTools;
 using PFound.ContentDelivery.Core;
 using PFound.ContentDelivery.Editor;
@@ -157,6 +158,29 @@ namespace PFound.ContentDelivery.Tests
             second.Unload(true);
         }
 
+        // After a refusal the file is looked at, which can take a while. Here a download of the same file holds it up.
+        [UnityTest]
+        public IEnumerator ARefusedBundle_IsTriedAtOnce_WhenTheOneInItsWayWasClosedMeanwhile() => UniTask.ToCoroutine(async () =>
+        {
+            string cache = FreshCache();
+            var source = Open(_blue, cache);
+            await source.PreloadAsync(AssetPhase.Deferred);
+            var inItsWay = AssetBundle.LoadFromFile(_red.FileOf("core"));
+            using var log = new HeardInTheLog();
+            var refused = ErrorOf(source.LoadAsync<Sprite>("hero"));
+            File.Delete(Path.Combine(cache, Path.GetFileName(_blue.FileOf("core"))));
+            var server = new SlowServer();
+            var download = Open(_blue, cache, server).PreloadAsync(AssetPhase.Deferred);
+            await UniTask.WaitUntil(() => log.Texts.Count > 0);
+            await UniTask.DelayFrame(5); // Unity has said no, and now the look waits for the download
+
+            inItsWay.Unload(true);
+            server.Answer();
+            await download;
+            StringAssert.Contains("has the right bytes and stays", (await refused).Message);
+            Assert.AreEqual(Color.blue, ColorOf(await source.LoadAsync<Sprite>("hero")), "nothing is in its way any more");
+        });
+
         // ----- closing a source -----
 
         [UnityTest]
@@ -194,6 +218,8 @@ namespace PFound.ContentDelivery.Tests
         {
             string cache = FreshCache();
             await Open(_red, cache).PreloadAsync(AssetPhase.Deferred);
+            // The scene needs this one after the first, and nobody may open it any more: Unity would tell the log that it cannot.
+            File.WriteAllText(Path.Combine(cache, Path.GetFileName(_red.FileOf("places"))), "no bundle");
             var source = Open(_red, cache);
             var asset = source.LoadAsync<Sprite>("hero").Preserve(); // the files are there, so Unity is opening the first one now
             var scene = source.AcquireSceneBundleAsync("meadow").Preserve();
@@ -262,6 +288,18 @@ namespace PFound.ContentDelivery.Tests
             await source.CloseAsync();
             AssertTheBlueOnesOpen();
             source.ReleaseSceneBundle(ticket); // once too often changes nothing, also now
+        });
+
+        [UnityTest]
+        public IEnumerator ASceneThatUnityDoesNotLoad_GivesItsBundlesBack() => UniTask.ToCoroutine(async () =>
+        {
+            var source = Open(_red);
+            var error = await ErrorOf(ContentSceneLoader.LoadSceneAsync(source, "meadow", LoadSceneMode.Additive));
+            Assert.IsInstanceOf<InvalidOperationException>(error);
+            StringAssert.Contains("play mode", error.Message, "Unity loads no scene like that in a test without play mode, and its reason is told");
+            CollectionAssert.IsEmpty(source.SnapshotBundleRows());
+            await source.CloseAsync();
+            AssertTheBlueOnesOpen();
         });
 
         // ----- other content in a running app -----
@@ -396,8 +434,7 @@ namespace PFound.ContentDelivery.Tests
             AssetManager.LoadFailed += (_, _) => change = AssetManager.ReplaceSourceAsync(red, Open(_blue));
             var loads = Enumerable.Range(0, 20).Select(i => Ask(Pictures[i % Pictures.Length])).ToArray();
 
-            LogAssert.Expect(LogType.Error, new Regex("The bundle 'core' did not come"));
-            LogAssert.Expect(LogType.Error, new Regex($"Load failed for '{Pictures[0]}' as Sprite: the bundle 'core' did not come"));
+            using var log = new HeardInTheLog();
             server.Answer();
             await UniTask.WaitUntil(() => loads[0].IsDone);
             Assert.AreEqual(1, told.Count, "the others have not failed");
@@ -408,6 +445,10 @@ namespace PFound.ContentDelivery.Tests
                 else Assert.AreEqual(Color.blue, ColorOf(await loads[i]));
             }
             Assert.AreEqual(Color.blue, ColorOf(await Ask(Pictures[0])), "and works when somebody asks again");
+
+            Assert.AreEqual(2, log.Texts.Count, "not a word of the other four pictures, which needed the same bundle");
+            StringAssert.Contains("The bundle 'core' did not come", log.Texts[0]);
+            StringAssert.Contains($"Load failed for '{Pictures[0]}' as Sprite: the bundle 'core' did not come", log.Texts[1]);
         });
 
         private static async UniTask<T> AwaitOnce<T>(AsyncAssetLoadHandle<T> load) where T : Object => await load;
@@ -438,6 +479,19 @@ namespace PFound.ContentDelivery.Tests
             Assert.IsInstanceOf<ArgumentException>(await ErrorOf(AssetManager.ReplaceSourceAsync(blue, Open(_blue)).AsAsyncUnitUniTask()), "it is gone");
         });
 
+        [UnityTest]
+        public IEnumerator AChangeBackToTheFirstSource_IsRefused_BecauseThatOneIsClosed() => UniTask.ToCoroutine(async () =>
+        {
+            var red = Open(_red);
+            var blue = Open(_blue);
+            AssetManager.RegisterSource(red);
+            var change = AssetManager.ReplaceSourceAsync(red, blue);
+            StringAssert.Contains("closed for good", (await ErrorOf(AssetManager.ReplaceSourceAsync(blue, red).AsAsyncUnitUniTask())).Message, "while it is being closed");
+            await change;
+            Assert.IsInstanceOf<ArgumentException>(await ErrorOf(AssetManager.ReplaceSourceAsync(blue, red).AsAsyncUnitUniTask()), "and later");
+            Assert.AreEqual(Color.blue, ColorOf(await Ask("hero")), "the content that works is still in use");
+        });
+
         // The red pictures in memory. Those of the project are blue since the second build, so these came out of a bundle.
         private static Texture2D[] RedPictures() => Resources.FindObjectsOfTypeAll<Texture2D>()
             .Where(t => Pictures.Contains(t.name) && t.isReadable && t.GetPixel(8, 8) == Color.red).ToArray();
@@ -445,7 +499,13 @@ namespace PFound.ContentDelivery.Tests
         // Garbage of a game that keeps the finalizers busy. Those of Unity's loads can come after it.
         private sealed class SlowToGo
         {
-            ~SlowToGo() => Thread.Sleep(100);
+            public static int Gone;
+
+            ~SlowToGo()
+            {
+                Thread.Sleep(100);
+                Interlocked.Increment(ref Gone);
+            }
         }
 
         [UnityTest]
@@ -464,9 +524,11 @@ namespace PFound.ContentDelivery.Tests
             Ask("sun").Release();
             var star = Ask("star"); // is just being taken out of the bundle
             Assert.AreEqual(AssetLoadingStatus.LoadingAsset, star.Status);
+            SlowToGo.Gone = 0;
             for (int i = 0; i < 5; i++) new SlowToGo();
 
             await AssetManager.ReplaceSourceAsync(red, Open(_blue));
+            Assert.GreaterOrEqual(SlowToGo.Gone, 4, "the call waits for the finalizers");
             Assert.AreEqual("hero, moon", Alive(), "one is on the screen, one was not given back");
             Assert.AreEqual(Color.red, ColorOf(screen.sprite));
 

@@ -54,10 +54,28 @@ namespace PFound.ContentDelivery.Tests
 
         public string ReasonToStayOpen => null;
 
+        public bool IsClosed { get; private set; }
+
         public async UniTask CloseAsync()
         {
+            IsClosed = true;
             await Closing;
             if (ClosingError != null) throw ClosingError;
+        }
+    }
+
+    /// <summary>A source whose catalog has every address. What it does not have is a mistake, and it says so.</summary>
+    internal sealed class FakeKnowingSource : FakeAssetSource, IExplainingAssetSource
+    {
+        private readonly string _name;
+
+        public FakeKnowingSource(string name) { _name = name; }
+
+        public async UniTask<T> LoadAsync<T>(AssetAddress address, System.Action<System.Exception> missed) where T : Object
+        {
+            var asset = await LoadAsync<T>(address);
+            if (asset == null) missed(new ContentDeliveryException($"{_name} has lost it"));
+            return asset;
         }
     }
 
