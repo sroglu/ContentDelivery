@@ -362,12 +362,8 @@ namespace PFound.ContentDelivery.Editor
 
             if (OfflineBuild) yield break; // env/upload ignored offline
 
-            // With the same number, an app that has the newer content inside would still take the older one from the server.
-            if (ResolveNextBuildNumber() <= _catalogBuildNumber)
-                yield return AuthoringIssue.Error(
-                    $"The next catalog gets the build number {ResolveNextBuildNumber()} again. Apps tell by this number which content is " +
-                    "newer, so a catalog that is published needs a higher one than the catalog inside of the newest app. " +
-                    (ReuseLastBuildNumber ? "Turn 'Reuse last build #' off." : "Raise 'Build # override' or leave it empty."));
+            string noHigherNumber = BuildNumberError();
+            if (noHigherNumber != null) yield return AuthoringIssue.Error(noHigherNumber);
 
             if (Environments.Count == 0)
                 yield return AuthoringIssue.Warning("No environments defined — online builds have no CDN origin to target.");
@@ -386,6 +382,25 @@ namespace PFound.ContentDelivery.Editor
                 else if (Mode == BuildMode.Development && remote)
                     yield return AuthoringIssue.Warning($"Development mode but active environment '{ActiveEnvironment}' points at a remote CDN ({activeUrl}) — a dev build would publish to production.");
             }
+        }
+
+        // With the same number, an app that has the newer content inside would still take the older one from the server. The last
+        // number can be set back, by the button or by git, but then the catalog inside of the app still tells it. Null = the next
+        // one is higher.
+        string BuildNumberError()
+        {
+            const string Reason = "Apps tell by this number which content is newer, so a catalog that is published needs a higher one than " +
+                                  "the catalog inside of the newest app.";
+            int next = ResolveNextBuildNumber();
+            if (next <= _catalogBuildNumber)
+                return $"The next catalog gets the build number {next} again. {Reason} " +
+                       (ReuseLastBuildNumber ? "Turn 'Reuse last build #' off." : "Raise 'Build # override' or leave it empty.");
+
+            string fileInside = LiveEmbeddedCatalog(EmbeddedFolder()).FileName;
+            CatalogNameVersion inside = CatalogNameVersion.Parse(fileInside), coming = CatalogNameVersion.Parse(NextCatalogPreview);
+            if (coming.AppVersion != inside.AppVersion || coming.Build > inside.Build) return null;
+            return $"The next catalog gets the build number {next}, and the one inside of the app has {inside.Build} already: {fileInside}. " +
+                   $"{Reason} Set 'Build # override' to {inside.Build + 1}.";
         }
 
         // A network/prod-looking origin: http(s) and not localhost. file:// and localhost read as local/dev; empty = offline.

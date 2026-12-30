@@ -307,7 +307,8 @@ The inspectors of these assets validate all the time and show what is wrong in r
 apps that build without a complaint and then miss content: a **group whose asset was deleted** but is still
 named in a set, and a **missing or damaged catalog inside of the app** for the platform (in the manifest always,
 in the config while `OfflineBuild` is on). Both read it the way the app does and name the file that does not open.
-A third one is about a publish: the next catalog would **not get a higher build number** than the last one.
+A third one is about a publish: the next catalog would **not get a higher build number** than the last one or than
+the one inside of the app.
 
 **Authoring-inspector convention (Odin selector is broken on this Unity):** the Odin enum/dropdown
 selector window throws `MissingMethodException` when clicked on this Unity version. So EVERY dropdown in
@@ -423,7 +424,9 @@ Three things to know before a publish:
 - **The number.** An app tells by the app version and the build number in the name of a catalog which one is newer, and
   it does not take an older one than its own. So a catalog that is published without a new app must have a higher number
   than the one inside of the newest app. Each build raises it, unless `ReuseLastBuildNumber` is on or a
-  `BuildNumberOverride` is not higher. Then the config says so in red, except for an offline build.
+  `BuildNumberOverride` is not higher. It lies in the config, so a button or an older file out of git can set it back. The
+  config says all of this in red, except for an offline build. It compares with the last build and with the catalog in the
+  folder inside of the app. What the app in the store has it does not know.
 - **New code needs a new app.** A bundle only names the scripts that its prefabs use, the app has to bring them. All apps
   that ask one server address get the same catalog.
 - **Apps from before this version of the module** must never get a catalog of this one, for example because the new app
