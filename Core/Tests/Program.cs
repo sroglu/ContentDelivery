@@ -1113,7 +1113,7 @@ namespace PFound.ContentDelivery.Core.Tests
         }
 
         /// <summary>As the main thread of Unity: what was awaited comes back to the one thread that runs the loop.</summary>
-        private sealed class OneThread : SynchronizationContext
+        internal sealed class OneThread : SynchronizationContext
         {
             private readonly BlockingCollection<(SendOrPostCallback Call, object State)> _waiting =
                 new BlockingCollection<(SendOrPostCallback, object)>();
