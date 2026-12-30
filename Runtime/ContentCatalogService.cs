@@ -49,6 +49,7 @@ namespace PFound.ContentDelivery
     {
         /// <summary>The active instance; set by <see cref="Initialize"/>. Loading before init throws (fail-fast).</summary>
         public static ContentCatalogService Current { get; private set; }
+        private static bool s_isInitialized;
 
         private readonly ContentCatalogIndex _index;
         private readonly SyncBundleRegistry _registry;
@@ -96,11 +97,11 @@ namespace PFound.ContentDelivery
             if (catalog == null) throw new ArgumentNullException(nameof(catalog));
             if (options == null) throw new ArgumentNullException(nameof(options));
 
-            Current?.Teardown();
-            var next = new ContentCatalogService(
+            if (s_isInitialized) Current.Teardown();
+            Current = new ContentCatalogService(
                 catalogFileNameWithoutExtension, catalog, RemoteCatalogResolver.Normalize(options), places);
-            Current = next;
-            return next;
+            s_isInitialized = true;
+            return Current;
         }
 
         private void Teardown()

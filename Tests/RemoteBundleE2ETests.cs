@@ -326,6 +326,20 @@ namespace PFound.ContentDelivery.Tests
         });
 
         [UnityTest]
+        public IEnumerator AnotherCatalogForTheBlockingLoader_ClosesTheBundlesOfTheOneBefore() => UniTask.ToCoroutine(async () =>
+        {
+            string cache = FreshCache();
+            var source = OpenSource(_catalog, new UnityWebRequestTransport(), cache);
+            await source.PreloadAsync(AssetPhase.Deferred);
+            var options = new ContentServiceOptions { CacheDirectory = cache };
+            Assert.IsNotNull(ContentCatalogService.Initialize("first", _catalog, options).LoadAsset<GameObject>(BallAddress));
+
+            var second = ContentCatalogService.Initialize("second", _catalog, options);
+            Assert.AreSame(second, ContentCatalogService.Current);
+            AssertClosed(source, cache, _hash, _ballHash);
+        });
+
+        [UnityTest]
         public IEnumerator AWrongType_IsNoAddressThatNobodyKnows_AndNoTroubleForTheRightOne() => UniTask.ToCoroutine(async () =>
         {
             const string Why = "The bundle 'e2e_bundle' has 'prefab/tent', but not as Texture2D.";

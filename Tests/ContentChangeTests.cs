@@ -518,7 +518,8 @@ namespace PFound.ContentDelivery.Tests
             Assert.AreSame(hero, await Ask("hero"), "nothing has changed");
             Assert.AreEqual(Color.red, ColorOf(await Ask("sun")), "and it can go on");
 
-            red.ReleaseSceneBundle(ticket);
+            default(LoadedContentScene).ReleaseBundleOnly(); // one that was never loaded holds nothing
+            new LoadedContentScene(red, ticket, default).ReleaseBundleOnly(); // as a game does it that has unloaded the scene itself
             await AssetManager.ReplaceSourceAsync(red, blue);
             ticket = await blue.AcquireSceneBundleAsync("meadow");
             Assert.IsTrue(ticket.IsValid, "a scene of the next content opens");

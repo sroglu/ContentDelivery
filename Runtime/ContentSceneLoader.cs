@@ -47,12 +47,15 @@ namespace PFound.ContentDelivery
         {
             if (Scene.IsValid() && Scene.isLoaded)
                 await SceneManager.UnloadSceneAsync(Scene).ToUniTask();
-            _source?.ReleaseSceneBundle(_ticket);
+            ReleaseBundleOnly();
         }
 
         /// <summary>Releases only the backing bundle reference (when the scene was already replaced, e.g. a Single-mode
         /// load elsewhere unloaded it for you).</summary>
-        public void ReleaseBundleOnly() => _source?.ReleaseSceneBundle(_ticket);
+        public void ReleaseBundleOnly()
+        {
+            if (_ticket.IsValid) _source.ReleaseSceneBundle(_ticket);
+        }
     }
 
     /// <summary>
