@@ -588,7 +588,7 @@ A download has its name only when all of it is there and its hash is right. Unti
 | A bundle is missing and there is no server address | An error that says so, without further attempts |
 | There is no room for all that is missing | Nothing is downloaded, and each missing bundle has failed with a `NotEnoughDiskCapacityException`. A bundle that is on its way already needs room only for the rest of it |
 | The device gets full in the middle | The unfinished file is deleted. The same error, without further attempts |
-| Some bundles of a run fail | The others come. The result names the failed ones with their last error, `PreloadAsync` also in a warning |
+| Some bundles of a run fail | The others come. The result names the failed ones with their last error, `PreloadAsync` also in the log (§7) |
 | The caller cancels | `OperationCanceledException`, as soon as all downloads of the run have stopped. Nothing unfinished stays |
 
 Whether there is room is only known beforehand when the catalog knows the sizes and the device says how much is
@@ -619,7 +619,7 @@ The log is written on the main thread, so it is kept short:
 
 | What | What it says |
 | --- | --- |
-| A bundle that did not come | The whole story, once: its name, its place on the device, the address on the server, the last error |
+| A bundle that did not come, for a load or a preload | The whole story, once: its name, its place on the device, the address on the server, the last error |
 | Each address that needed it | One line: `Load failed for '<address>' as <type>: the bundle '<name>' did not come.` |
 | An address with another error | `Load failed for '<address>' as <type>:` and the error with its stack |
 | An address that nobody knows | Nothing, only `LoadFailed` tells it |

@@ -126,8 +126,11 @@ namespace PFound.ContentDelivery
             throw new ContentDeliveryException($"Unity cannot open the bundle '{bundle.Name}' at '{path}'. {why}", retryable);
         }
 
-        // Here every bundle ends that did not come, once for all who need it.
-        private void OnMissing(CatalogBundle bundle, System.Exception reason)
+        /// <summary>
+        /// Here every bundle ends that did not come, once for all who need it, also one that a preload has wanted. So its story
+        /// is told once, whoever asks for it.
+        /// </summary>
+        public void OnMissing(CatalogBundle bundle, System.Exception reason)
         {
             if (_closing.IsCancellationRequested) return; // nobody needs it any more
             reason.Data[MissingBundle] = bundle.Name;

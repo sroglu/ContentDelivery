@@ -111,7 +111,8 @@ namespace PFound.ContentDelivery.Tests
             var source = new RemoteBundleAssetSource(
                 catalog, new UnityWebRequestTransport(), _cache, Url(_remote), new Sha256ContentHasher(), disk);
 
-            LogAssert.Expect(LogType.Warning, new Regex("2 bundle.*\nforest: .*bytes.*\nlake: .*bytes"));
+            foreach (string name in new[] { "forest", "lake" })
+                LogAssert.Expect(LogType.Error, new Regex($"The bundle '{name}' did not come.*bytes, and only"));
             var result = await source.PreloadAsync(AssetPhase.Essential);
             Assert.AreEqual(2, result.Failed, "one byte is missing, so nothing is downloaded");
             CollectionAssert.AreEqual(new[] { "forest", "lake" }, result.Failures.Select(failure => failure.Bundle.Name));
