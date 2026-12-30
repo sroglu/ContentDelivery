@@ -238,7 +238,7 @@ namespace PFound.ContentDelivery.Core
             TimeSpan left = _options.StallTimeout;
             while (left > TimeSpan.Zero && !attempt.IsCompleted && !cancellationToken.IsCancellationRequested)
             {
-                await Task.WhenAny(attempt, Task.Delay(left, stop.Token));
+                await Task.WhenAny(attempt, TimedDownload.DelayAsync(left, stop.Token));
                 left = _options.StallTimeout - item.Silence;
             }
 

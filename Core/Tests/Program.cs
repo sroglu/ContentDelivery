@@ -1345,6 +1345,16 @@ namespace PFound.ContentDelivery.Core.Tests
             AssertEqual("1 3", result.Failed + " " + server.Calls, "both attempts fell silent");
             Assert(result.Failures[0].Error is NetworkException && result.Failures[0].Error.Message.Contains("'b0' stalled"), "it says so, and not: " + result.Failures[0]);
             AssertEqual(1, mostAtOnce, "the second one began when the first had ended");
+
+            // All of these say that there is no limit. A timer only counts up to 24 days.
+            foreach (var none in new[] { TimeSpan.Zero, TimeSpan.FromDays(25), TimeSpan.MaxValue })
+            {
+                options.StallTimeout = none;
+                int calls = server.Calls;
+                result = OneThread.Run(() =>
+                    new DownloadScheduler(new BundleProvisioner(new BadLine(server), Fresh(root), "https://cdn/"), options).ProvisionAsync(bundles));
+                AssertEqual("1 1", result.Succeeded + " " + (server.Calls - calls), "a limit of " + none + ": " + string.Join(", ", result.Failures));
+            }
         }
 
         private static void Scheduler_HearsTheOtherDownload(string root)
@@ -2440,8 +2450,12 @@ namespace PFound.ContentDelivery.Core.Tests
             TaskScheduler.UnobservedTaskException -= hear;
             AssertEqual(0, forgotten.Count, "nobody hears of it");
 
-            var inTime = new BadLine(server) { Pause = TimeSpan.FromMilliseconds(1) };
-            AssertNewestOpens(Acquire(inTime, Fresh(root), pointerTimeLimit: never, catalogTimeLimit: never), CatalogSource.Download, "slow, but in time");
+            // "Without a limit" is a very long one. A timer only counts up to 24 days.
+            foreach (var limit in new[] { never, TimeSpan.FromDays(25), TimeSpan.MaxValue })
+            {
+                var inTime = new BadLine(server) { Pause = TimeSpan.FromMilliseconds(1) };
+                AssertNewestOpens(Acquire(inTime, Fresh(root), pointerTimeLimit: limit, catalogTimeLimit: limit), CatalogSource.Download, "slow, but in time: " + limit);
+            }
 
             using (var cancelled = new CancellationTokenSource(20))
                 AssertThrows<OperationCanceledException>(

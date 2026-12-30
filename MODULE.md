@@ -354,7 +354,8 @@ The pointer of the server may only name a file, never a path: the app looks for 
 writes it there. A pointer with a path (`../save.dat`) counts as one that names no catalog.
 
 The app says how long its start waits for the pointer and then for the catalog: `ContentServiceOptions.PointerTimeLimit`
-and `CatalogTimeLimit`, 10 seconds each without a value. With a limit of nothing or less the server is not asked.
+and `CatalogTimeLimit`, 10 seconds each without a value. With a limit of nothing or less the server is not asked, and
+`TimeSpan.MaxValue` is no limit.
 
 A catalog from the server or the cache opens only when it is the one that was built. The hash in its name is of all
 its bytes, and its `ContentHash` is of the bundles it names. One without a single bundle is no catalog: the Wi-Fi of a

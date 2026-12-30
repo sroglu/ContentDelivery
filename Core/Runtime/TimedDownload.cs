@@ -10,6 +10,15 @@ namespace PFound.ContentDelivery.Core
         /// <summary>For callers that do not give a limit.</summary>
         public static readonly TimeSpan DefaultLimit = TimeSpan.FromSeconds(10);
 
+        private static readonly TimeSpan s_longestDelay = TimeSpan.FromMilliseconds(int.MaxValue);
+
+        /// <summary>
+        /// Ends when the limit of a download is over. .NET counts at most 24 days and throws when it gets more, and by then the
+        /// download runs already. Who gives more, up to <see cref="TimeSpan.MaxValue"/>, wants to say that there is no limit.
+        /// </summary>
+        public static Task DelayAsync(TimeSpan limit, CancellationToken cancellationToken) =>
+            Task.Delay(limit < s_longestDelay ? limit : s_longestDelay, cancellationToken);
+
         /// <summary>
         /// When the time is over, the download is cancelled and that is a <see cref="NetworkException"/>. Only a cancellation by
         /// the caller is one. Neither of them waits for a transport that does not listen. A limit of nothing or less is a time that
@@ -22,7 +31,7 @@ namespace PFound.ContentDelivery.Core
 
             using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             Task<byte[]> download = transport.DownloadBytesAsync(url, stop.Token);
-            await Task.WhenAny(download, Task.Delay(limit, stop.Token));
+            await Task.WhenAny(download, DelayAsync(limit, stop.Token));
 
             // Cancelled here and not by a timer: a timer has a thread of its own, and a request may only be stopped on the thread
             // that has begun it. When the download has ended, this ends the delay.
