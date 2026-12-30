@@ -1,4 +1,6 @@
 using System.Collections;
+using System.Collections.Generic;
+using System.Linq;
 using System.Text.RegularExpressions;
 using Cysharp.Threading.Tasks;
 using NUnit.Framework;
@@ -178,6 +180,83 @@ namespace PFound.ContentDelivery.Tests
             Assert.IsNotNull(await AssetManager.LoadAssetAsync<TestAsset>("a"), "the next request tries again");
             foreach (var handle in handles) handle.Release();
             Assert.AreEqual(1, AssetManager.RefCount("a"), "a failed load has nothing to give back");
+        });
+
+        // What LoadFailed says from here on, a line for each time.
+        private static List<string> Failures()
+        {
+            var told = new List<string>();
+            AssetManager.LoadFailed += (address, reason) => told.Add($"{address.Value}: {(reason == null ? "nobody has it" : reason.Message)}");
+            return told;
+        }
+
+        [UnityTest]
+        public IEnumerator LoadFailed_IsRaisedOnceForALoad_BeforeThoseWhoWaitHearOfIt() => UniTask.ToCoroutine(async () =>
+        {
+            var slow = SlowSource(out var gate);
+            slow.Add("a");
+            slow.Error = new System.IO.IOException("the line broke");
+            var told = Failures();
+            var handles = Enumerable.Range(0, 20).Select(i => AssetManager.LoadAssetAsync<TestAsset>("a", new AssetLoaderId("loader " + i))).ToArray();
+            var statusThen = AssetLoadingStatus.NotLoaded;
+            System.Exception reasonThen = null;
+            AssetManager.LoadFailed += (address, reason) => (statusThen, reasonThen) = (handles[0].Status, reason);
+
+            LogAssert.Expect(LogType.Error, new Regex("Load failed for 'a'"));
+            gate.TrySetResult();
+            CollectionAssert.AreEqual(new[] { "a: the line broke" }, told, "once for all twenty");
+            Assert.AreEqual(AssetLoadingStatus.LoadingAsset, statusThen, "nobody had heard of it yet");
+            Assert.AreSame(reasonThen, await ErrorOf(handles[0]));
+
+            slow.Error = null;
+            Assert.IsNotNull(await AssetManager.LoadAssetAsync<TestAsset>("a"));
+            Assert.IsNull(await AssetManager.LoadAssetAsync<TestAsset>("ghost"));
+            CollectionAssert.AreEqual(new[] { "a: the line broke", "ghost: nobody has it" }, told, "an address that nobody knows is told too");
+            Assert.IsNull(await AssetManager.InstantiateAsync<TestAsset>("ghost"));
+            Assert.AreEqual(3, told.Count, "that was another load");
+        });
+
+        [Test]
+        public void LoadFailed_IsNotRaised_ForWhatWasGivenBackOrCancelled_NorForTheWrongType()
+        {
+            var slow = SlowSource(out var gate);
+            slow.Add("a");
+            var told = Failures();
+            AssetManager.LoadAssetAsync<TestAsset>("ghost").Release();
+            var asset = AssetManager.LoadAssetAsync<TestAsset>("a");
+            var wrong = AssetManager.LoadAssetAsync<Material>("a");
+            LogAssert.Expect(LogType.Error, new Regex("'a' is loaded as TestAsset and asked for as Material"));
+            gate.TrySetResult();
+            Assert.IsNotNull(asset.Result);
+            Assert.AreEqual(AssetLoadingStatus.Failed, wrong.Status);
+            CollectionAssert.IsEmpty(told, "nobody waited for the ghost, and the asset is there");
+
+            slow = SlowSource(out gate);
+            told = Failures();
+            slow.Error = new System.IO.IOException("the line broke");
+            AssetManager.LoadAssetAsync<TestAsset>("b").Release();
+            gate.TrySetResult(); // and nothing in the log: an error there would fail the test
+            slow.Error = new System.OperationCanceledException();
+            Assert.AreEqual(AssetLoadingStatus.Failed, AssetManager.LoadAssetAsync<TestAsset>("b").Status, "it has ended");
+            CollectionAssert.IsEmpty(told);
+        }
+
+        [UnityTest]
+        public IEnumerator LoadFailed_AListenerThatThrows_DisturbsNobody() => UniTask.ToCoroutine(async () =>
+        {
+            var slow = SlowSource(out var gate);
+            slow.Error = new System.IO.IOException("the line broke");
+            var before = Failures();
+            AssetManager.LoadFailed += (_, _) => throw new System.InvalidOperationException("a mistake of the game");
+            var after = Failures();
+            var handle = AssetManager.LoadAssetAsync<TestAsset>("a");
+
+            LogAssert.Expect(LogType.Error, new Regex("Load failed for 'a'"));
+            LogAssert.Expect(LogType.Exception, new Regex("a mistake of the game"));
+            gate.TrySetResult();
+            Assert.AreSame(slow.Error, await ErrorOf(handle), "who waits gets the reason of the load");
+            Assert.AreEqual(1, before.Count);
+            Assert.AreEqual(1, after.Count, "and the next listener hears of it too");
         });
 
         private static async UniTask<System.Exception> ErrorOf(AsyncAssetLoadHandle<TestAsset> handle)

@@ -48,7 +48,12 @@ namespace PFound.ContentDelivery.Core
         /// Takes a reference on <paramref name="key"/> for <paramref name="owner"/>. <paramref name="load"/> is only called
         /// when the thing is neither there nor on its way. Its result is null when there is no such thing.
         /// </summary>
-        public Reference Take(TKey key, TOwner owner, Func<Task<T>> load)
+        /// <param name="failed">
+        /// Is told once when this load has brought nothing, however many wait for it, and before they hear of it. It gets the
+        /// error, or null when there is no such thing. A load that was cancelled, and one that nobody waits for any more, have
+        /// not failed. It has to keep its own errors for itself, they would take the place of the reason.
+        /// </param>
+        public Reference Take(TKey key, TOwner owner, Func<Task<T>> load, Action<Exception> failed = null)
         {
             if (load == null) throw new ArgumentNullException(nameof(load));
             bool isFirst = !_entries.TryGetValue(key, out var entry);
@@ -59,7 +64,7 @@ namespace PFound.ContentDelivery.Core
             }
             entry.References.TryGetValue(owner, out int held);
             entry.References[owner] = held + 1;
-            if (isFirst) entry.Load = LoadAsync(entry, load); // can end at once, and then somebody has to hold it already
+            if (isFirst) entry.Load = LoadAsync(entry, load, failed); // can end at once, and then somebody has to hold it already
             return new Reference(this, entry, owner);
         }
 
@@ -112,16 +117,27 @@ namespace PFound.ContentDelivery.Core
             return count;
         }
 
-        private async Task<T> LoadAsync(Entry entry, Func<Task<T>> load)
+        private async Task<T> LoadAsync(Entry entry, Func<Task<T>> load, Action<Exception> failed)
         {
+            Exception reason = null;
             try
             {
                 entry.Thing = await load();
             }
+            catch (Exception e)
+            {
+                reason = e;
+                throw;
+            }
             finally
             {
-                // Before those who wait hear of it: the first of them can ask again at once.
-                if (entry.Thing == null) _entries.Remove(entry.Key);
+                if (entry.Thing == null)
+                {
+                    // Before those who wait hear of it: the first of them can ask again at once.
+                    _entries.Remove(entry.Key);
+                    bool isWaitedFor = entry.References.Count > 0;
+                    if (failed != null && isWaitedFor && !(reason is OperationCanceledException)) failed(reason);
+                }
             }
             if (IsUnused(entry)) _unused(entry.Key);
             return entry.Thing;

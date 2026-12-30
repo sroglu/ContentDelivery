@@ -55,6 +55,14 @@ namespace PFound.ContentDelivery
         /// <summary>Raised after a low-memory cleanup (<see cref="HandleLowMemory"/>) runs.</summary>
         public static event System.Action LowMemoryHandled;
 
+        /// <summary>
+        /// A load has failed: its address and the reason, which is null when no source has such an asset. Raised once for each
+        /// load, however many wait for it, and before they hear of it. Not raised for a load that was cancelled, and not for
+        /// one that everybody gave back before it had ended. An error in a listener is in the log and changes nothing for the
+        /// others. A listener that asks for the address again at once can make a ring: that load can fail at once too.
+        /// </summary>
+        public static event System.Action<AssetAddress, System.Exception> LoadFailed = (_, _) => { };
+
         // Wraps the whole resolve (source-chain walk + load) — the outermost ContentDelivery
         // load span; the remote source and bundle registry nest their own markers beneath it.
         private static readonly ProfilerMarker s_resolveMarker = new(ProfilerCategory.Loading, "ContentDelivery.Resolve");
@@ -131,7 +139,7 @@ namespace PFound.ContentDelivery
             }
             catch (System.Exception e)
             {
-                op.Error = e; // it is in the log already, see LoadFromSourcesAsync
+                op.Error = e; // it is in the log already, see OnLoadFailed
                 op.Status = AssetLoadingStatus.Failed;
             }
         }
@@ -218,6 +226,7 @@ namespace PFound.ContentDelivery
             s_sources.Clear();
             RegisterSource(new ResourcesAssetSource(), AssetSourcePlace.Fallback);
             s_deferredUnloads.Clear();
+            LoadFailed = (_, _) => { };
         }
 
         /// <summary>
@@ -261,7 +270,8 @@ namespace PFound.ContentDelivery
             bool isLoadingAsOther = s_loadingAs.TryGetValue(op.Address, out var type) && type != typeof(T);
             // A re-load within the grace window revives the entry — cancel any pending deferred unload.
             s_deferredUnloads.Cancel(op.Address);
-            op.Reference = s_assets.Take(op.Address, op.Owner, () => LoadFromSourcesAsync<T>(op.Address));
+            op.Reference = s_assets.Take(
+                op.Address, op.Owner, () => LoadFromSourcesAsync<T>(op.Address), reason => OnLoadFailed<T>(op.Address, reason));
 
             var loaded = await op.Reference.GetAsync();
             if (loaded == null)
@@ -293,16 +303,32 @@ namespace PFound.ContentDelivery
                 }
                 return null;
             }
-            catch (System.Exception e)
-            {
-                // Who waits for the task of a handle never sees the error, only that there is no asset. So the reason (a 404,
-                // a wrong hash, a broken line) is said here, once for all who wait.
-                Debug.LogError($"[ContentDelivery] Load failed for '{address.Value}' as {typeof(T).Name}: {e}");
-                throw;
-            }
             finally
             {
                 s_loadingAs.Remove(address);
+            }
+        }
+
+        // Here every load ends that has failed, once for all who wait for it.
+        private static void OnLoadFailed<T>(AssetAddress address, System.Exception reason)
+        {
+            // Who waits for the task of a handle never sees the error, only that there is no asset. So the reason (a 404, a wrong
+            // hash, a broken line) is said here.
+            if (reason != null) Debug.LogError($"[ContentDelivery] Load failed for '{address.Value}' as {typeof(T).Name}: {reason}");
+
+            foreach (System.Action<AssetAddress, System.Exception> listener in LoadFailed.GetInvocationList())
+            {
+                try
+                {
+                    listener(address, reason);
+                }
+                catch (System.Exception e)
+                {
+                    // The code of a game, in the middle of the load: the other listeners have to hear of the failure all the
+                    // same, and those who wait need its reason and not the error of a listener. Nobody waits for that one, so
+                    // the log is the only place for it.
+                    Debug.LogException(e);
+                }
             }
         }
 
