@@ -83,7 +83,7 @@ namespace PFound.ContentDelivery.Core
             _files = files;
             _file = new NoteFile(folder);
             _note = _file.Read(appVersion, catalogInTheApp);
-            _versionInNames = CatalogNameVersion.Parse(CatalogNameVersion.Compose("app", appVersion, 0)).AppVersion;
+            _versionInNames = CatalogNameVersion.SpellAppVersion(appVersion);
 
             // The last start has taken the good content and has not said how it was. When there is a doubt about it in the note,
             // it stands for that same start: with one the marker is not made.
@@ -177,7 +177,7 @@ namespace PFound.ContentDelivery.Core
 
             // A content that is older than the app stands for the one inside: nobody has published since the app was built, or the
             // owner has gone back to that time.
-            bool isOlder = IsNewer(CatalogNameVersion.Parse(_note.CatalogInTheApp), named);
+            bool isOlder = named.IsOlderThan(CatalogNameVersion.Parse(_note.CatalogInTheApp));
             bool hasGoneBack = isInTheApp || isOlder ? ForgetAll() : ForgetWhatCameAfter(catalog, named);
 
             bool isHere = isInTheApp || isOlder || _files.IsComplete(_note.Find(catalog));
@@ -205,7 +205,7 @@ namespace PFound.ContentDelivery.Core
         private bool ForgetAll() => Drop(ref _note.Good) | Drop(ref _note.Trial) | Drop(ref _note.Next);
 
         private static bool DropNewer(ref NotedContent content, CatalogNameVersion than) =>
-            IsNewer(CatalogNameVersion.Parse(content.Catalog), than) && Drop(ref content);
+            than.IsOlderThan(CatalogNameVersion.Parse(content.Catalog)) && Drop(ref content);
 
         private static bool Drop(ref NotedContent content)
         {
@@ -213,10 +213,6 @@ namespace PFound.ContentDelivery.Core
             content = default;
             return wasThere;
         }
-
-        // A name without a version in it is never newer and never older.
-        private static bool IsNewer(CatalogNameVersion version, CatalogNameVersion than) =>
-            version.Parsed && than.Parsed && version.CompareTo(than) > 0;
 
         private bool IsForAnotherApp(CatalogNameVersion named) =>
             named.Parsed && named.CompareTo(new CatalogNameVersion(_versionInNames, named.Build)) != 0;
@@ -449,8 +445,9 @@ namespace PFound.ContentDelivery.Core
             var missing = new List<CatalogBundle>();
             foreach (CatalogBundle bundle in catalog.AllBundles)
             {
-                if (IsHere(bundle) && (!compareBytes || _isInTheApp(bundle) || HasRightBytes(FileNameOf(bundle)))) continue;
-                _folder.Delete(FileNameOf(bundle)); // when it lies there and is damaged
+                string file = AssetBundleLayout.NameOfDownload(bundle);
+                if (IsHere(bundle) && (!compareBytes || _isInTheApp(bundle) || HasRightBytes(file))) continue;
+                _folder.Delete(file); // when it lies there and is damaged
                 missing.Add(bundle);
             }
             return missing;
@@ -459,7 +456,7 @@ namespace PFound.ContentDelivery.Core
         private bool IsHere(CatalogBundle bundle)
         {
             if (_isInTheApp(bundle)) return true;
-            string file = FileNameOf(bundle);
+            string file = AssetBundleLayout.NameOfDownload(bundle);
             if (!_folder.TryGetSize(file, out long size)) return false;
             // The catalog knows the size of the download. A packed bundle lies here unpacked, and nobody has said how large.
             bool isKnown = bundle.SizeBytes > 0 && bundle.Compression == BundleCompression.None;
@@ -471,10 +468,6 @@ namespace PFound.ContentDelivery.Core
         // Its name is the hash of them.
         private bool HasRightBytes(string file) =>
             _folder.TryHash(file, _hasher, out string hash) && string.Equals(hash, file, StringComparison.OrdinalIgnoreCase);
-
-        // As BundleProvisioner.GetCachePath names it.
-        private static string FileNameOf(CatalogBundle bundle) =>
-            string.IsNullOrEmpty(bundle.UncompressedHash) ? bundle.Hash : bundle.UncompressedHash;
 
         /// <summary>
         /// Deletes every catalog, every bundle and every unfinished file that belongs to none of these contents. Files of
@@ -494,7 +487,7 @@ namespace PFound.ContentDelivery.Core
             var files = new HashSet<string>(_folder.Files(), StringComparer.Ordinal);
             foreach (string file in files)
             {
-                string name = WithoutLeftoverEnding(file);
+                string name = UnfinishedFile.FinishedNameOf(file);
                 bool isOurs = IsCatalog(name) || (areBundlesKnown && IsBundle(name));
                 // An unfinished file may be written just now. It is a leftover when the whole one is here already, but a catalog
                 // can be loaded once more.
@@ -507,7 +500,7 @@ namespace PFound.ContentDelivery.Core
         {
             if (!TryOpen(content, out Catalog catalog)) return false;
             foreach (CatalogBundle bundle in catalog.AllBundles)
-                if (!_isInTheApp(bundle)) files.Add(FileNameOf(bundle));
+                if (!_isInTheApp(bundle)) files.Add(AssetBundleLayout.NameOfDownload(bundle));
             return true;
         }
 
@@ -532,7 +525,7 @@ namespace PFound.ContentDelivery.Core
         /// Whether <see cref="KeepOnly"/> takes a file with this name for a catalog. With another name it would never be deleted,
         /// or while it is in use, as something unfinished.
         /// </summary>
-        public static bool IsKnownAsCatalog(string file) => IsCatalog(file) && WithoutLeftoverEnding(file) == file;
+        public static bool IsKnownAsCatalog(string file) => IsCatalog(file) && UnfinishedFile.FinishedNameOf(file) == file;
 
         private static bool IsCatalog(string name) => name.StartsWith("catalog", StringComparison.Ordinal);
 
@@ -543,12 +536,5 @@ namespace PFound.ContentDelivery.Core
                 if (!Uri.IsHexDigit(letter)) return false;
             return name.Length >= ShortestHash;
         }
-
-        // The endings of UnfinishedFile, and those that a transport puts behind them.
-        private static string WithoutLeftoverEnding(string file) =>
-            Without(Without(file, ".tmp"), UnfinishedFile.NameOf(string.Empty));
-
-        private static string Without(string file, string ending) =>
-            file.EndsWith(ending, StringComparison.Ordinal) ? file.Substring(0, file.Length - ending.Length) : file;
     }
 }
