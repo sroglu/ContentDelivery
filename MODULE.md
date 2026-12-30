@@ -5,8 +5,8 @@
 ## Purpose
 
 Addressable content delivery: author assets into groups, build AssetBundles + a content catalog,
-ship them locally (StreamingAssets) or remotely (CDN), and load them at runtime by string address
-with per-owner reference counting. The catalog model, bundle provisioning and download scheduling
+ship them inside of the app (StreamingAssets), update them from a server (CDN), and load them at runtime by
+string address with per-owner reference counting. The catalog model, bundle provisioning and download scheduling
 are engine-free pure C#; the Unity runtime and the editor build pipeline layer on top.
 
 ## Scope boundary — ContentDelivery vs RemoteGameConfig vs RemoteResourceCache
@@ -78,8 +78,8 @@ All shipped assemblies are `autoReferenced: false` — a consumer references the
 - `ContentDeliveryRuntime` — optional `MonoBehaviour` host (hidden, `DontDestroyOnLoad`): pumps the deferred-unload queue each frame and forwards `Application.lowMemory` to `AssetManager.HandleLowMemory`. `Install()` / `Uninstall()`.
 - `SpriteAtlasBinder` — late-binds bundle-packed `SpriteAtlas`es (Include-in-Build off) by hooking `SpriteAtlasManager.atlasRequested` and loading the atlas from its bundle. `Enable(resolver)` / `Disable()`.
 - `ContentSceneLoader` (+ `SceneBundleTicket`, `LoadedContentScene`) — loads a scene packed in a content bundle: makes the bundle resident, drives `SceneManager` by the in-bundle scene path, and unloads scene + bundle together.
-- `ContentDeliveryPaths` — the library's own folder in StreamingAssets and the default cache folder.
-- `ContentPlatform` — active/editor platform folder, the downloaded folder, and the ONE definition of the folder inside of the app: `GetEmbeddedAssetBundlePath` as a path, `GetEmbeddedAssetBundleUrl` as a URL.
+- `ContentDeliveryPaths` — the name of the library's own folder, and where that lies in StreamingAssets.
+- `ContentPlatform` — active/editor platform folder, and the ONE definition of the folder inside of the app (`GetEmbeddedAssetBundlePath`) and of the folder for downloads (`DownloadsFolder`), see §2.
 - `ContentMemoryReporter` → `ContentMemoryReport` (`AssetMemoryRow` / `BundleMemoryRow` / `LoaderRef`) — residency diagnostics.
 - `ContentServiceOptions`, `CatalogLoadResult` — `ContentCatalogService` init/acquire types. `PointerTimeLimit` and `CatalogTimeLimit` say how long the start waits for the server (§2).
 - `ContentDeliveryInitResult` — outcome of `ContentDeliveryBootstrap.InitializeWithFallbackAsync` (async, fail-soft boot with catalog fallback).
@@ -90,12 +90,13 @@ All shipped assemblies are `autoReferenced: false` — a consumer references the
 **`PFound.ContentDelivery.Core`**
 - `Catalog` — in-memory address→asset→bundle graph; `TryResolveAsset`, `GetBundleClosure`, `GetPackClosure`, `AssetsUpToPhase`, `AssetsInPhase`, `PhasesUpTo`, `AssetsWithLabel`. Carries build metadata: `ContentHash` (content-integrity id, formerly `Version`), `AppVersion`, `BuildNumber`, `Platform`, `Mode` — mirrored by the catalog file-name tokens, both filled from one config source. `ComputeContentHash` makes the `ContentHash`, for the build and for the check of a download.
 - `CatalogBundle` / `CatalogAsset` / `CatalogPack` / `BundleCompression` — catalog records. `CatalogBundle.SizeBytes` = what a download of the bundle brings, 0 = not known (earlier builds do not say it).
-- `BundleProvisioner` — download → hash-verify → (LZMA-)decompress → content-addressed disk cache (1×). A bundle that is stored as it is goes straight into a file and is checked there. A file has its name only when it is whole and checked (§6). One download at a time for each bundle; `DeleteDamagedAsync` for a file that does not open.
+- `BundlePlaces` (`BundlePlace`) — where a bundle is: in the app, among the downloads, or missing (§2). Everybody who needs a bundle asks it.
+- `BundleProvisioner` — gives the file of a bundle. One that is in no place yet is fetched: download → hash-verify → (LZMA-)decompress → downloads folder (1×). A bundle that is stored as it is goes straight into a file and is checked there. A file has its name only when it is whole and checked (§6). One download at a time for each bundle; `DeleteDamagedAsync` for a download that does not open.
 - `SharedLoads<TKey, TOwner, T>` — things that many ask for and that are loaded once: one load, a reference for each request, one release. `AssetManager` keeps the assets in it and `LoadedBundleRegistry` the open bundles (§4).
 - `DownloadScheduler` (+ `DownloadSchedulerOptions`, `SchedulerProgress`, `SchedulerResult`, `BundleFailure`, `SchedulerConcurrency`) — concurrent multi-bundle provisioning with a **split retry policy** (distinct transient-network vs integrity/corrupt budgets + backoffs), a per-transfer **stall watchdog** (`StallTimeout`), disk precheck, and an optional `DownloadSpeedMeter` feed. The progress counts the bytes that have arrived, the result names what failed and why.
 - `DownloadSpeedMeter` (`DownloadSpeedRating`) — classifies throughput Good/Bad against a byte/sec threshold and raises transition events (`RatingChanged` / `GoodDetected` / `BadDetected`).
 - `DeferredUnloadQueue<TKey>` — frame-delayed release queue (grace window before unload; `Enqueue` / `Cancel` / `Pump` / `Flush`); backs `AssetManager.DeferredUnloadFrames`.
-- `CatalogContentDownloader` (`CatalogContentResult`) — downloads every missing remote bundle for the active catalog.
+- `CatalogContentDownloader` (`CatalogContentResult`) — downloads every missing bundle of the active catalog.
 - `IDownloadTransport` — the thin HTTP fetch boundary; `IDownloadProgressTransport` also tells how many bytes have arrived while a download runs. `ContentDeliveryException` (`Retryable`) + typed subclasses.
 - `IDiskSpace` — how much room is free: `DriveDiskSpace` asks .NET (a computer), `DeviceDiskSpace` of the Unity layer asks the device. `DiskFull` — the one definition of the error of a full disk.
 - `RemoteContentConfig` — (origin, platform folder, catalog file name) coordinates; `IsOffline`, `IsUsable`, URL resolvers.
@@ -103,7 +104,8 @@ All shipped assemblies are `autoReferenced: false` — a consumer references the
 - `IContentHasher` — `Sha256ContentHasher` (Core default) / `XxHash3ContentHasher` (runtime/build default); `ContentHash`.
 - `CatalogCodec` — decodes catalog bytes (binary or JSON); damaged bytes are always a `ContentDeliveryException`. `DecodeChecked` also compares the hashes that a catalog carries (§2).
 - `CatalogAcquirer` (`AcquiredCatalog`) — opens the newest catalog, with the one inside of the app as the fallback (the decisions behind `RemoteCatalogResolver`); `CatalogAcquisitionPlan` / `CatalogSource` — embedded-vs-cached-vs-download decision.
-- `RemoteCatalogPointerReader` (`RemoteCatalogPointer`: the name, or `Error` = why there is none), `AssetBundleLayout`.
+- `RemoteCatalogPointerReader` (`RemoteCatalogPointer`: the name, or `Error` = why there is none).
+- `AssetBundleLayout` — the names of folders and files. A bundle has one on the server, one in the app and one among the downloads: `NameOnServer`, `NameInTheApp`, `NameOfDownload`.
 - `FolderSweep` — makes a folder hold exactly the named files (and their `.meta`), for the package inside of the app.
 
 **`PFound.ContentDelivery.Editor`**
@@ -163,12 +165,14 @@ void Dispose();   // destroys its instances, then releases all that it holds or 
 ```csharp
 static UniTask<CatalogResolveResult> ResolveAsync(RemoteContentConfig, ContentServiceOptions, CancellationToken = default);
 // fail-soft: the newest catalog, else the one inside of the app + a warning (§2); does NOT init the sync service.
-// CatalogResolveResult: bool Success; Catalog Catalog; CatalogSource Source; string Error.
+// CatalogResolveResult: bool Success; Catalog Catalog; CatalogSource Source; string Error;
+//   BundlePlaces Places = where the bundles of the catalog are, for RemoteBundleAssetSource.
 ```
 
 **Sync loads — `ContentCatalogService` (`Current` singleton, dormant parity capability):**
 ```csharp
-static ContentCatalogService Initialize(string catalogFileNameNoExt, Catalog, ContentServiceOptions);
+static ContentCatalogService Initialize(string catalogFileNameNoExt, Catalog, ContentServiceOptions, BundlePlaces places = null);
+// without places the catalog has to be the one inside of the app
 static UniTask<CatalogLoadResult> AcquireCatalogAsync(RemoteContentConfig, ContentServiceOptions, CancellationToken); // fail-soft (routes through RemoteCatalogResolver)
 UniTask<CatalogContentResult>     DownloadCatalogContentAsync(RemoteContentConfig, IProgress<SchedulerProgress>, CancellationToken);
 T          LoadAsset<T>(AssetAddress, int count = 1) where T : Object;   // blocks; null on a clean miss
@@ -184,7 +188,7 @@ Catalog Catalog { get; }   string CatalogFileName { get; }
 static IDownloadTransport DefaultTransport { get; set; }   // lazily UnityWebRequestTransport
 static UniTask<RemoteBundleAssetSource> InitializeAsync(
     string remoteBaseUrl, string catalogUrl = null, string cacheDirectory = null,
-    IDownloadTransport transport = null, string localBaseUrl = null, IContentHasher hasher = null);
+    IDownloadTransport transport = null, IContentHasher hasher = null);
 static UniTask<RemoteBundleAssetSource> InitializeAsync(
     ContentEnvironments environments, /* …same optionals… */);   // env-selected CDN origin
 static UniTask<ContentDeliveryInitResult> InitializeWithFallbackAsync(
@@ -270,22 +274,24 @@ Create the ScriptableObjects (both under the `PFound/Content Delivery/` create m
 anywhere under `Assets` — the pipeline finds them via `AssetDatabase`):
 
 - **`AssetGroup`** — one per logical bundle. Set `BundleName` (defaults to the asset file name),
-  `Distribution` (`Local`/`Remote`), `Packing` (`PackTogether`/`PackSeparately`), `Phase`, an optional
+  `Distribution`, `Packing` (`PackTogether`/`PackSeparately`), `Phase`, an optional
   content-`Pack` id, `ExcludeInProduction`, and the `Entries` (each an asset + stable `Address` +
-  free-form `Labels`). `Phase` says when a preload brings the bundle, and what this one needs comes along: a
-  bundle of common files comes with the earliest phase that needs one of them. Two switches decide where files
-  lie (§2):
+  free-form `Labels`). `Distribution` says what an app has from the store: a `Local` group ships inside of it, a
+  `Remote` one lies only on the server. Both are published, so both can change without a new app. `Phase` says when
+  a preload brings the bundle (a Local one only to an app that does not have it inside), and what this one needs
+  comes along: a bundle of common files comes with the earliest phase that needs one of them. Two switches decide
+  where files lie (§2):
   - `CollectsShared`: the bundle of this group also takes the common files, for a Local group those that Local
     groups need, for a Remote one the others. Only one group of a build can do that.
   - `MediaApart`: pictures and sounds go into a second bundle `<name>_media`. After a change of a prefab the app
     then loads only the small bundle again. Not with `PackSeparately`.
-- **`CatalogEditorConfig`** — the "how" of a build, centered on the `OfflineBuild` switch (force every
-  group into StreamingAssets and strip remote entries). Carries `BuildPlatform`, `Mode`
+- **`CatalogEditorConfig`** — the "how" of a build, centered on the `OfflineBuild` switch: it is for an app
+  without a server, every group ships inside of it and nothing is published. Carries `BuildPlatform`, `Mode`
   (`Development`/`Production` — Production drops `ExcludeInProduction` groups), `GameId`, the shared
   `Environments` + `ActiveEnvironment`, the `UploadAfterBuild` gate, and catalog versioning:
   `BuildNumberOverride` (empty = auto-increment last+1; a number forces the next build #, clamped to
-  ≥ last), `ReuseLastBuildNumber` (build again under the last number; the override is ignored) and a button
-  that sets the number back to 0. `CatalogFileName()` =
+  ≥ last), `ReuseLastBuildNumber` (build again under the last number; the override is ignored; not for a publish,
+  see "What an app in the store gets" in §2) and a button that sets the number back to 0. `CatalogFileName()` =
   `catalog_<gameId>_v<appVersion>_b<build>_<dev|prod>.lzma`, the build adds the hash; `ToRemoteConfig()`
   produces the runtime `RemoteContentConfig` so build and runtime never drift. (Set-selection — the old
   `Scope`/`GroupsToBuild` — moved OUT to `ContentBuildManifest`.)
@@ -301,6 +307,7 @@ The inspectors of these assets validate all the time and show what is wrong in r
 apps that build without a complaint and then miss content: a **group whose asset was deleted** but is still
 named in a set, and a **missing or damaged catalog inside of the app** for the platform (in the manifest always,
 in the config while `OfflineBuild` is on). Both read it the way the app does and name the file that does not open.
+A third one is about a publish: the next catalog would **not get a higher build number** than the last one.
 
 **Authoring-inspector convention (Odin selector is broken on this Unity):** the Odin enum/dropdown
 selector window throws `MissingMethodException` when clicked on this Unity version. So EVERY dropdown in
@@ -325,7 +332,8 @@ The build runs on the **Scriptable Build Pipeline** (`BundleBuildPipeline` → `
 it gives every file its bundle, and each bundle output is content-addressed by its hash. Output goes to
 `<project>/ContentBuild/`. Remote bundles are LZMA-compressed for transfer by default
 (`BundleCompression.Lzma`, Unity-uncompressed underneath); the runtime decompresses. Local bundles are
-always `BundleCompression.None`: nobody downloads them, and `ContentCatalogService` opens them where they lie.
+always `BundleCompression.None`, also on the server: the app opens its own where they lie, and the hash of the
+stored bytes has to be one name for both.
 
 **In which bundle a file lies.** The files of a group need other files: a prefab its materials, a material its
 pictures and its shader. Left alone, Unity packs a copy of such a file into every bundle that needs it. So the
@@ -340,7 +348,7 @@ build first asks Unity's pipeline which file needs which, and then gives every f
 
 - There are two shared bundles, each only when there is something for it. `shared_local` is Local and has the
   common files that a Local bundle needs. `shared` is Remote and has the others, also one that needs a file with an
-  address in a Local bundle. So what only Remote groups share can change without a new app. A group with
+  address in a Local bundle. So the app does not carry what only Remote groups share. A group with
   `CollectsShared` takes the place of the one of its own kind.
 - With `MediaApart` the pictures and sounds of a group lie in `<name>_media`. For the table both bundles count
   as one, so what only this group needs is not shared.
@@ -381,18 +389,44 @@ Assert.AreEqual("shared", layout.BundleOf("Assets/Art/Grass.mat"));
 Like a build, `Plan` saves all open changes of assets, and Unity can unload the groups meanwhile. Load them again
 before you use them once more.
 
-**What needs a new app.** The Local bundles are inside of the app, and a catalog names each one by its hash. An app
-in the store opens them with a new catalog only as long as these hashes stay the same. So compare the two lists: a
-publish without a new app is right when every Local bundle has the hash that it has in the list of the app. These
-change it:
-- a change of a file that a Local group uses, also when Remote groups use it too
-- a Remote group that begins to use a file that only one Local bundle had, or stops: the file moves to `shared_local`,
-  or back
-- a Remote group that uses a shader of `shared_local` in a new way: Unity packs it with the variants of all its users
-- **the first publish with a version of this module that shares by itself.** The Local bundles are no longer LZMA, so
-  all of them have new names. This publish must not reach the apps from before, for example because the new app asks
-  another server address. Those apps would also open a common bundle twice when several assets want it at once, and
-  Unity refuses that.
+**Where an app finds a bundle.** `BundlePlaces` looks in this order, and everybody asks it, so there is no second way:
+
+| Place | Folder | Name of the file |
+| --- | --- | --- |
+| In the app | `StreamingAssets/PFoundContent/AssetBundles/<platform>/` | `<hash>.bundle` |
+| Among the downloads | `ContentPlatform.DownloadsFolder()` | `<hash>`, for an LZMA bundle the hash of what is unpacked |
+| Missing: the server has it | `<origin>/AssetBundles/<platform>/` | `<hash>` |
+
+- What lies in the app is known from the catalog inside of the app alone: its Local bundles. In a catalog from the
+  server the same mark only says that the newest app has the bundle inside. An older one downloads it.
+- A bundle in the app is opened there and never copied. Unity can do that on Android too, where the folder lies in the
+  package of the app (`jar:file://…`). The ending is for Android: its build stores a file with `.bundle` as it is.
+  Others it squeezes, and what is in them loads more slowly.
+- .NET finds no file in that package. So nobody looks whether a bundle of the app is there, and its size comes from the
+  catalog.
+
+**The folder for downloads** holds what came from the server, bundles and catalogs. It is not part of the backup of the
+device: Android stops backing up an app with more than 25 MB, and then the save of the player is lost with it. On Android
+it lies in the folder for such files (`getNoBackupFilesDir()`), on iOS below `persistentDataPath` with the mark for it,
+elsewhere below `persistentDataPath`; in each of them `PFoundContent/<platform>/`. The two folders of earlier versions
+(`persistentDataPath/AssetBundles`, `persistentDataPath/PFoundContent/cache`) are deleted when they are found.
+
+**What an app in the store gets.** With a new catalog it downloads each bundle whose hash it does not have, a Local one
+like a Remote one. The list says how much that is: compare it with the one of the app. A bundle can have a new hash
+though nobody has touched its group:
+- a file that it shares with others has changed
+- a group begins to use a file that only one bundle had, or stops: the file moves to a shared bundle, or back
+- a group uses a shader of a shared bundle in a new way: Unity packs it with the variants of all its users
+
+Three things to know before a publish:
+- **The number.** An app tells by the app version and the build number in the name of a catalog which one is newer, and
+  it does not take an older one than its own. So a catalog that is published without a new app must have a higher number
+  than the one inside of the newest app. Each build raises it, unless `ReuseLastBuildNumber` is on or a
+  `BuildNumberOverride` is not higher. Then the config says so in red, except for an offline build.
+- **New code needs a new app.** A bundle only names the scripts that its prefabs use, the app has to bring them. All apps
+  that ask one server address get the same catalog.
+- **Apps from before this version of the module** must never get a catalog of this one, for example because the new app
+  asks another server address. They look for every Local bundle inside of themselves and never on the server.
 
 **The catalog is a single binary `.lzma` file.** `CatalogEditorBuildRunner` is the one and only catalog
 producer (`BundleBuildPipeline` builds the document in-memory but writes no catalog file). Its name
@@ -400,14 +434,16 @@ carries every metadata token, hash last:
 `catalog_<gameId>_v<appVersion>_b<build>_<dev|prod>_<hash>.lzma`, and the same metadata is serialized
 inside the catalog content (`CatalogBinary` v4) — both filled from the one `CatalogEditorConfig` source,
 so name ⇄ content can't diverge. The **same** `.lzma` bytes are staged into the folder inside of the app
-(embedded) and `publish/` (remote/CDN); there is **no `.json` catalog anywhere**. **Local** bundles ship
-embedded, **Remote** bundles go to `publish/` for upload. The sizes of the bundles stand at the end of the
-binary form: an app with an earlier reader passes over them, and a catalog without them is still read.
+(embedded) and `publish/` (remote/CDN); there is **no `.json` catalog anywhere**. `publish/` gets **every** bundle
+for upload, and the **Local** ones ship inside of the app too. After an offline build `publish/` is empty. The sizes of
+the bundles stand at the end of the binary form: an app with an earlier reader passes over them, and a catalog without
+them is still read.
 
 **The folder inside of the app** is `Assets/StreamingAssets/PFoundContent/AssetBundles/<platform>/`. Only
 `ContentPlatform.GetEmbeddedAssetBundlePath()` says so: the build fills this folder, the catalog is read from
-it, and Local bundles come from it. Never spell the path a second time. When two places disagree, Local bundles
-are missing on a device, and the editor does not show it. A bundle that ships but is not in the folder stops the
+it, and the bundles are opened in it. Never spell the path a second time. When two places disagree, Local bundles
+are missing on a device, and the editor does not show it. The bundles that ship wait in `ContentBuild/app/` until the
+package is made, outside of `Assets`, so that none goes into the app twice. One that is missing there stops the
 build. After a build the folder holds exactly that build: its bundles that ship, its catalog and the pointer.
 Everything else in it is deleted (`FolderSweep`), so do not keep files of your own there.
 
@@ -440,20 +476,21 @@ fetched again in the same start, and when the new one cannot be written (a full 
 same. Both are a warning. A damaged catalog inside of the app counts as "not there". Every miss inside of the app is
 a warning with the path.
 
-Cache path lives in `ContentDeliveryPaths` (`DefaultCacheDirectory` =
-`persistentDataPath/PFoundContent/cache`). (The old `CatalogFileName = "catalog.json"` const was removed
-— catalogs are hash-named `.lzma`, discovered via pointer.)
-
 ### 3. Initialize once at startup
 
 Call from your bootstrap flow (a startup MonoBehaviour `Awake` / an async init step) **before** any
-`AssetManager` / `ContentCatalogService` load:
+`AssetManager` / `ContentCatalogService` load. Both ways register a `RemoteBundleAssetSource` as the content of the
+app (§4), and what the app has inside is opened there:
 
 ```csharp
-// Remote bundles + CDN, catalog from StreamingAssets by default.
-// Registers a RemoteBundleAssetSource as the content of the app (§4).
-RemoteBundleAssetSource source = await ContentDeliveryBootstrap.InitializeAsync(
-    remoteBaseUrl: "https://cdn.example.com/game");
+var server = new RemoteContentConfig("https://cdn.example.com/game", ContentPlatform.ActivePlatformFolder(), catalogFileName: null);
+
+// The newest content: the catalog that the server names, or the one inside of the app when the server does not help (§2).
+ContentDeliveryInitResult start = await ContentDeliveryBootstrap.InitializeWithFallbackAsync(server);
+if (start.Success) await start.Source.PreloadAsync(AssetPhase.Essential);   // downloads only what is missing
+
+// Or the content that the app was built with. The server is only asked for bundles that are missing.
+RemoteBundleAssetSource source = await ContentDeliveryBootstrap.InitializeAsync(remoteBaseUrl: server.ResolveContentUrl());
 
 // then, anywhere:
 AsyncAssetLoadHandle<Texture2D> handle = AssetManager.LoadAssetAsync<Texture2D>("ui/hero");
@@ -465,7 +502,7 @@ handle.Release();
 An overload takes a `ContentEnvironments` for env-selected origins. For app-owned catalog control,
 `ContentCatalogService.Initialize(name, catalog, options)` (you deserialize the `Catalog`), or
 `ContentCatalogService.AcquireCatalogAsync(remoteConfig, options)` (fail-soft, §2), then
-`DownloadCatalogContentAsync(...)` to provision remote bundles up front.
+`DownloadCatalogContentAsync(...)` to provision the missing bundles up front.
 
 The `IContentHasher` you pass must match the hasher the catalog was **built** with (default
 `XxHash3ContentHasher`).
@@ -488,7 +525,7 @@ Of two sources in the same place the one registered later is asked first.
 
 `RemoteBundleAssetSource` resolves through the `Catalog`, provisions the owning bundle **and its full
 dependency closure** (`GetBundleClosure`, dependencies-first) via `BundleProvisioner`
-(download → hash-verify → LZMA-decompress → content-addressed disk cache), loads them ref-counted
+(in the app, or among the downloads, or download → hash-verify → LZMA-decompress), loads them ref-counted
 through `LoadedBundleRegistry`, and pulls the asset out by its in-bundle name (including `main[sub]`
 sub-asset selectors for sprite-in-atlas / mesh-in-fbx). An address unknown to the catalog returns
 `null` so the fallback can serve it.
@@ -504,7 +541,7 @@ sub-asset selectors for sprite-in-atlas / mesh-in-fbx). An address unknown to th
 | An address is asked for as another type than it is loaded as | `null`, no reference, and an error in the log that names both types. A base type is fine |
 | A bundle fails after some of its dependencies were opened | They are given back |
 | A source cannot release an asset | An error in the log. The asset counts as released all the same, and the others are released too |
-| Unity cannot open the file of a bundle | An error with the name, the path and what became of the file. A download that is damaged or cannot be read is deleted, so the next request fetches it again. A file with the right bytes stays, and so does everything inside of the app |
+| Unity cannot open the file of a bundle | An error with the name, the path and what became of the file. A download that is damaged or cannot be read is deleted, so the next request fetches it again. A file with the right bytes stays. Nothing inside of the app is ever deleted: the error says that the app itself is damaged |
 
 **Never ask for a component.** A bundle finds an asset by its main type only, so `LoadAssetAsync<Transform>`
 returns nothing in a build, while the open project finds it. In the editor and in development builds this is an
@@ -521,7 +558,7 @@ built-bundle path before shipping.
 
 ### 6. When the network or the device does not help
 
-A file in the cache has its name only when all of it is there and its hash is right. Until then it has `.part` or
+A download has its name only when all of it is there and its hash is right. Until then it has `.part` or
 `.tmp` behind its name, and nobody opens it.
 
 | What happens | What follows |
@@ -529,6 +566,7 @@ A file in the cache has its name only when all of it is there and its hash is ri
 | The server takes the request and says nothing, or falls silent in the middle | `UnityWebRequestTransport` stops a request for which no byte has arrived for 10 seconds (its constructor takes another limit). A slow server that sends something is not stopped |
 | That, a line that breaks, a missing file, wrong bytes | A failed attempt. The unfinished file is deleted and the download begins again, as often as `BundleProvisioner` and the `DownloadSchedulerOptions` say |
 | The app is closed in the middle | The next download of this bundle deletes what is left and begins again |
+| A bundle is missing and there is no server address | An error that says so, without further attempts |
 | There is no room for all that is missing | Nothing is downloaded, and each missing bundle has failed with a `NotEnoughDiskCapacityException` |
 | The device gets full in the middle | The unfinished file is deleted. The same error, without further attempts |
 | Some bundles of a run fail | The others come. The result names the failed ones with their last error, `PreloadAsync` also in a warning |
@@ -552,14 +590,15 @@ ContentDelivery/
 │  │  ├─ Catalog.cs                  # address→asset→bundle graph + closures/phases/labels
 │  │  ├─ CatalogBinary.cs · CatalogCodec.cs     # binary/JSON catalog decode
 │  │  ├─ ContentCatalogIndex.cs      # resolution index (alias/sub-asset)
-│  │  ├─ BundleProvisioner.cs        # download → verify → decompress → 1× disk cache
+│  │  ├─ BundlePlaces.cs             # where a bundle is: in the app, among the downloads, missing
+│  │  ├─ BundleProvisioner.cs        # the file of a bundle; a missing one: download → verify → decompress
 │  │  ├─ UnfinishedFile.cs           # the other name of a file that is not whole and checked yet
 │  │  ├─ DiskSpace.cs                # how much room is free (IDiskSpace), the error of a full disk (DiskFull)
 │  │  ├─ DownloadScheduler.cs        # concurrent provisioning + split retry (network/integrity) + stall watchdog
 │  │  ├─ DownloadSpeedMeter.cs       # Good/Bad throughput classification + transition events
 │  │  ├─ SharedLoads.cs              # one load and one release for all who ask (assets, open bundles)
 │  │  ├─ DeferredUnloadQueue.cs      # frame-delayed release queue (grace window before unload)
-│  │  ├─ CatalogContentDownloader.cs # download all missing remote bundles for a catalog
+│  │  ├─ CatalogContentDownloader.cs # download all missing bundles of a catalog
 │  │  ├─ CatalogAcquirer.cs          # opens the newest catalog, falls back to the one inside of the app
 │  │  ├─ CatalogAcquisitionPlan.cs   # embedded vs cached vs download decision (CatalogSource)
 │  │  ├─ RemoteContentConfig.cs · ContentEnvironments.cs · AssetBundleLayout.cs
@@ -651,6 +690,7 @@ the natural caller.
   that library. A bundle is in memory as a whole while it comes.
 - **WebGL was not tried with the time limits.** A browser has no timers for `Task.Delay`, so the limits for pointer
   and catalog and the stall watchdog do nothing there. The silence limit of `UnityWebRequestTransport` needs none.
+  The build makes no package for WebGL, so such an app has nothing inside and downloads everything.
 - **A missing/failed resolve is not cached** — repeated loads of an unknown address re-walk the chain
   each time (intentional: keeps misses retryable). Only those that ask while it runs share it.
 
@@ -662,5 +702,6 @@ in the middle.
 The engine-free catalog/provisioning/scheduling core has a standalone csc/mono runner
 (`Core/Tests/Program.cs`, asmdef `noEngineReferences: true`); the runtime + editor layers have NUnit
 EditMode/PlayMode suites under `Tests/`. `BundlePlannerTests` checks the rules of the plan with names only;
-`SharedPackTests` and `SharedPackAppTests` make small prefabs, pictures, sounds and scenes, build them and open the
-finished bundles as an app does (`SmallContent`).
+`SharedPackTests`, `SharedPackAppTests` and `AppFirstTests` make small prefabs, pictures, sounds and scenes, build them
+and open the finished bundles as an app does (`SmallContent`). The last one also lets an app in the store take newer
+content.

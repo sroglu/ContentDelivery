@@ -1,17 +1,17 @@
 # PFound.ContentDelivery
 
 Addressable content delivery: author assets into groups, build AssetBundles + a content catalog, ship
-them locally (StreamingAssets) or remotely (CDN), and load them at runtime by string address with
-per-owner reference counting. `AssetManager` is a static seam (author + build in the editor, then call
+them inside of the app (StreamingAssets), update them from a server (CDN), and load them at runtime by string
+address with per-owner reference counting. `AssetManager` is a static seam (author + build in the editor, then call
 one initialize at startup); an optional `ContentDeliveryRuntime` host adds the frame pump for deferred
 unload and the `Application.lowMemory` hook.
 
 ## Quick reference
 
 ```csharp
-// 1. Wire the remote content system once at app startup (before any load).
-RemoteBundleAssetSource source = await ContentDeliveryBootstrap.InitializeAsync(
-    remoteBaseUrl: "https://cdn.example.com/game");   // registers the primary IAssetSource
+// 1. Wire the content up once at app startup (before any load): the newest that the server has, or what the app has inside.
+ContentDeliveryInitResult start = await ContentDeliveryBootstrap.InitializeWithFallbackAsync(new RemoteContentConfig(
+    "https://cdn.example.com/game", ContentPlatform.ActivePlatformFolder(), catalogFileName: null));
 
 // 2. Load by address, ref-counted; release when done. All who ask for an address share one load.
 AsyncAssetLoadHandle<Texture2D> handle = AssetManager.LoadAssetAsync<Texture2D>("ui/hero");
@@ -28,7 +28,8 @@ var hero = await loader.InstantiateAsync<GameObject>("props/hero");   // never a
 | Async load / instantiate | `AssetManager` (static) → `AsyncAssetLoadHandle<T>` |
 | Owner-scoped loads | `AssetLoader : IDisposable` |
 | Sync catalog-driven load | `ContentCatalogService` (`Current`) |
-| Startup wiring | `ContentDeliveryBootstrap.InitializeAsync` |
+| Startup wiring | `ContentDeliveryBootstrap.InitializeWithFallbackAsync`, or `InitializeAsync` for the content the app was built with |
+| Where bundles lie on the device | in the app, or in `ContentPlatform.DownloadsFolder()`, which is not in the backup; `BundlePlaces` says which |
 | Scenes from bundles | `ContentSceneLoader.LoadSceneAsync` → `LoadedContentScene` |
 | Bundle-packed SpriteAtlases | `SpriteAtlasBinder.Enable()` (auto via bootstrap) |
 | Memory pressure / grace unload | `AssetManager.DeferredUnloadFrames`, `HandleLowMemory` + `ContentDeliveryRuntime` |
@@ -43,8 +44,9 @@ A group lists the assets the app asks for. What they need beside that (materials
 by the build itself: into the bundle that needs it, or into a shared bundle when two or more do. Every build
 writes a readable list of it, `ContentBuild/content-<platform>.txt`.
 
-The first publish with a version that does this must not reach the apps from before. MODULE.md says why, and which
-later changes need a new app (§2, "What needs a new app").
+A `Local` group ships inside of the app, a `Remote` one lies only on the server. Both are published, so both can change
+without an update of the app. The first publish with this version must not reach the apps from before. MODULE.md says
+why, and what else to know before a publish (§2, "What an app in the store gets").
 
 ## Dependencies
 
