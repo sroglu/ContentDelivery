@@ -79,7 +79,11 @@ namespace PFound.ContentDelivery
             foreach (string folder in FoldersOfEarlierVersions(persistentDataPath))
             {
                 if (!Directory.Exists(folder)) continue;
-                try { Directory.Delete(folder, true); }
+                try
+                {
+                    Directory.Delete(folder, true);
+                    Debug.Log($"[ContentDelivery] Deleted '{folder}'. Earlier versions of the library had their downloads there.");
+                }
                 catch (Exception e) { Debug.LogWarning($"[ContentDelivery] The downloads of an earlier version stay in '{folder}': {e.Message}"); }
             }
         }
