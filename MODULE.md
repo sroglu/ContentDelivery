@@ -521,7 +521,7 @@ type. When no other source has it either, `LoadFailed` and the log say what the 
 | An address is asked for as another type than it is loaded as | `null`, no reference, and an error in the log that names both types. A base type is fine |
 | A bundle fails after some of its dependencies were opened | They are given back |
 | A source cannot release an asset | An error in the log. The asset counts as released all the same, and the others are released too |
-| Unity cannot open the file of a bundle | An error with the name, the path and what became of the file. A download that is damaged or cannot be read is deleted, so the next request fetches it again. A file with the right bytes stays, and so does everything inside of the app. Such a file is tried again only when the log would tell it again (§7), because Unity writes an error of its own for each try. Until then every request gets the same error at once |
+| Unity cannot open the file of a bundle | An error with the name, the path and what became of the file. A download that is damaged or cannot be read is deleted, so the next request fetches it again. A file with the right bytes stays, and so does everything inside of the app. Such a file is tried again when a bundle was closed since, because one with the same name can have been in the way, or when the log would tell it again (§7). Until then every request gets the same error at once: Unity writes an error of its own for each try |
 
 **Never ask for a component.** A bundle finds an asset by its main type only, so `LoadAssetAsync<Transform>`
 returns nothing in a build, while the open project finds it. In the editor and in development builds this is an

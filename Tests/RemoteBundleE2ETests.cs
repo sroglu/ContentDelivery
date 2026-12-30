@@ -407,7 +407,7 @@ namespace PFound.ContentDelivery.Tests
 
         // Unity says no to a file that is right, because the same bundle is open already. A game asks again and again.
         [UnityTest]
-        public IEnumerator WhatUnityRefuses_IsTriedAgainOnlyAfterAPause() => UniTask.ToCoroutine(async () =>
+        public IEnumerator WhatUnityRefuses_IsTriedAgainAfterAPause_OrWhenABundleWasClosed() => UniTask.ToCoroutine(async () =>
         {
             string cache = FreshCache();
             var source = OpenSource(_catalog, new UnityWebRequestTransport(), cache);
@@ -427,9 +427,13 @@ namespace PFound.ContentDelivery.Tests
 
             await UniTask.WaitForSeconds(1.1f, ignoreTimeScale: true);
             Assert.AreEqual(refusal.Message, (await ErrorOf(source.LoadAsync<Material>(Address))).Message);
-            other.Unload(true);
             Assert.AreEqual(4, log.Texts.Count, "it was tried again and told again");
             StringAssert.EndsWith("(+20 since this was last said)", log.Texts[3].Split('\n')[0]);
+
+            other.Unload(true);
+            Assert.IsNotNull(await source.LoadAsync<Material>(Address), "the next pause has just begun, but nothing is in the way any more");
+            source.Release(Address);
+            AssertClosed(source, cache, _hash);
         });
 
         private static async UniTask<Exception> ErrorOf<T>(UniTask<T> load)
