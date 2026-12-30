@@ -31,8 +31,9 @@ namespace PFound.ContentDelivery.Core
         public TimeSpan IntegrityRetryBackoff = TimeSpan.FromSeconds(5); // fixed wait between integrity retries
 
         // Per-transfer stall watchdog: a single provision attempt for which no byte arrives within this window is
-        // cancelled and counted as a transient failure (then retried). A transport that is no IDownloadProgressTransport
-        // tells nothing before the end, so with it the whole attempt has to fit. Zero/negative disables the watchdog.
+        // cancelled and counted as a transient failure (then retried). When somebody else downloads the bundle just now,
+        // his bytes count. A transport that is no IDownloadProgressTransport tells nothing before the end, so with it the
+        // whole attempt has to fit. Zero/negative disables the watchdog.
         public TimeSpan StallTimeout = TimeSpan.Zero;
 
         // If > 0, a run without room for so much ends with a NotEnoughDiskCapacityException before downloading. For a
@@ -355,7 +356,7 @@ namespace PFound.ContentDelivery.Core
             {
                 lock (_items)
                 {
-                    // It was there already, or somebody else has brought it: then nothing was heard of its bytes.
+                    // Nothing was heard of its bytes when it was there already.
                     if (item.Bundle.SizeBytes > 0) Count(item, item.Bundle.SizeBytes);
                     item.Path = path;
                     _state.Completed++;

@@ -542,11 +542,11 @@ Both source files are wrapped in `#if PFOUND_BESTHTTP`. Assign `DefaultTransport
 `DownloadScheduler` and `BundleProvisioner` call the transport only on the thread of their caller, because
 `UnityWebRequest` works on Unity's main thread and nowhere else. Several downloads still run at once: a download is
 waiting, not work. One bundle has one download at a time, also when a preload and a load want it together: the second
-one waits, and then finds the file or gets the error of the first. Only when the first was cancelled, the second
-downloads it. The work on the downloaded bytes (hash check, LZMA decompression, writing the cache file) runs on
-worker threads, under a concurrency gate that doubles as a memory guard. Progress is told on the thread of the
-caller. WebGL has no worker threads, there the work runs on the main thread too. The Core layer is BCL-only and free
-of Unity types, so its logic is unit-testable off-engine.
+one waits, hears of the bytes too, and then finds the file or gets the error of the first. Only when the first was
+cancelled, the second downloads it. The work on the downloaded bytes (hash check, LZMA decompression, writing the
+cache file) runs on worker threads, under a concurrency gate that doubles as a memory guard. Progress is told on the
+thread of the caller. WebGL has no worker threads, there the work runs on the main thread too. The Core layer is
+BCL-only and free of Unity types, so its logic is unit-testable off-engine.
 
 ## Downstream Dependents
 
