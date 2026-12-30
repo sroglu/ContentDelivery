@@ -44,13 +44,18 @@ namespace PFound.ContentDelivery.Tests
         private string Server => new Uri(Path.Combine(_root, "server")).AbsoluteUri; // there is nothing in it
         private string CachedFile => Path.Combine(_root, "cache", Hash);
 
-        // All addresses lie in one bundle, which does not come: it is missing on the server, or the device has no room for it.
+        // All addresses need one bundle, which does not come: it is missing on the server, or the device has no room for it. Every
+        // second one lies in another bundle that needs it, like a place that needs the common pictures.
         // Without room each load fails at once, before the next one is asked for.
         private void RegisterSource(bool hasRoom)
         {
             var catalog = new Catalog(
-                new[] { new CatalogBundle { Name = "core", Hash = Hash, SizeBytes = 1000, Dependencies = Array.Empty<string>() } },
-                Addresses.Select(a => new CatalogAsset { Address = a, Bundle = "core", AssetName = a }).ToArray());
+                new[]
+                {
+                    new CatalogBundle { Name = "core", Hash = Hash, SizeBytes = 1000, Dependencies = Array.Empty<string>() },
+                    new CatalogBundle { Name = "yard", Hash = "fedcba9876543210", SizeBytes = 1000, Dependencies = new[] { "core" } },
+                },
+                Addresses.Select((a, i) => new CatalogAsset { Address = a, Bundle = i % 2 == 0 ? "core" : "yard", AssetName = a }).ToArray());
             AssetManager.RegisterSource(new RemoteBundleAssetSource(catalog, new UnityWebRequestTransport(), Path.Combine(_root, "cache"), Server,
                 diskSpace: new FakeDiskSpace { Free = hasRoom ? 1 << 30 : 10 }));
         }
