@@ -5,7 +5,7 @@ namespace PFound.ContentDelivery
 {
     /// <summary>
     /// Resolves an <see cref="AssetAddress"/> to an asset. Sources are tried in priority order;
-    /// returning null lets the next source try. Remote-bundle / CDN sources plug in here later.
+    /// returning null lets the next source try. An error ends the load, and all who wait for it get it.
     /// </summary>
     public interface IAssetSource
     {

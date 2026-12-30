@@ -382,6 +382,20 @@ namespace PFound.ContentDelivery.Tests
         }
 
         [Test]
+        public void AnErrorThatHasNothingToDoWithTheType_IsForAllWhoWait()
+        {
+            var slow = SlowSource(out var gate);
+            var first = AssetManager.LoadAssetAsync<Material>("a");
+            var waits = AssetManager.LoadAssetAsync<TestAsset>("a");
+
+            LogAssert.Expect(LogType.Error, new Regex("no network"));
+            gate.TrySetException(new System.InvalidOperationException("no network"));
+            Assert.AreEqual(AssetLoadingStatus.Failed, first.Status);
+            Assert.AreEqual(AssetLoadingStatus.Failed, waits.Status);
+            Assert.AreEqual(1, slow.LoadCalls, "a second try would take as long and bring the same");
+        }
+
+        [Test]
         public void AMissIsOneLoadForAllWhoWait()
         {
             var slow = SlowSource(out var gate);

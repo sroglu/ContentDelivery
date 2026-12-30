@@ -12,8 +12,8 @@ namespace PFound.ContentDelivery
     /// provisions the owning bundle and its dependency closure (what the app has inside is opened there, the rest goes
     /// download → hash-verify → disk-cache via <see cref="BundleProvisioner"/>), loads the bundles ref-counted, and pulls
     /// the asset out by its in-bundle name. An address unknown to the catalog returns null so a lower-priority source (e.g.
-    /// <see cref="ResourcesAssetSource"/>) can still serve it. A bundle present but missing the asset is
-    /// treated as a miss — the closure is released and not pinned. Main-thread only.
+    /// <see cref="ResourcesAssetSource"/>) can still serve it. One that the catalog knows and its bundle does not hold, or
+    /// holds as another type, is an error that says so. Main-thread only.
     /// </summary>
     public sealed class RemoteBundleAssetSource : IClosableAssetSource, IBundleMemorySource
     {
@@ -63,19 +63,17 @@ namespace PFound.ContentDelivery
             using var work = _work.Begin();
 
             var open = await _registry.AcquireClosureAsync(_catalog.GetBundleClosure(entry.Bundle));
-            T asset = null;
             try
             {
-                asset = await LoadFromBundle<T>(open.Primary, entry.AssetName);
+                var asset = await LoadFromBundle<T>(open.Primary, entry);
+                Hold(address, open);
+                return asset;
             }
-            finally
+            catch
             {
-                // Missing inside the bundle, or an error: don't keep the closure resident for a load that yielded
-                // nothing. A miss stays retryable.
-                if (asset == null) _registry.ReleaseClosure(open);
+                _registry.ReleaseClosure(open); // nobody holds anything out of it
+                throw;
             }
-            if (asset != null) Hold(address, open);
-            return asset;
         }
 
         private void Hold(AssetAddress address, LoadedBundleRegistry.OpenClosure open)
@@ -92,25 +90,27 @@ namespace PFound.ContentDelivery
         public IReadOnlyList<BundleMemoryRow> SnapshotBundleRows() => _registry.SnapshotMemoryRows();
 
         /// <summary>
-        /// Loads the named asset from a bundle, resolving a sub-asset selector. An in-bundle name of the form
+        /// Loads what an entry of the catalog names from its bundle, resolving a sub-asset selector. An in-bundle name of the form
         /// <c>main[sub]</c> pulls <c>sub</c> out of the composite asset <c>main</c> (sprite-in-atlas, mesh-in-fbx)
         /// via <see cref="AssetBundle.LoadAssetWithSubAssetsAsync"/>; a plain name is a direct load.
         /// </summary>
-        private static async UniTask<T> LoadFromBundle<T>(AssetBundle bundle, string assetName) where T : Object
+        private static async UniTask<T> LoadFromBundle<T>(AssetBundle bundle, CatalogAsset entry) where T : Object
         {
-            AssertNoComponent<T>(assetName);
-            if (ContentCatalogIndex.TrySplitSubAsset(assetName, out string mainName, out string subName))
+            AssertNoComponent<T>(entry.AssetName);
+            if (ContentCatalogIndex.TrySplitSubAsset(entry.AssetName, out string mainName, out string subName))
             {
                 var subRequest = bundle.LoadAssetWithSubAssetsAsync<T>(mainName);
                 await subRequest.ToUniTask();
                 foreach (var obj in subRequest.allAssets)
                     if (obj is T typed && obj.name == subName) return typed;
-                return null;
             }
-
-            var request = bundle.LoadAssetAsync<T>(assetName);
-            await request.ToUniTask();
-            return request.asset as T;
+            else
+            {
+                var request = bundle.LoadAssetAsync<T>(mainName);
+                await request.ToUniTask();
+                if (request.asset is T asset) return asset;
+            }
+            throw new AssetNotInBundleException(bundle, entry.Bundle, mainName, subName, typeof(T));
         }
 
         // A bundle knows an asset by its main type. Asked for a component of a prefab (Transform, Animator, …) it returns
