@@ -267,7 +267,8 @@ immediate-unload use (the default) needs nothing. `ContentCatalogService`-only a
 Create the ScriptableObjects (both under the `PFound/Content Delivery/` create menu; place them
 anywhere under `Assets` — the pipeline finds them via `AssetDatabase`):
 
-- **`AssetGroup`** — one per logical bundle. Set `BundleName` (defaults to the asset file name),
+- **`AssetGroup`** — one per logical bundle. Set `BundleName` (defaults to the asset file name; two groups with the
+  same one stop the build),
   `Distribution` (`Local`/`Remote`), `Packing` (`PackTogether`/`PackSeparately`), `Phase`, an optional
   content-`Pack` id, `ExcludeInProduction`, and the `Entries` (each an asset + stable `Address` +
   free-form `Labels`).
@@ -363,7 +364,8 @@ hotel answers every question with a page of its own, also in JSON. A damaged dow
 kept. The copy in the cache only saves a download, and it gets its name when all of it is written. A damaged copy is
 fetched again in the same start, and when the new one cannot be written (a full disk), the catalog opens all the
 same. Both are a warning. A damaged catalog inside of the app counts as "not there". Every miss inside of the app is
-a warning with the path.
+a warning with the path. The build opens its own catalog like that too, before it replaces the last one: a catalog that
+no app would take stops the build.
 
 Cache path lives in `ContentDeliveryPaths` (`DefaultCacheDirectory` =
 `persistentDataPath/PFoundContent/cache`). (The old `CatalogFileName = "catalog.json"` const was removed

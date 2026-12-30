@@ -137,7 +137,7 @@ namespace PFound.ContentDelivery.Editor
         /// Makes the folder in which the pipeline has put the Local bundles the package inside of the app: the bundles of
         /// this build that ship, the single binary .lzma catalog, its pointer, and nothing else. Online, the same catalog
         /// also goes into the publish/CDN dir. A bundle that ships and is not there stops the build, before anything of the
-        /// last one is deleted: otherwise only the app would miss it.
+        /// last one is deleted: otherwise only the app would miss it. So does a catalog that no app would take from the server.
         /// </summary>
         internal static void StagePackage(ContentBuildReport report, Catalog catalog, CatalogEditorConfig config)
         {
@@ -166,6 +166,9 @@ namespace PFound.ContentDelivery.Editor
                 else if (!File.Exists(inside)) throw new FileNotFoundException($"The Local bundle '{entry.Name}' is not inside of the app: '{inside}'.", inside);
                 package.Add(entry.Hash);
             }
+
+            // Opened as an app opens it. An app only says in its log that a catalog is wrong, and goes on with the one inside of it.
+            CatalogCodec.DecodeChecked(stored, catalogFileName, new XxHash3ContentHasher(), CatalogJson.ParseUtf8);
 
             // Bundles and catalogs are named after their content, so a build does not overwrite the files of the one before.
             // Left here, all of them would be shipped with the app, for nobody.

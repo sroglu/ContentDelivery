@@ -57,6 +57,7 @@ namespace PFound.ContentDelivery.Editor
         /// LZMA is effective) then LZMA-compresses each — smaller downloads than Unity's LZ4; the runtime
         /// decompresses. <c>None</c> keeps Unity's LZ4 chunk compression and stores the bundle as-is.
         /// </param>
+        /// <exception cref="ContentDeliveryException">Two bundles would have the same name, or Unity cannot build them.</exception>
         public static ContentBuildReport Build(
             IReadOnlyList<AssetGroup> groups, string outputDirectory, BuildTarget target,
             Core.IContentHasher hasher = null, Core.BundleCompression compression = Core.BundleCompression.Lzma)
@@ -170,13 +171,13 @@ namespace PFound.ContentDelivery.Editor
             List<CatalogBuilder.AddressRecord> addresses, Dictionary<string, bool> bundleLocal,
             Dictionary<string, List<string>> packMembers)
         {
+            // By bundle name. "Forest" and "forest" are the same file on many disks.
+            var groupOf = new Dictionary<string, AssetGroup>(System.StringComparer.OrdinalIgnoreCase);
             foreach (var group in groups)
             {
                 if (group == null || group.Entries == null) continue;
                 string groupBundle = group.ResolveBundleName();
                 int phase = (int)group.Phase;
-                bool local = group.Distribution == DistributionMode.Local;
-                string pack = group.Pack;
 
                 if (group.Packing == BundlePackingMode.PackSeparately)
                 {
@@ -184,15 +185,8 @@ namespace PFound.ContentDelivery.Editor
                     {
                         if (!TryGetAssetPath(e, out string path)) continue;
                         string bundleName = PerAssetBundleName(groupBundle, e.Address);
-                        builds.Add(new AssetBundleBuild
-                        {
-                            assetBundleName = bundleName,
-                            assetNames = new[] { path },
-                            addressableNames = new[] { e.Address },
-                        });
                         addresses.Add(new CatalogBuilder.AddressRecord { Address = e.Address, Bundle = bundleName, Phase = phase, Labels = e.Labels?.ToArray() });
-                        bundleLocal[bundleName] = local;
-                        AddToPack(packMembers, pack, bundleName);
+                        AddBundle(bundleName, new[] { path }, new[] { e.Address });
                     }
                     continue;
                 }
@@ -207,17 +201,25 @@ namespace PFound.ContentDelivery.Editor
                     names.Add(e.Address);
                     addresses.Add(new CatalogBuilder.AddressRecord { Address = e.Address, Bundle = groupBundle, Phase = phase, Labels = e.Labels?.ToArray() });
                 }
-                if (paths.Count == 0) continue;
-                builds.Add(new AssetBundleBuild
+                if (paths.Count > 0) AddBundle(groupBundle, paths.ToArray(), names.ToArray());
+
+                // Unity would make one bundle of two with the same name. Only one of the two groups could then say whether it ships
+                // with the app, and the catalog would name one bundle less than its hash is made of.
+                void AddBundle(string name, string[] assets, string[] theirAddresses)
                 {
-                    assetBundleName = groupBundle,
-                    assetNames = paths.ToArray(),
-                    addressableNames = names.ToArray(),
-                });
-                bundleLocal[groupBundle] = local;
-                AddToPack(packMembers, pack, groupBundle);
+                    if (groupOf.TryGetValue(name, out AssetGroup other))
+                        throw new ContentDeliveryException(
+                            $"Two bundles would have the name '{name}': {Title(other)} and {Title(group)}. " +
+                            (other == group ? "Give one of the two assets another address." : "Give one of the two groups another bundle name."));
+                    groupOf.Add(name, group);
+                    builds.Add(new AssetBundleBuild { assetBundleName = name, assetNames = assets, addressableNames = theirAddresses });
+                    bundleLocal[name] = group.Distribution == DistributionMode.Local;
+                    AddToPack(packMembers, group.Pack, name);
+                }
             }
         }
+
+        private static string Title(AssetGroup group) => $"one of the group '{group.name}' ({AssetDatabase.GetAssetPath(group)})";
 
         // Registers a produced bundle as a member of its group's pack (no-op when the group has no pack; deduped).
         private static void AddToPack(Dictionary<string, List<string>> packMembers, string pack, string bundleName)

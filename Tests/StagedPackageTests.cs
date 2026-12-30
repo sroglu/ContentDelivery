@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using NUnit.Framework;
@@ -18,6 +19,7 @@ namespace PFound.ContentDelivery.Tests
     {
         private const string Pointer = AssetBundleLayout.EmbeddedCatalogPointerFileName;
 
+        private readonly List<AssetGroup> _groups = new List<AssetGroup>();
         private string _root, _inside, _publish;
         private CatalogEditorConfig _config;
 
@@ -44,6 +46,12 @@ namespace PFound.ContentDelivery.Tests
         {
             Object.DestroyImmediate(_config);
             Directory.Delete(_root, true);
+            foreach (var group in _groups)
+            {
+                AssetDatabase.DeleteAsset(PathOf(group.Entries[0].Address));
+                Object.DestroyImmediate(group);
+            }
+            _groups.Clear();
         }
 
         private static string[] FilesIn(string folder) =>
@@ -122,33 +130,63 @@ namespace PFound.ContentDelivery.Tests
         }
 
         [Test]
+        public void CatalogThatNoAppWouldTake_StopsTheBuild()
+        {
+            File.WriteAllText(Path.Combine(_publish, "remote"), "remote");
+            var catalog = new Catalog(
+                new[] { new CatalogBundle { Name = "b", Hash = "remote" } }, Array.Empty<CatalogAsset>(), contentHash: "of_other_bundles");
+
+            var stop = Assert.Throws<ContentDeliveryException>(() => CatalogEditorBuildRunner.StagePackage(
+                Report(new BundleReportEntry { Name = "b", Hash = "remote" }), catalog, _config));
+            StringAssert.Contains("other bundles", stop.Message);
+            CollectionAssert.IsSubsetOf(new[] { "bundle_of_before", "catalog_of_before.lzma", Pointer }, FilesIn(_inside), "the last build still opens");
+            Assert.AreEqual("before", File.ReadAllText(Path.Combine(_inside, Pointer)));
+            CollectionAssert.AreEqual(new[] { "remote" }, FilesIn(_publish), "and no pointer names this one for the apps");
+        }
+
+        [Test]
         public void ABuild_GoesWhereTheAppReads_AndSaysHowLargeAndHowGenuineItIs()
         {
-            const string path = "Assets/__pf_cd_staged_text.txt";
-            var group = ScriptableObject.CreateInstance<AssetGroup>();
-            try
-            {
-                File.WriteAllText(path, "content");
-                AssetDatabase.ImportAsset(path);
-                group.BundleName = "pf_cd_staged";
-                group.Distribution = DistributionMode.Remote; // a Local one would go into the real folder of this project
-                group.Entries.Add(new AssetEntry { Asset = AssetDatabase.LoadAssetAtPath<TextAsset>(path), Address = "text" });
+            var report = BundleBuildPipeline.Build(new[] { TextGroup("pf_cd_staged", "text") }, Path.Combine(_root, "build"));
+            Assert.AreEqual(ContentPlatform.GetEmbeddedAssetBundlePath(), report.StreamingAssetsDirectory);
+            CollectionAssert.AreEqual(new[] { report.Bundles.Single().Hash }, FilesIn(report.PublishDirectory));
 
-                var report = BundleBuildPipeline.Build(new[] { group }, Path.Combine(_root, "build"));
-                Assert.AreEqual(ContentPlatform.GetEmbeddedAssetBundlePath(), report.StreamingAssetsDirectory);
-                CollectionAssert.AreEqual(new[] { report.Bundles.Single().Hash }, FilesIn(report.PublishDirectory));
-
-                var catalog = CatalogJson.Parse(report.CatalogJson);
-                var bundle = catalog.AllBundles.Single();
-                Assert.AreEqual(new FileInfo(Path.Combine(report.PublishDirectory, bundle.Hash)).Length, bundle.SizeBytes, "what a download of it brings");
-                Assert.AreEqual(Catalog.ComputeContentHash(new[] { bundle.Hash }, new XxHash3ContentHasher()), catalog.ContentHash, "what the app compares");
-            }
-            finally
-            {
-                Object.DestroyImmediate(group);
-                AssetDatabase.DeleteAsset(path);
-            }
+            var catalog = CatalogJson.Parse(report.CatalogJson);
+            var bundle = catalog.AllBundles.Single();
+            Assert.AreEqual(new FileInfo(Path.Combine(report.PublishDirectory, bundle.Hash)).Length, bundle.SizeBytes, "what a download of it brings");
+            Assert.AreEqual(Catalog.ComputeContentHash(new[] { bundle.Hash }, new XxHash3ContentHasher()), catalog.ContentHash, "what the app compares");
         }
+
+        [TestCase("pf_cd_same", "pf_cd_same")]
+        [TestCase("pf_cd_same", "PF_CD_Same", Description = "the same file on many disks")]
+        [TestCase("", "", Description = "both have the name that the create menu gives")]
+        public void TwoGroupsWithOneName_StopTheBuild(string first, string second)
+        {
+            var groups = new[] { TextGroup(first, "one"), TextGroup(second, "two") };
+            string output = Path.Combine(_root, "build");
+
+            string stop = Assert.Throws<ContentDeliveryException>(() => BundleBuildPipeline.Build(groups, output)).Message;
+            StringAssert.Contains("Two bundles would have the name", stop);
+            StringAssert.Contains("another bundle name", stop, "it says what to do");
+            Assert.IsFalse(Directory.Exists(Path.Combine(output, "publish")), "nothing is there for an upload");
+        }
+
+        // Remote, because a Local bundle would go into the real folder of this project.
+        private AssetGroup TextGroup(string bundleName, string address)
+        {
+            string path = PathOf(address);
+            File.WriteAllText(path, address);
+            AssetDatabase.ImportAsset(path);
+            var group = ScriptableObject.CreateInstance<AssetGroup>();
+            group.name = "AssetGroup";
+            group.BundleName = bundleName;
+            group.Distribution = DistributionMode.Remote;
+            group.Entries.Add(new AssetEntry { Asset = AssetDatabase.LoadAssetAtPath<TextAsset>(path), Address = address });
+            _groups.Add(group);
+            return group;
+        }
+
+        private static string PathOf(string address) => "Assets/__pf_cd_staged_" + address + ".txt";
 
         [Test]
         public void ConfigUnloadedByTheBundleBuild_IsTakenFromItsFileAgain()
