@@ -107,7 +107,12 @@ namespace PFound.ContentDelivery.Core
 
         /// <summary>
         /// The content that this session takes or has taken, by the file name of its catalog. It can change until
-        /// <see cref="Begin"/>, and with <see cref="Fails"/>. Null when there is none at all, in an app without content inside.
+        /// <see cref="Begin"/>, and with <see cref="Fails"/>.
+        /// <para>
+        /// Null when there is none at all, in an app without content inside. Such an app has to be ready for that in every start,
+        /// also after <see cref="Begin"/>: when the only content that it had is bad, it has none until the owner publishes
+        /// another one.
+        /// </para>
         /// </summary>
         public string Chosen => !_chosen.IsNone ? _chosen.Catalog : _note.CatalogInTheApp.Length > 0 ? _note.CatalogInTheApp : null;
 

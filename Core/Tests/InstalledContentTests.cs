@@ -1313,6 +1313,22 @@ namespace PFound.ContentDelivery.Core.Tests
             session.Fails(fileWasDamaged: false);
             Assert(session.Chosen == null, "there is no other one behind it in this session");
             AssertEqual(first.Name, tablet.Open().Chosen, "the next start has the last one that has worked");
+
+            // The very first content does not get to its first screen, twice. The rule is the same, although there is no other one.
+            tablet = new Tablet();
+            tablet.InTheApp = tablet.Make("", new CatalogBundle[0]);
+            first = tablet.Make(4);
+            for (int start = 1; start <= 2; start++) AssertEqual(first.Name, tablet.Start(first).Chosen, "start " + start);
+            for (int start = 3; start <= 4; start++)
+            {
+                session = tablet.Open();
+                AssertEqual(ContentVerdict.KnownAsBad, session.Judge(first.Name), "start " + start);
+                Assert(session.Begin() == null, "nothing to take, start " + start);
+                session.Works();
+                session.Sweep();
+            }
+            second = tablet.Make(5);
+            AssertEqual(second.Name, tablet.Start(second).Chosen, "until the owner publishes the next one");
         }
 
         // ---- the promises ------------------------------------------------------------------------
