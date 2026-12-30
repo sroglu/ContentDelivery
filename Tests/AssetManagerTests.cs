@@ -88,6 +88,13 @@ namespace PFound.ContentDelivery.Tests
             Assert.IsTrue(rethrew, "a pipeline error surfaces when the handle is awaited for its value");
         });
 
+        [Test]
+        public void NoSourceAtAll_IsRefusedAtOnce()
+        {
+            Assert.Throws<System.ArgumentNullException>(() => AssetManager.RegisterSource(null));
+            Assert.Throws<System.ArgumentNullException>(() => AssetManager.RegisterSource(null, AssetSourcePlace.Override));
+        }
+
         [UnityTest]
         public IEnumerator SourceRegisteredDuringALoad_IsNotAskedToRelease() => UniTask.ToCoroutine(async () =>
         {

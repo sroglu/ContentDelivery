@@ -73,7 +73,8 @@ namespace PFound.ContentDelivery
         /// <summary>Registers a source for <paramref name="place"/> in the line.</summary>
         public static void RegisterSource(IAssetSource source, AssetSourcePlace place)
         {
-            if (source != null) s_sources.Add(source, (int)place);
+            if (source == null) throw new System.ArgumentNullException(nameof(source));
+            s_sources.Add(source, (int)place);
         }
 
         /// <summary>Removes a previously-registered source (e.g. the editor fast-path source when toggled off).
@@ -220,8 +221,8 @@ namespace PFound.ContentDelivery
             new SharedLoads<AssetAddress, AssetOwner, LoadedAsset>(Release, OnUnused, OnOvertaken);
 
         // The source of an asset that nobody holds any more frees the backing resources (ref-counted bundle closure, etc.).
-        // When it cannot, that is said here: at the end of a load nobody else would hear of it, and in a Dispose the assets
-        // after this one would not be released any more.
+        // When it cannot, the error goes no further than the log. At the end of a load nobody waits for this, so let through it
+        // would be lost, and in a Dispose the assets after this one would not be released any more.
         private static void Release(AssetAddress address, LoadedAsset loaded)
         {
             try
