@@ -361,6 +361,35 @@ namespace PFound.ContentDelivery.Tests
             CollectionAssert.IsEmpty(ReplacedOnes());
         });
 
+        public enum Trouble { BrokenServer, DamagedFile }
+
+        // The bundle fails when the change has begun already. Nobody needs it any more, so no picture has a line in the log.
+        [UnityTest]
+        public IEnumerator ABundleThatFailsDuringAChange_IsNoNews([Values] Trouble trouble) => UniTask.ToCoroutine(async () =>
+        {
+            string cache = FreshCache();
+            var server = new SlowServer { IsBroken = true };
+            if (trouble == Trouble.DamagedFile)
+            {
+                await Open(_red, cache).PreloadAsync(AssetPhase.Deferred);
+                File.WriteAllText(Path.Combine(cache, Path.GetFileName(_red.FileOf("core"))), "damaged");
+            }
+            var red = Open(_red, cache, server);
+            AssetManager.RegisterSource(red);
+            var told = new HeardFailures();
+            using var log = new HeardInTheLog();
+            var loads = Enumerable.Range(0, 20).Select(i => Ask(Pictures[i % Pictures.Length])).ToArray();
+            Assert.AreEqual(trouble == Trouble.BrokenServer ? 3 : 0, server.Asked, "the last attempt, or the file is there");
+
+            var change = AssetManager.ReplaceSourceAsync(red, Open(_blue));
+            server.Answer();
+            await change;
+            foreach (var load in loads) Assert.AreEqual(Color.blue, ColorOf(await load));
+            CollectionAssert.IsEmpty(told);
+            CollectionAssert.IsEmpty(log.Texts.Where(text => text.Contains("[ContentDelivery]")));
+            if (trouble == Trouble.DamagedFile) Assert.IsNotEmpty(log.Texts, "Unity itself has refused the file");
+        });
+
         // How a game uses it: it hears of the first failure and goes on with other content.
         [UnityTest]
         public IEnumerator TheFirstFailureStartsTheChange_WhoStillWaitsGetsTheNextContent() => UniTask.ToCoroutine(async () =>
