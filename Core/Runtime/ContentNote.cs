@@ -194,6 +194,9 @@ namespace PFound.ContentDelivery.Core
 
         public NoteFile(IDownloadsFolder folder) { _folder = folder; }
 
+        /// <summary>The note that was read last was written for another version of the app.</summary>
+        public bool IsOfAnotherVersion { get; private set; }
+
         /// <summary>
         /// The note of the last start. An empty one when there is none or a damaged one, and when it was written for another
         /// version of the app or with another catalog in it: after an update from the store the content of the app wins.
@@ -206,12 +209,15 @@ namespace PFound.ContentDelivery.Core
             _isUnfinished = !isThere && TryRead(UnfinishedFile.NameOf(FileName), out text);
 
             ContentNote note = isThere || _isUnfinished ? ContentNote.FromText(text) : new ContentNote(appVersion, catalogInTheApp);
-            if (note.AppVersion != appVersion || note.CatalogInTheApp != catalogInTheApp)
+            IsOfAnotherVersion = note.AppVersion != appVersion;
+            if (IsOfAnotherVersion || note.CatalogInTheApp != catalogInTheApp)
             {
                 note = new ContentNote(appVersion, catalogInTheApp);
                 _isUnfinished = false; // not worth keeping
             }
-            _onDisk = note.ToText(); // an old note is as good as an empty one, so it does not have to be replaced
+            // An old note is as good as an empty one, so it does not have to be replaced. Only one of another version does, or every
+            // later start would take itself for the first one of this version.
+            _onDisk = IsOfAnotherVersion ? NotKnown : note.ToText();
             return note;
         }
 

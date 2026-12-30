@@ -58,6 +58,7 @@ namespace PFound.ContentDelivery.Core.Tests
                 Run("EnsureBundle: a line that breaks in the middle, once and always", () => Ensure_LineBreaks(temp));
                 Run("EnsureBundle: wrong bytes, once and always", () => Ensure_WrongBytes(temp));
                 Run("EnsureBundle: no room is told before the download, or as soon as the disk is full, and not tried again", () => Ensure_NoRoom(temp));
+                Run("EnsureBundle: while something is in the way nobody is asked for a bundle", () => Ensure_Obstacle(temp));
                 Run("EnsureBundle: the right bytes that are no archive are damaged, and neither too large nor worth a second attempt", () => Ensure_NoArchive(temp));
                 Run("EnsureBundle: cancelled in the middle, it has stopped and leaves nothing", () => Ensure_CancelledInTheMiddle(temp));
                 Run("EnsureBundle: what an earlier run has left is deleted and never used", () => Ensure_Leftovers(temp));
@@ -1932,6 +1933,24 @@ namespace PFound.ContentDelivery.Core.Tests
                 AssertEqual(5, server.Calls, "three attempts, then one with wrong bytes and one with right ones");
                 AssertEqual(500, File.ReadAllBytes(path).Length, "they are complete");
                 AssertEqual(Path.GetFileName(path), FilesIn(dir), "nothing else is there");
+            }
+        }
+
+        private static void Ensure_Obstacle(string root)
+        {
+            foreach (int i in new[] { 0, 1 })
+            {
+                var server = new FakeTransport();
+                var bundle = PublishBothKinds(server)[i];
+                Exception obstacle = new ContentDeliveryException("not now", retryable: false);
+                var provisioner = new BundleProvisioner(server, new BundlePlaces(Fresh(root)), "https://cdn/", findObstacle: () => obstacle);
+                AssertEqual("not now", Catch<ContentDeliveryException>(() => Wait(provisioner.EnsureBundleAsync(bundle)), "something is in the way").Message, "it says what");
+                AssertEqual(0, server.Calls, "nobody is asked");
+
+                obstacle = null;
+                string path = Wait(provisioner.EnsureBundleAsync(bundle));
+                obstacle = new ContentDeliveryException("not now", retryable: false);
+                AssertEqual(path, Wait(provisioner.EnsureBundleAsync(bundle)), "what is here needs no download");
             }
         }
 

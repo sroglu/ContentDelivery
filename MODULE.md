@@ -562,7 +562,8 @@ await session.UseContentOfTheAppAsync();        // it does not. Behind the loadi
 `OpenAsync` looks what this device has: the content inside of the app, and what has come from the server before.
 `UpdateAsync` asks the server and loads what is missing. The server has 5 seconds to name a content (`AnswerLimit`), and the
 app waits 15 seconds in all (`TotalLimit`). `Use` takes the newest content that is whole. The session stays with it, and what
-comes later is for the next start. The two that wait only throw when they are cancelled.
+comes later is for the next start. The two that wait only throw when they are cancelled. The token given to `UpdateAsync` is
+for this call: what still comes quietly after it ends with `CloseAsync` or with the app, in the editor when Play is stopped.
 
 | What happens | `outcome.Result` | What the app opens with |
 | --- | --- | --- |
@@ -579,8 +580,9 @@ comes later is for the next start. The two that wait only throw when they are ca
 
 A file gets five attempts, and two when its bytes are wrong. An attempt is over when no byte has arrived for 10 seconds.
 Before each one the session looks whether the device is still on its Wi-Fi. The bar goes from 0 to 1 by the bytes and never
-back. It stands still while only the server is asked. In the address `{PROJECT}` (the name of the product),
-`{persistentDataPath}` and `{streamingAssetsPath}` are replaced.
+back. It stands still while only the server is asked. An error that the bar itself throws is in the log once, and the loading
+goes on without the bar. In the address `{PROJECT}` (the name of the product), `{persistentDataPath}` and
+`{streamingAssetsPath}` are replaced.
 
 **New content has to show that it works.** With a mistake in it the first screen may not open, or the app even ends, and the
 player cannot repair that. So a start with content from the server counts against it until the app says `Works()`:
@@ -598,12 +600,19 @@ player cannot repair that. So a start with content from the server counts agains
   first start has no content yet (`HasContent`): then `UpdateAsync` waits for all of it, however long that takes, and when it
   fails `Use` returns false and the log says why. Show a page that says so, and call `UpdateAsync` again.
 
-`Works()` also deletes the downloads that no start needs any more, but only when the server has answered in this session: a
-part of what it wants can have come in an earlier one. What the device knows about its contents stands in a small file among
-the downloads, `installed-content.txt`. A start without news does not write it. With a download that has worked before, an
-empty file `installed-content.begun` lies beside it from `Use` to `Works`.
+**Without `MayUseMobileData` nothing comes over mobile data**, also no bundle that somebody needs while the app runs. That
+happens when a file of the content in use was damaged: its load fails until the device is on Wi-Fi again, so the game gives
+the content up, and a next start on Wi-Fi loads that file.
 
-An app has one session at a time. `CloseAsync` ends it, for an app that begins anew without ending.
+`Works()` also deletes the downloads that no start needs any more, but only when the server has answered in this session: a
+part of what it wants can have come in an earlier one. The first start of another version of the app does not wait for an
+answer. No start of that version has loaded anything yet, and the server says 404 until somebody publishes for it. What the
+device knows about its contents stands in a small file among the downloads, `installed-content.txt`. A start without news
+does not write it, only the first one of another version of the app does. With a download that has worked before, an empty
+file `installed-content.begun` lies beside it from `Use` to `Works`.
+
+An app has one session at a time, because both would write that file. A second `OpenAsync` throws an
+`InvalidOperationException` until `CloseAsync` has ended the first one. That is for an app that begins anew without ending.
 
 **The older ways to start** know nothing of all this. A new content is in use as soon as its catalog is here, its bundles come
 when somebody needs them, and the next start takes it again, also when it is broken. Both ways register a
@@ -901,10 +910,10 @@ Both source files are wrapped in `#if PFOUND_BESTHTTP`. Assign `DefaultTransport
 waiting, not work. One bundle has one download at a time, also when a preload and a load want it together: the second
 one waits, hears of the bytes too, and then finds the file or gets the error of the first. Only when the first was
 cancelled, the second downloads it. The work on the downloaded bytes (hash check, LZMA decompression, writing the
-cache file) runs on worker threads, under a concurrency gate that doubles as a memory guard, and so does the comparison of
-all files after a start that did not end well. Progress is told on the thread of the caller. WebGL has no worker
-threads, there the work runs on the main thread too. The Core layer is BCL-only and free of Unity types, so its logic is
-unit-testable off-engine.
+cache file) runs on worker threads, under a concurrency gate that doubles as a memory guard, and so does the
+comparison of all files after a start that did not end well, when the app opens and once more when a missing file is
+loaded. Progress is told on the thread of the caller. WebGL has no worker threads, there the work runs on the main
+thread too. The Core layer is BCL-only and free of Unity types, so its logic is unit-testable off-engine.
 
 ## Downstream Dependents
 

@@ -38,14 +38,17 @@ namespace PFound.ContentDelivery
         /// <param name="baseUrl">The folder of the bundles on the server; empty = there is no server.</param>
         /// <param name="hasher">Content hasher; null = xxHash3. MUST match the hasher the catalog was built with.</param>
         /// <param name="diskSpace">Says how much room there is for downloads; null = the device is asked.</param>
+        /// <param name="findObstacle">
+        /// Says why nothing may be downloaded just now, see <see cref="BundleProvisioner"/>; null = nothing is ever in the way.
+        /// </param>
         public RemoteBundleAssetSource(
             Catalog catalog, IDownloadTransport transport, BundlePlaces places, string baseUrl,
-            IContentHasher hasher = null, IDiskSpace diskSpace = null)
+            IContentHasher hasher = null, IDiskSpace diskSpace = null, System.Func<System.Exception> findObstacle = null)
         {
             _catalog = catalog;
             _provisioner = new BundleProvisioner(
                 transport, places, baseUrl,
-                hasher: hasher ?? new XxHash3ContentHasher(), diskSpace: diskSpace ?? new DeviceDiskSpace());
+                hasher: hasher ?? new XxHash3ContentHasher(), diskSpace: diskSpace ?? new DeviceDiskSpace(), findObstacle: findObstacle);
             _registry = new LoadedBundleRegistry(_provisioner, _work.Closing);
         }
 

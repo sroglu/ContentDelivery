@@ -357,6 +357,9 @@ namespace PFound.ContentDelivery.Core.Tests
             return starts;
         }
 
+        private static IReadOnlyList<CatalogBundle> MissingBundles(this InstalledContent session, string catalog, Catalog opened) =>
+            session.MissingBundlesAsync(catalog, opened).GetAwaiter().GetResult();
+
         private static string Missing(InstalledContent session, Content content) =>
             string.Join(" ", session.MissingBundles(content.Name, content.Catalog).Select(bundle => bundle.Name));
 
@@ -517,6 +520,7 @@ namespace PFound.ContentDelivery.Core.Tests
             InstalledContent session = tablet.Open();
             AssertEqual(tablet.InTheApp.Name, session.Chosen, "there is only this one");
             Assert(session.IsContentOfTheApp && !session.IsOnTrial, "and it does not have to show that it works");
+            Assert(!session.IsFirstStartOfThisVersion, "nobody knows that: a start without news writes nothing");
             Assert(session.ChosenDownload == null, "the app has its catalog already");
             AssertEqual(tablet.InTheApp.Name, session.Begin(), "taken");
             session.Works();
@@ -541,6 +545,7 @@ namespace PFound.ContentDelivery.Core.Tests
                 else tablet.InTheApp = tablet.Make("catalog_camp_v1.0_b3_prod_ff.lzma", new[] { Bundle("forest"), Bundle("lake5") });
                 session = tablet.Open();
                 Assert(session.IsContentOfTheApp, "the content of the new app wins");
+                AssertEqual(isNewVersion, session.IsFirstStartOfThisVersion, "with the same version an earlier start can have loaded something for it");
                 if (!isNewVersion)
                 {
                     AssertEqual(ContentVerdict.Load, session.Judge(broken.Name), "nothing is known as bad any more");
@@ -552,6 +557,7 @@ namespace PFound.ContentDelivery.Core.Tests
                 session.Sweep();
                 AssertFiles(tablet, isNewVersion ? new[] { NoteFile.FileName } : new[] { NoteFile.FileName, broken.Name },
                     "the old contents go, and the lake that is in the app now");
+                Assert(!tablet.Open().IsFirstStartOfThisVersion, "the second one is not the first, though nothing was new");
             }
         }
 
@@ -1717,7 +1723,7 @@ namespace PFound.ContentDelivery.Core.Tests
                 // Nobody needs it when it was written for another app.
                 tablet.AppVersion = "1.1";
                 tablet.StartThatWorks(tablet.InTheApp);
-                AssertFiles(tablet, isDamaged ? new[] { NoteFile.FileName } : new string[0], "after an update, damaged: " + isDamaged);
+                AssertFiles(tablet, new[] { NoteFile.FileName }, "after an update there is a new one, damaged: " + isDamaged);
             }
         }
 
@@ -1913,9 +1919,15 @@ namespace PFound.ContentDelivery.Core.Tests
             AssertEqual(second.Name, session.Chosen, "taken like in every app");
             session.Fails(fileWasDamaged: false);
             Assert(session.Chosen == null, "there is no other one behind it in this session");
+            session.Works(); // the first screen has come after all
+            session.Sweep();
+            AssertFiles(tablet, new[] { NoteFile.FileName, first.Name, second.Name, HashOf("forest"), HashOf("lake4"), HashOf("lake5") },
+                "so the app goes on with it and needs its files");
             AssertEqual(first.Name, tablet.Open().Chosen, "the next start has the last one that has worked");
 
             AssertEqual(ContentVerdict.KnownAsBad, tablet.Open().Judge(second.Name), "and can do without the one that has failed");
+            tablet.StartThatWorks(first);
+            AssertFiles(tablet, new[] { NoteFile.FileName, first.Name, HashOf("forest"), HashOf("lake4") }, "then its files go");
         }
 
         private static Tablet WithNothingInside(out Content first, out Content second)
@@ -2021,7 +2033,8 @@ namespace PFound.ContentDelivery.Core.Tests
             try
             {
                 var app = new RealApp(temp);
-                app.Start(app.Publish(2, "lake")); // and the app ends, so the next start compares its files
+                string second = app.Publish(2, "lake", "sea");
+                app.Start(second); // and the app ends, so the next start compares its files
                 app.Hasher.Threads.Clear();
                 using var stop = new CancellationTokenSource();
                 stop.Cancel();
@@ -2037,6 +2050,24 @@ namespace PFound.ContentDelivery.Core.Tests
                     app.Hasher.Threads.Clear();
                     Assert(!await session.LookForDamageAsync(), "nothing is damaged");
                     Assert(app.Hasher.Threads.Count > 0 && !app.Hasher.Threads.Contains(own), "and so does the last look");
+
+                    // The next start loads what was damaged, and compares the rest once more.
+                    session.Works();
+                    session = await app.OpenAsync();
+                    session.Begin();
+                    session.Fails(fileWasDamaged: true);
+                    File.Delete(app.PathOf(app.FileOf("lake")));
+                    session = await app.OpenAsync();
+                    AssertEqual(ContentVerdict.Load, session.Judge(second), "a file is missing");
+                    byte[] file = app.Server.Files[second];
+                    session.Keep(second, file);
+                    app.Hasher.ThreadsOfFiles.Clear(); // the catalogs are small, and not only this one is opened here
+                    Catalog opened = CatalogCodec.Decode(file, _ => throw new FormatException("no JSON here"));
+                    AssertEqual("lake", (await session.MissingBundlesAsync(second, opened)).Single().Name, "only that one");
+                    Assert(app.Hasher.ThreadsOfFiles.Count > 0 && !app.Hasher.ThreadsOfFiles.Contains(own), "the sea is compared beside it too");
+                    Task cancelled = session.MissingBundlesAsync(second, opened, stop.Token);
+                    await Task.WhenAny(cancelled);
+                    Assert(cancelled.IsCanceled, "who does not wait any more hears that");
                     return true;
                 });
             }
@@ -2222,6 +2253,7 @@ namespace PFound.ContentDelivery.Core.Tests
             tablet.Start(bad).Fails(fileWasDamaged: false);
             AssertQuiet(bad, "the server still names what does not work here");
             tablet.AppVersion = "1.1";
+            tablet.StartWithoutInternet(); // this one writes the note anew
             AssertQuiet(content, "an update of the app, and nothing new for it");
 
             void AssertQuiet(Content named, string what)
@@ -2289,13 +2321,21 @@ namespace PFound.ContentDelivery.Core.Tests
             const int Lives = 3000;
             var broken = new ConcurrentBag<int>();
             var seen = new ConcurrentDictionary<string, int>();
-            Parallel.For(0, Lives, seed =>
+            int next = -1;
+            void LiveUntilNoneIsLeft()
             {
-                var life = new Life(seed, isTold: false);
-                try { life.Run(); }
-                catch (Exception) { broken.Add(seed); }
-                foreach (var what in life.Seen) seen.AddOrUpdate(what.Key, what.Value, (_, sum) => sum + what.Value);
-            });
+                for (int seed = Interlocked.Increment(ref next); seed < Lives; seed = Interlocked.Increment(ref next))
+                {
+                    var life = new Life(seed, isTold: false);
+                    try { life.Run(); }
+                    catch (Exception) { broken.Add(seed); }
+                    foreach (var what in life.Seen) seen.AddOrUpdate(what.Key, what.Value, (_, sum) => sum + what.Value);
+                }
+            }
+            // Threads of their own: each life waits for work that a thread of the pool does, and a Parallel.For takes all of them.
+            Thread[] threads = Enumerable.Range(0, Environment.ProcessorCount).Select(_ => new Thread(LiveUntilNoneIsLeft)).ToArray();
+            foreach (Thread thread in threads) thread.Start();
+            foreach (Thread thread in threads) thread.Join();
 
             if (!broken.IsEmpty)
             {
@@ -2371,6 +2411,7 @@ namespace PFound.ContentDelivery.Core.Tests
                 "a damaged file of a good content ends the app", "a damaged file found after a start without the word",
                 "a damaged file that cannot be deleted", "not ready, because a damaged file is in the way",
                 "a start that writes only the empty file", "nothing inside, and nothing loaded yet", "nothing else is left, so taken again",
+                "the first start of another version", "given up, and used all the same",
             };
 
             public static readonly string[] HasToBeSeenNowAndThen =
@@ -2412,6 +2453,7 @@ namespace PFound.ContentDelivery.Core.Tests
             private bool _isKept;    // its catalog, since the server has named it
             private string _failed;  // what was in use until the app has said that it does not work
             private Published _inUse;
+            private Published _givenUp; // still in use, because the app has nothing else inside
             private bool _hasBegun;
             private bool _waitsForTheWord; // the content in use has not shown yet that it works, and this start is counted
             private bool _wasSettled;      // before it began: without the word that is news for the next start
@@ -2579,7 +2621,11 @@ namespace PFound.ContentDelivery.Core.Tests
                 _disk.MomentsLeft = Chance(4) ? _random.Next(40) : FakeDisk.NeverEnds;
                 _disk.Writes = _disk.Refused = _disk.MadeEmpty = 0;
                 _hasBegun = _waitsForTheWord = false;
-                _hasNews = !_isSettled;
+                _givenUp = _inTheApp;
+                var note = new NoteFile(_disk);
+                note.Read(_version + ".0", _inTheApp.Name);
+                if (note.IsOfAnotherVersion) See("the first start of another version");
+                _hasNews = !_isSettled || note.IsOfAnotherVersion;
                 _heard = _loading = _failed = string.Empty;
                 _inTheWay.Clear();
                 foreach (Published content in _published)
@@ -2992,6 +3038,7 @@ namespace PFound.ContentDelivery.Core.Tests
                     _inUse.IsBad = isAnotherLeft && (!isDamaged || least >= Enough);
                 }
                 _failed = _inUse.Name;
+                if (!_hasContentInside) _givenUp = _inUse;
                 _inUse = _inTheApp;
                 _waitsForTheWord = false;
                 Assert(session.IsContentOfTheApp, "The session goes on with the content of the app");
@@ -3029,7 +3076,8 @@ namespace PFound.ContentDelivery.Core.Tests
             private void CleanUp(InstalledContent session)
             {
                 var before = new HashSet<string>(_disk.Stored.Keys);
-                var inUse = new HashSet<string>(FilesOf(_inUse)) { NoteFile.FileName };
+                var inUse = new HashSet<string>(FilesOf(_inUse).Concat(FilesOf(_givenUp))) { NoteFile.FileName };
+                if (_givenUp != _inTheApp) See("given up, and used all the same");
                 Action<string> checkOtherwise = _disk.Deleting;
                 _disk.Deleting = file => Assert(!inUse.Contains(file), Files + ": " + file);
                 int refused = _disk.Refused;
@@ -3041,7 +3089,7 @@ namespace PFound.ContentDelivery.Core.Tests
 
                 ContentNote note = _tablet.Note;
                 Published[] noted = new[] { note.Good.Catalog, note.Trial.Catalog, note.Next.Catalog }
-                    .Where(name => !string.IsNullOrEmpty(name)).Select(Named).Append(_inUse).ToArray();
+                    .Where(name => !string.IsNullOrEmpty(name)).Select(Named).Append(_inUse).Append(_givenUp).ToArray();
                 bool areBundlesKnown = noted.All(content => content == _inTheApp || IsCatalogHere(content));
                 if (_loading == _failed && note.IsBad(_loading)) _loading = string.Empty; // taken back and named again before it has failed
                 var needed = new HashSet<string>(noted.SelectMany(FilesOf)) { NoteFile.FileName, _loading };
@@ -3132,10 +3180,16 @@ namespace PFound.ContentDelivery.Core.Tests
         private sealed class WatchedHasher : IContentHasher
         {
             public readonly HashSet<int> Threads = new HashSet<int>();
+            public readonly HashSet<int> ThreadsOfFiles = new HashSet<int>(); // those are bundles
             private readonly IContentHasher _inner = new Sha256ContentHasher();
 
             public string Compute(byte[] data) => Watched().Compute(data);
-            public string ComputeFile(string path) => Watched().ComputeFile(path);
+            public string ComputeFile(string path)
+            {
+                lock (Threads) ThreadsOfFiles.Add(Thread.CurrentThread.ManagedThreadId);
+                return Watched().ComputeFile(path);
+            }
+
             public bool Verify(byte[] data, string expectedHash) => Watched().Verify(data, expectedHash);
 
             private IContentHasher Watched()

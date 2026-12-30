@@ -33,6 +33,6 @@ namespace PFound.ContentDelivery
 
         public override UniTask<bool> UseContentOfTheAppAsync() => UniTask.FromResult(false);
 
-        public override UniTask CloseAsync() => UniTask.CompletedTask;
+        protected override UniTask EndAsync() => UniTask.CompletedTask;
     }
 }

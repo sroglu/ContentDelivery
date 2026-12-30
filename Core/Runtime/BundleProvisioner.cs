@@ -29,6 +29,7 @@ namespace PFound.ContentDelivery.Core
         private readonly string _baseUrl;
         private readonly int _maxAttempts;
         private readonly IDiskSpace _diskSpace;
+        private readonly Func<Exception> _findObstacle;
         // Bounds how many bundles are checked and unpacked at once (CPU-bound + holds a working buffer each) — a
         // count-based mem/CPU guard; leaves a core for the main thread.
         private readonly SemaphoreSlim _storeGate = new SemaphoreSlim(Math.Max(1, Environment.ProcessorCount - 1));
@@ -41,9 +42,13 @@ namespace PFound.ContentDelivery.Core
         /// <param name="baseUrl">The folder of the bundles on the server; empty = there is no server.</param>
         /// <param name="hasher">Content hasher; null = SHA-256. MUST match the hasher the catalog was built with.</param>
         /// <param name="diskSpace">Says how much room there is; null = .NET is asked, which has no answer on a tablet.</param>
+        /// <param name="findObstacle">
+        /// Asked before each attempt of a download, on the thread of the caller. The error it gives is the one of that attempt, and
+        /// the server is not asked; with null as the answer nothing is in the way. Null = nothing ever is.
+        /// </param>
         public BundleProvisioner(
             IDownloadTransport transport, BundlePlaces places, string baseUrl,
-            int maxAttempts = 3, IContentHasher hasher = null, IDiskSpace diskSpace = null)
+            int maxAttempts = 3, IContentHasher hasher = null, IDiskSpace diskSpace = null, Func<Exception> findObstacle = null)
         {
             if (maxAttempts < 1) throw new ArgumentOutOfRangeException(nameof(maxAttempts));
             Places = places ?? throw new ArgumentNullException(nameof(places));
@@ -52,6 +57,7 @@ namespace PFound.ContentDelivery.Core
             _baseUrl = baseUrl;
             _maxAttempts = maxAttempts;
             _diskSpace = diskSpace ?? new DriveDiskSpace();
+            _findObstacle = findObstacle ?? (() => null);
         }
 
         /// <summary>Where the bundles are.</summary>
@@ -188,8 +194,8 @@ namespace PFound.ContentDelivery.Core
                 cancellationToken.ThrowIfCancellationRequested();
                 try
                 {
-                    var noRoom = FindLackOfRoom(bundle.SizeBytes, "The bundle '" + bundle.Name + "'");
-                    if (noRoom != null) throw noRoom;
+                    Exception obstacle = _findObstacle() ?? FindLackOfRoom(bundle.SizeBytes, "The bundle '" + bundle.Name + "'");
+                    if (obstacle != null) throw obstacle;
                     Directory.CreateDirectory(Places.DownloadsFolder);
                     if (bundle.Compression == BundleCompression.None)
                         await FetchPlainAsync(bundle, url, loadablePath, received, cancellationToken);

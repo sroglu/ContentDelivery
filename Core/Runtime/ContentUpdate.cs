@@ -107,6 +107,12 @@ namespace PFound.ContentDelivery.Core
 
         public bool MayUseMobileData;
 
+        /// <summary>
+        /// Hears of an error that the loading page of the app throws when it is told of the progress. Then that page is told
+        /// nothing more, and the loading goes on. It must be given: this library has no log here, and nobody else would hear of it.
+        /// </summary>
+        public Action<Exception> PageHasFailed;
+
         /// <summary>So long the server may take to say which content is the newest.</summary>
         public TimeSpan AnswerLimit = DefaultAnswerLimit;
 
@@ -167,6 +173,7 @@ namespace PFound.ContentDelivery.Core
         {
             _installed = installed ?? throw new ArgumentNullException(nameof(installed));
             _options = options ?? throw new ArgumentNullException(nameof(options));
+            if (options.PageHasFailed == null) throw new ArgumentException("Somebody has to hear of the errors of the page.", nameof(options));
             _server = new RemoteContentConfig(options.Origin, options.PlatformFolder, null);
             // One attempt at a time: the scheduler makes a pause before the next one, and asks whether it may still load.
             _provisioner = new BundleProvisioner(
@@ -193,6 +200,10 @@ namespace PFound.ContentDelivery.Core
         /// <param name="progress">
         /// From 0 to 1 over the bytes that have to come, never back. Nothing is told while only the server is asked, and nothing
         /// after the end of this call.
+        /// </param>
+        /// <param name="cancellationToken">
+        /// Of this call. After its end it means nothing any more, also when the loading goes on: that one ends with
+        /// <see cref="StopAsync"/>.
         /// </param>
         /// <exception cref="OperationCanceledException">Only when the caller has cancelled. Then the loading has stopped too.</exception>
         public async Task<UpdateOutcome> RunAsync(IProgress<float> progress = null, CancellationToken cancellationToken = default)
@@ -265,7 +276,7 @@ namespace PFound.ContentDelivery.Core
         private async Task<UpdateOutcome> AskAndLoadAsync(CancellationToken stop)
         {
             if (_server.IsOffline) return Outcome(UpdateResult.NotAsked, "There is no server.");
-            NotNowException obstacle = FindObstacle();
+            NotNowException obstacle = FindReasonToWait();
             if (obstacle != null) return Outcome(obstacle.Result, obstacle.Message);
 
             RemoteCatalogPointer pointer = await new RemoteCatalogPointerReader(_options.Transport, _options.AnswerLimit)
@@ -293,7 +304,7 @@ namespace PFound.ContentDelivery.Core
                 if (!_installed.Keep(_named, file))
                     return Outcome(UpdateResult.NoRoom, "'" + _named + "' cannot be kept: the device is full, or its folder must not be written.");
 
-                IReadOnlyList<CatalogBundle> missing = _installed.MissingBundles(_named, catalog);
+                IReadOnlyList<CatalogBundle> missing = await _installed.MissingBundlesAsync(_named, catalog, stop);
                 SchedulerResult result = await _scheduler.ProvisionAsync(missing, new Listener(this), stop);
                 if (result.Failed > 0) return OutcomeOf(result.Failures, missing.Count);
                 loaded += missing.Count;
@@ -308,7 +319,7 @@ namespace PFound.ContentDelivery.Core
 
         private Task<byte[]> FetchCatalogAsync(CancellationToken stop)
         {
-            NotNowException obstacle = FindObstacle();
+            Exception obstacle = FindObstacle();
             if (obstacle != null) throw obstacle;
             return TimedDownload.GetBytesAsync(_options.Transport, _server.GetBundleUrl(_named), _options.CatalogLimit, stop);
         }
@@ -334,7 +345,13 @@ namespace PFound.ContentDelivery.Core
             public NotNowException(UpdateResult result, string message, bool canPass) : base(message, canPass) { Result = result; }
         }
 
-        private NotNowException FindObstacle()
+        /// <summary>
+        /// Why the device must not load anything just now; null when it may. It counts for all that comes from the server, also
+        /// for a bundle that somebody needs while the app runs.
+        /// </summary>
+        public Exception FindObstacle() => FindReasonToWait();
+
+        private NotNowException FindReasonToWait()
         {
             switch (_options.Connection())
             {
@@ -351,7 +368,16 @@ namespace PFound.ContentDelivery.Core
         {
             if (fraction <= _told) return; // a second round begins with nothing
             _told = fraction;
-            _progress.Report(fraction);
+            try
+            {
+                _progress.Report(fraction);
+            }
+            catch (Exception e)
+            {
+                // This is called in the middle of a download, which would take it for a bad line and begin again.
+                _progress = s_nobody;
+                _options.PageHasFailed(e);
+            }
         }
 
         /// <summary>Hears of the bundles of one round.</summary>

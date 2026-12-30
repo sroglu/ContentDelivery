@@ -121,6 +121,23 @@ namespace PFound.ContentDelivery.Tests
             Assert.AreEqual(5, _failed.Count, "the event leaves nothing out");
         });
 
+        [UnityTest]
+        public IEnumerator APreloadTellsItToo_AndTheLoadsAfterItDoNotTellItAgain() => UniTask.ToCoroutine(async () =>
+        {
+            var source = RegisterSource(hasRoom: false);
+            using var log = new HeardInTheLog();
+            var result = await source.PreloadAsync(AssetPhase.Deferred);
+            Assert.AreEqual(2, result.Failed);
+            Assert.AreEqual(2, log.Texts.Count, "each bundle has a story of its own");
+            StringAssert.StartsWith("[ContentDelivery] The bundle 'core' did not come.", log.Texts[0]);
+            StringAssert.StartsWith("[ContentDelivery] The bundle 'yard' did not come.", log.Texts[1]);
+            Assert.IsTrue(log.Stacks.All(stack => stack == ""));
+
+            await source.PreloadAsync(AssetPhase.Deferred);
+            await Ask(Addresses[0]);
+            CollectionAssert.AreEqual(new[] { LineOf(Addresses[0]) }, log.Texts.Skip(2), "only the address is news");
+        });
+
         // Unity asks for an atlas by itself, and nobody waits for the answer.
         [UnityTest]
         public IEnumerator AnAtlasThatNeedsIt_HasOneShortLineToo() => UniTask.ToCoroutine(async () =>
@@ -141,23 +158,6 @@ namespace PFound.ContentDelivery.Tests
             CollectionAssert.AreEqual(new[] { LineOf(Addresses[0], "SpriteAtlas"), LineOf(Addresses[1], "SpriteAtlas") }, log.Texts.Skip(1).Take(2));
             Assert.IsTrue(log.Stacks.Take(3).All(stack => stack == ""));
             StringAssert.StartsWith("[ContentDelivery] SpriteAtlas 'ghost' could not be resolved", log.Texts[3], "nothing else would say it");
-        });
-
-        [UnityTest]
-        public IEnumerator APreloadTellsItToo_AndTheLoadsAfterItDoNotTellItAgain() => UniTask.ToCoroutine(async () =>
-        {
-            var source = RegisterSource(hasRoom: false);
-            using var log = new HeardInTheLog();
-            var result = await source.PreloadAsync(AssetPhase.Deferred);
-            Assert.AreEqual(2, result.Failed);
-            Assert.AreEqual(2, log.Texts.Count, "each bundle has a story of its own");
-            StringAssert.StartsWith("[ContentDelivery] The bundle 'core' did not come.", log.Texts[0]);
-            StringAssert.StartsWith("[ContentDelivery] The bundle 'yard' did not come.", log.Texts[1]);
-            Assert.IsTrue(log.Stacks.All(stack => stack == ""));
-
-            await source.PreloadAsync(AssetPhase.Deferred);
-            await Ask(Addresses[0]);
-            CollectionAssert.AreEqual(new[] { LineOf(Addresses[0]) }, log.Texts.Skip(2), "only the address is news");
         });
     }
 }
