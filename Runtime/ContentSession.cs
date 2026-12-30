@@ -180,6 +180,13 @@ namespace PFound.ContentDelivery
         public abstract bool HasPack(string pack);
 
         /// <summary>
+        /// Whether this content has a pack of this name, on this device or not. Ask before a pack is offered to somebody:
+        /// <see cref="HasPack"/> and <see cref="SizeOfPack"/> say the same of one that lies in the app and of one that nobody has
+        /// published. False when there is no content yet.
+        /// </summary>
+        public abstract bool KnowsPack(string pack);
+
+        /// <summary>
         /// How many bytes of a pack are downloads, whether they are here already or not: what somebody wants to know before they ask
         /// for it. 0 when nothing of it has to be loaded or when nobody knows: it lies in the app, this content does not know it, or
         /// there is no content yet.

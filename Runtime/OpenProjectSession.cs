@@ -32,6 +32,8 @@ namespace PFound.ContentDelivery
 
         public override bool HasPack(string pack) => true;
 
+        public override bool KnowsPack(string pack) => true;
+
         public override long SizeOfPack(string pack) => 0;
 
         public override IReadOnlyList<string> PacksToLoad => Array.Empty<string>();

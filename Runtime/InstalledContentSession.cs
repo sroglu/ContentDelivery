@@ -148,6 +148,8 @@ namespace PFound.ContentDelivery
 
         public override bool HasPack(string pack) => _installed.HasPack(pack);
 
+        public override bool KnowsPack(string pack) => _installed.KnowsPack(pack);
+
         public override long SizeOfPack(string pack) => _installed.SizeOfPack(pack);
 
         public override IReadOnlyList<string> PacksToLoad => _installed.PacksToLoad;

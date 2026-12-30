@@ -206,6 +206,11 @@ namespace PFound.ContentDelivery.Core
         public bool HasPack(string pack) =>
             ChosenCatalog is Catalog catalog && (!catalog.TryGetPack(pack, out _) || catalog.GetPackClosure(pack).All(_files.IsHere));
 
+        /// <summary>
+        /// Whether the content that is <see cref="Chosen"/> has a pack of this name, here or not. False when there is no content.
+        /// </summary>
+        public bool KnowsPack(string pack) => ChosenCatalog is Catalog catalog && catalog.TryGetPack(pack, out _);
+
         /// <summary>The packs that somebody has asked for and that are not here, in the order in which they were asked for.</summary>
         public IReadOnlyList<string> PacksToLoad => _asked.Names.Where(pack => !HasPack(pack)).ToList();
 

@@ -418,6 +418,7 @@ namespace PFound.ContentDelivery.Tests
             Assert.AreEqual((false, 0, true), (_session.HasPack("coast"), _session.PacksToLoad.Count, _session.HasPack("no pack")));
             long size = new FileInfo(_seaApart.PathOf(FileOf("sea4"))).Length;
             Assert.AreEqual((size, 0L), (_session.SizeOfPack("coast"), _session.SizeOfPack("no pack")), "what a button can say");
+            Assert.AreEqual((true, false), (_session.KnowsPack("coast"), _session.KnowsPack("no pack")), "what can be offered at all");
             Assert.AreEqual("forest1", await WordAsync("forest"), "the app opens without it");
             Asked();
 

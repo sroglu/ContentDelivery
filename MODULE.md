@@ -622,6 +622,8 @@ foreach (string pack in session.PacksToLoad) session.LoadPackAsync(pack).Forget(
 - `HasPack` looks whether all of it is here. Ask it before anything of the pack is loaded by address: such a load would wait for
   the network and could fail like any other. It is also true for a pack that lies in the app, and for a name that the content
   does not know.
+- `KnowsPack` says whether the content has a pack of this name at all, here or not. Ask it before a pack is offered or sold: for a
+  name that nobody has published `HasPack` is true and `SizeOfPack` is 0, as for a pack that lies in the app.
 - `SizeOfPack` says how many bytes of it are downloads, from the catalog and without the network, for a button that says how big
   the download is. It stays the same when a part or all of it has come. 0 means that there is nothing to load or that nobody
   knows: then show no size.
