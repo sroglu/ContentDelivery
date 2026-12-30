@@ -195,7 +195,8 @@ namespace PFound.ContentDelivery.Editor
         void ClearBuild()
         {
             if (!EditorUtility.DisplayDialog("Clear Build",
-                    $"Delete the embedded build for {PlatformFolder()} from StreamingAssets?", "Clear", "Cancel")) return;
+                    $"Delete the embedded build for {PlatformFolder()} from StreamingAssets, and the packages that earlier versions of " +
+                    "this library have left there?", "Clear", "Cancel")) return;
             CatalogEditorBuildRunner.ClearEmbedded(PlatformFolder());
             AssetDatabase.Refresh();
         }
