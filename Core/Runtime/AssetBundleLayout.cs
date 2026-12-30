@@ -54,6 +54,23 @@ namespace PFound.ContentDelivery.Core
 
         private static readonly char[] s_pathSeparators = { '/', '\\', ':' };
 
+        // ----- the name of a bundle's file in each of its places (see BundlePlaces) -----
+
+        /// <summary>On the server: the hash of the bytes that are sent.</summary>
+        public static string NameOnServer(CatalogBundle bundle) => bundle.Hash;
+
+        /// <summary>
+        /// Among the downloads: the hash of the bundle as Unity opens it. What was packed for the way is unpacked by then.
+        /// </summary>
+        public static string NameOfDownload(CatalogBundle bundle) =>
+            string.IsNullOrEmpty(bundle.UncompressedHash) ? bundle.Hash : bundle.UncompressedHash;
+
+        /// <summary>
+        /// Inside of the app: the same hash with an ending. Unity's Android build stores a file with this ending as it is, any
+        /// other one it compresses, and what lies compressed in the app is read more slowly.
+        /// </summary>
+        public static string NameInTheApp(CatalogBundle bundle) => NameOfDownload(bundle) + ".bundle";
+
         // ----- base-URL token expansion (capability 5) -----
 
         /// <summary>

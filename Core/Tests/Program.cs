@@ -35,6 +35,10 @@ namespace PFound.ContentDelivery.Core.Tests
                 Run("GetBundleClosure dedups shared dependencies", () => Closure_Dedup());
                 Run("GetBundleClosure throws on cycle", () => Closure_Cycle());
                 Run("GetBundleClosure throws on missing bundle", () => Closure_Missing());
+                Run("A bundle has one name on the server, one among the downloads and one inside of the app", () => Places_Names());
+                Run("A bundle is looked for in the app, then among the downloads, and is missing otherwise", () => Places_InThisOrder(temp));
+                Run("What lies in the app is known from its own catalog, whatever a catalog of the server says", () => Places_OnlyTheAppKnowsWhatItHas(temp));
+                Run("An app without content inside has only downloads", () => Places_NothingInTheApp(temp));
                 Run("EnsureBundle downloads, verifies and caches", () => Ensure_DownloadsAndCaches(temp));
                 Run("EnsureBundle second call is a cache hit (no download)", () => Ensure_CacheHit(temp));
                 Run("EnsureBundle reuses a pre-populated cache offline", () => Ensure_OfflineCache(temp));
@@ -288,6 +292,81 @@ namespace PFound.ContentDelivery.Core.Tests
             var bundles = new[] { new CatalogBundle { Name = "x", Hash = "hx", Dependencies = new[] { "ghost" } } };
             var catalog = new Catalog(bundles, Array.Empty<CatalogAsset>());
             AssertThrows<InvalidOperationException>(() => catalog.GetBundleClosure("x"), "missing dep throws");
+        }
+
+        // ---- where a bundle is ---------------------------------------------------------------------
+
+        // The folder of an app on Android, in which .NET finds nothing.
+        private const string Package = "jar:file:///data/app/game/base.apk!/assets/PFoundContent/AssetBundles/Android";
+
+        private static Catalog CatalogOf(params CatalogBundle[] bundles) => new Catalog(bundles, Array.Empty<CatalogAsset>());
+
+        private static void Places_Names()
+        {
+            var plain = new CatalogBundle { Name = "plain", Hash = "a1", UncompressedHash = "a1" };
+            var packed = new CatalogBundle { Name = "packed", Hash = "b2", UncompressedHash = "c3", Compression = BundleCompression.Lzma };
+            var early = new CatalogBundle { Name = "early", Hash = "d4" }; // a catalog that names only one hash
+
+            string All(Func<CatalogBundle, string> name) => name(plain) + " " + name(packed) + " " + name(early);
+            AssertEqual("a1 b2 d4", All(AssetBundleLayout.NameOnServer), "the bytes that are sent");
+            AssertEqual("a1 c3 d4", All(AssetBundleLayout.NameOfDownload), "the bytes that Unity opens");
+            AssertEqual("a1.bundle c3.bundle d4.bundle", All(AssetBundleLayout.NameInTheApp), "the same with the ending that Android leaves alone");
+        }
+
+        private static void Places_InThisOrder(string root)
+        {
+            string downloads = Path.Combine(Fresh(root), "not there yet");
+            var inside = new CatalogBundle { Name = "inside", Hash = "a1", Local = true };
+            var remote = new CatalogBundle { Name = "remote", Hash = "b2", UncompressedHash = "c3", Compression = BundleCompression.Lzma };
+            var places = new BundlePlaces(CatalogOf(inside, remote), Package, downloads);
+
+            AssertEqual(BundlePlace.InTheApp, places.Find(inside, out string path), "the app has it");
+            AssertEqual(Package + "/a1.bundle", path, "and it is opened there");
+            AssertEqual(BundlePlace.Missing, places.Find(remote, out path), "nobody has it");
+            AssertEqual(Path.Combine(downloads, "c3"), path, "there its download goes");
+            Assert(places.IsMissing(remote) && !places.IsMissing(inside), "the short question has the same answer");
+            Assert(!Directory.Exists(downloads), "a question makes no folder");
+
+            Directory.CreateDirectory(downloads);
+            File.WriteAllText(Path.Combine(downloads, "b2"), "as it was sent");
+            File.WriteAllText(Path.Combine(downloads, "c3.part"), "half a bun");
+            Assert(places.IsMissing(remote), "only the finished file counts");
+            File.WriteAllText(path, "as Unity opens it");
+            AssertEqual(BundlePlace.Downloaded, places.Find(remote, out string found), "now it is there");
+            AssertEqual(path, found, "where the download was to go");
+            Assert(!places.IsMissing(remote) && !places.IsInTheApp(remote), "but not in the app");
+
+            File.WriteAllText(Path.Combine(downloads, "a1"), "a copy");
+            places.Find(inside, out path);
+            AssertEqual(Package + "/a1.bundle", path, "the app comes first");
+        }
+
+        private static void Places_OnlyTheAppKnowsWhatItHas(string root)
+        {
+            var places = new BundlePlaces(
+                CatalogOf(new CatalogBundle { Name = "menu", Hash = "a1", Local = true }, new CatalogBundle { Name = "forest", Hash = "b2" }),
+                Package, Fresh(root));
+
+            // The catalogs of the server name bundles for a newer app. This app is older.
+            Assert(places.IsMissing(new CatalogBundle { Name = "menu", Hash = "a2", Local = true }), "it has changed since");
+            Assert(places.IsMissing(new CatalogBundle { Name = "lake", Hash = "c3", Local = true }), "it is new since");
+            Assert(places.IsMissing(new CatalogBundle { Name = "forest", Hash = "b2", Local = true }), "newer apps have it inside, this one has not");
+            Assert(places.IsInTheApp(new CatalogBundle { Name = "menu", Hash = "a1" }), "newer apps have it no longer inside, this one has");
+            Assert(places.IsInTheApp(new CatalogBundle { Name = "start", Hash = "a1", Local = true }), "the bytes count and not the name");
+        }
+
+        private static void Places_NothingInTheApp(string root)
+        {
+            var bundle = new CatalogBundle { Name = "menu", Hash = "a1", Local = true };
+            string downloads = Fresh(root);
+            foreach (var places in new[] { new BundlePlaces(downloads), new BundlePlaces(null, Package, downloads) })
+            {
+                Assert(!places.IsInTheApp(bundle) && places.IsMissing(bundle), "no catalog says that it is inside");
+                places.Find(bundle, out string path);
+                AssertEqual(Path.Combine(downloads, "a1"), path, "so it has to be downloaded");
+            }
+            AssertThrows<ArgumentNullException>(() => new BundlePlaces(null), "without a folder nobody can download");
+            AssertThrows<ArgumentNullException>(() => new BundlePlaces(CatalogOf(bundle), null, downloads), "who has bundles inside says where");
         }
 
         private static void Ensure_DownloadsAndCaches(string root)
