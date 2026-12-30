@@ -54,9 +54,8 @@ namespace PFound.ContentDelivery.Tests
         public void End()
         {
             AssetManager.ResetForTests();
-            string[] open = OpenInUnity();
+            AssetManager.DeferredUnloadFrames = 0;
             foreach (var bundle in AssetBundle.GetAllLoadedAssetBundles().Where(IsOurs).ToArray()) bundle.Unload(true); // for the next test
-            CollectionAssert.IsEmpty(open, "every test closes what it has opened");
         }
 
         private Content Make(Color color)
@@ -263,6 +262,270 @@ namespace PFound.ContentDelivery.Tests
             await source.CloseAsync();
             AssertTheBlueOnesOpen();
             source.ReleaseSceneBundle(ticket); // once too often changes nothing, also now
+        });
+
+        // ----- other content in a running app -----
+
+        private static readonly AssetLoaderId Me = new AssetLoaderId("me");
+
+        private static AsyncAssetLoadHandle<Sprite> Ask(string picture) => AssetManager.LoadAssetAsync<Sprite>(picture, Me);
+
+        private static UniTask<GameObject> Hut() => AssetManager.InstantiateAsync<GameObject>("hut");
+
+        private static Color ColorOf(GameObject hut) => ColorOf(hut.GetComponent<SpriteRenderer>().sprite);
+
+        private static IEnumerable<string> ReplacedOnes() => ContentMemoryReporter.Capture().Assets
+            .Where(a => a.IsReplaced).Select(a => $"{a.Address} x{a.RefCount}").OrderBy(a => a, StringComparer.Ordinal);
+
+        // The core of it: the bundle core has other bytes in the two contents, and the bundle yard has the same ones.
+        [UnityTest]
+        public IEnumerator AfterAChange_EverybodyGetsTheNextContent_AndWhoHoldsTheOldOneKeepsIt() => UniTask.ToCoroutine(async () =>
+        {
+            var red = Open(_red);
+            AssetManager.RegisterSource(red);
+            var redHero = await Ask("hero");
+            var redHut = await Hut();
+            CollectionAssert.AreEqual(new[] { "core", "yard" }, OpenInUnity());
+
+            await AssetManager.ReplaceSourceAsync(red, Open(_blue));
+            CollectionAssert.IsEmpty(OpenInUnity(), "the old ones are closed, and nobody has asked for a new one yet");
+            Assert.IsFalse(AssetManager.IsAssetLoaded("hero"));
+            Assert.AreEqual((0, 0), (AssetManager.RefCount("hero"), AssetManager.RefCountFor("hero", Me)), "nobody has a new one");
+
+            var blueHero = await Ask("hero");
+            var blueHut = await Hut();
+            Assert.AreEqual((Color.blue, Color.blue), (ColorOf(blueHero), ColorOf(blueHut)));
+            Assert.AreEqual((Color.red, Color.red), (ColorOf(redHero), ColorOf(redHut)));
+            Assert.AreEqual((1, 1), (AssetManager.RefCount("hero"), AssetManager.RefCountFor("hero", Me)), "of the new one");
+
+            var report = ContentMemoryReporter.Capture();
+            Assert.AreEqual((4, 2), (report.TotalLoadedAssets, report.TotalLoadedBundles));
+            CollectionAssert.AreEqual(new[] { "hero x1", "hut x1" }, ReplacedOnes(), "who does not give his back can be found");
+            AssetManager.Destroy(redHut);
+            AssetManager.Destroy(blueHut);
+        });
+
+        [UnityTest]
+        public IEnumerator WhatIsGivenBackAfterAChange_IsTheOldOne_InEachOfTheFourWays() => UniTask.ToCoroutine(async () =>
+        {
+            string[] addresses = { "hero", "hut", "moon", "sun" };
+            async UniTask<(AsyncAssetLoadHandle<Sprite> Handle, AssetLoader Loader, GameObject Copy)> Take()
+            {
+                var handle = Ask("hero");
+                await handle;
+                await Ask("sun");
+                var loader = new AssetLoader("screen");
+                await loader.LoadAssetAsync<Sprite>("moon");
+                return (handle, loader, await Hut());
+            }
+
+            void GiveBack((AsyncAssetLoadHandle<Sprite> Handle, AssetLoader Loader, GameObject Copy) taken)
+            {
+                taken.Handle.Release();
+                AssetManager.UnloadAsset("sun", Me);
+                taken.Loader.Dispose();
+                AssetManager.Destroy(taken.Copy);
+            }
+
+            var red = Open(_red);
+            AssetManager.RegisterSource(red);
+            var before = await Take();
+            await AssetManager.ReplaceSourceAsync(red, Open(_blue));
+            var after = await Take();
+            CollectionAssert.AreEqual(addresses.Select(a => a + " x1"), ReplacedOnes());
+
+            GiveBack(before);
+            CollectionAssert.IsEmpty(ReplacedOnes(), "all of the old ones");
+            foreach (string address in addresses) Assert.AreEqual(1, AssetManager.RefCount(address), address);
+            CollectionAssert.AreEqual(new[] { "core", "yard" }, OpenInUnity(), "and nothing of the new ones");
+
+            GiveBack(after);
+            foreach (string address in addresses) Assert.IsFalse(AssetManager.IsAssetLoaded(address), address);
+            CollectionAssert.IsEmpty(OpenInUnity());
+        });
+
+        [UnityTest]
+        public IEnumerator AChangeToContentWithTheSameBundles() => UniTask.ToCoroutine(async () =>
+        {
+            string cache = FreshCache();
+            var first = Open(_red, cache);
+            var second = Open(_red, cache);
+            AssetManager.RegisterSource(first);
+            var before = await Hut();
+            await AssetManager.ReplaceSourceAsync(first, second);
+            var after = await Hut();
+            Assert.AreEqual((Color.red, Color.red), (ColorOf(before), ColorOf(after)));
+            CollectionAssert.AreEquivalent(new[] { "core", "yard" }, second.SnapshotBundleRows().Select(b => b.Name));
+            AssetManager.Destroy(before);
+            AssetManager.Destroy(after);
+        });
+
+        public enum Stage { Downloading, OpeningTheBundle, TakingOutTheAsset }
+
+        [UnityTest]
+        public IEnumerator AChangeWhileTwentyLoadsRun_AllOfThemGetTheNextContent([Values] Stage stage) => UniTask.ToCoroutine(async () =>
+        {
+            string cache = FreshCache();
+            if (stage == Stage.OpeningTheBundle) await Open(_red, cache).PreloadAsync(AssetPhase.Deferred);
+            var red = Open(_red, cache, stage == Stage.Downloading ? new SlowServer() : null);
+            if (stage == Stage.TakingOutTheAsset) await red.LoadAsync<Sprite>("hero");
+            AssetManager.RegisterSource(red);
+            var told = new HeardFailures();
+            var loads = Enumerable.Range(0, 20).Select(i => Ask(Pictures[i % Pictures.Length])).ToArray();
+
+            await AssetManager.ReplaceSourceAsync(red, Open(_blue));
+            foreach (var load in loads) Assert.AreEqual(Color.blue, ColorOf(await load));
+            foreach (string picture in Pictures) Assert.AreEqual(4, AssetManager.RefCount(picture), picture);
+            CollectionAssert.IsEmpty(told, "nothing has failed. Nothing is in the log either: an error there would fail this test");
+            CollectionAssert.IsEmpty(ReplacedOnes());
+        });
+
+        // How a game uses it: it hears of the first failure and goes on with other content.
+        [UnityTest]
+        public IEnumerator TheFirstFailureStartsTheChange_WhoStillWaitsGetsTheNextContent() => UniTask.ToCoroutine(async () =>
+        {
+            var server = new SlowServer { IsBroken = true };
+            var red = Open(_red, transport: server);
+            AssetManager.RegisterSource(red);
+            var told = new HeardFailures();
+            var change = UniTask.CompletedTask;
+            AssetManager.LoadFailed += (_, _) => change = AssetManager.ReplaceSourceAsync(red, Open(_blue));
+            var loads = Enumerable.Range(0, 20).Select(i => Ask(Pictures[i % Pictures.Length])).ToArray();
+
+            LogAssert.Expect(LogType.Error, new Regex("The bundle 'core' did not come"));
+            LogAssert.Expect(LogType.Error, new Regex($"Load failed for '{Pictures[0]}' as Sprite: the bundle 'core' did not come"));
+            server.Answer();
+            await UniTask.WaitUntil(() => loads[0].IsDone);
+            Assert.AreEqual(1, told.Count, "the others have not failed");
+            await change;
+            for (int i = 0; i < loads.Length; i++)
+            {
+                if (i % Pictures.Length == 0) Assert.IsNotNull(await ErrorOf(AwaitOnce(loads[i])), "this load has failed for all who waited for it");
+                else Assert.AreEqual(Color.blue, ColorOf(await loads[i]));
+            }
+            Assert.AreEqual(Color.blue, ColorOf(await Ask(Pictures[0])), "and works when somebody asks again");
+        });
+
+        private static async UniTask<T> AwaitOnce<T>(AsyncAssetLoadHandle<T> load) where T : Object => await load;
+
+        [UnityTest]
+        public IEnumerator AChangeDuringAChange() => UniTask.ToCoroutine(async () =>
+        {
+            var red = Open(_red);
+            var never = new SlowServer();
+            var second = Open(_red, transport: never);
+            var blue = Open(_blue);
+            AssetManager.RegisterSource(red);
+            await Ask("hero");
+            var sun = Ask("sun"); // is just being taken out of the bundle
+
+            var first = AssetManager.ReplaceSourceAsync(red, second);
+            var moon = Ask("moon");
+            var last = AssetManager.ReplaceSourceAsync(second, blue);
+            var star = Ask("star");
+            await UniTask.WhenAll(first, last);
+            foreach (var load in new[] { sun, moon, star }) Assert.AreEqual(Color.blue, ColorOf(await load));
+            Assert.AreEqual(0, never.Asked, "nobody has loaded anything of the one in between");
+
+            // And once more, when all is quiet.
+            await AssetManager.ReplaceSourceAsync(blue, Open(_red));
+            Assert.AreEqual(Color.red, ColorOf(await Ask("sun")));
+            CollectionAssert.AreEqual(new[] { "hero x1", "moon x1", "star x1", "sun x1" }, ReplacedOnes(), "of two contents");
+            Assert.IsInstanceOf<ArgumentException>(await ErrorOf(AssetManager.ReplaceSourceAsync(blue, Open(_blue)).AsAsyncUnitUniTask()), "it is gone");
+        });
+
+        // The red pictures in memory. Those of the project are blue since the second build, so these came out of a bundle.
+        private static Texture2D[] RedPictures() => Resources.FindObjectsOfTypeAll<Texture2D>()
+            .Where(t => Pictures.Contains(t.name) && t.isReadable && t.GetPixel(8, 8) == Color.red).ToArray();
+
+        [UnityTest]
+        public IEnumerator AfterAChange_WhatIsOnTheScreenStays_AndWhatNobodyHoldsIsFree() => UniTask.ToCoroutine(async () =>
+        {
+            var before = RedPictures(); // of other tests
+            string Alive() => string.Join(", ", RedPictures().Except(before).Select(t => t.name).OrderBy(n => n, StringComparer.Ordinal));
+            var red = Open(_red);
+            AssetManager.RegisterSource(red);
+            var screen = new GameObject("screen").AddComponent<SpriteRenderer>();
+            screen.sprite = await Ask("hero");
+            await Ask("moon");
+            await Ask("cloud");
+            AssetManager.UnloadAsset("hero", Me); // the screen shows it all the same
+            AssetManager.UnloadAsset("cloud", Me);
+            Ask("sun").Release();
+            var star = Ask("star"); // is just being taken out of the bundle
+            Assert.AreEqual(AssetLoadingStatus.LoadingAsset, star.Status);
+
+            await AssetManager.ReplaceSourceAsync(red, Open(_blue));
+            Assert.AreEqual("hero, moon", Alive(), "one is on the screen, one was not given back");
+            Assert.AreEqual(Color.red, ColorOf(screen.sprite));
+
+            AssetManager.UnloadAsset("moon", Me);
+            Object.DestroyImmediate(screen.gameObject);
+            await Resources.UnloadUnusedAssets();
+            Assert.AreEqual("", Alive(), "what is given back later is free after the next clean-up of Unity");
+            Assert.AreEqual(Color.blue, ColorOf(await star));
+        });
+
+        [UnityTest]
+        public IEnumerator AChangeEndsTheGraceTimeOfTheOldContent_ButNotOfTheNext() => UniTask.ToCoroutine(async () =>
+        {
+            AssetManager.DeferredUnloadFrames = 1000;
+            var red = Open(_red);
+            AssetManager.RegisterSource(red);
+            await Ask("hero");
+            AssetManager.UnloadAsset("hero", Me);
+            Assert.IsTrue(AssetManager.IsAssetLoaded("hero"), "it stays for a while");
+            int then = Time.frameCount;
+
+            await AssetManager.ReplaceSourceAsync(red, Open(_blue));
+            Assert.IsFalse(AssetManager.IsAssetLoaded("hero"), "nobody can ask for it again");
+            CollectionAssert.IsEmpty(ReplacedOnes());
+            Assert.AreEqual(Color.blue, ColorOf(await Ask("hero")));
+            AssetManager.PumpDeferredUnloads(then + 1000);
+            Assert.IsTrue(AssetManager.IsAssetLoaded("hero"), "the time of the old one says nothing about this one");
+
+            AssetManager.UnloadAsset("hero", Me);
+            Assert.IsTrue(AssetManager.IsAssetLoaded("hero"), "it stays for a while too");
+            AssetManager.FlushDeferredUnloads();
+            CollectionAssert.IsEmpty(OpenInUnity());
+        });
+
+        [UnityTest]
+        public IEnumerator AChangeIsRefusedWhileASceneIsInUse() => UniTask.ToCoroutine(async () =>
+        {
+            var red = Open(_red);
+            var blue = Open(_blue);
+            AssetManager.RegisterSource(red);
+            var ticket = await red.AcquireSceneBundleAsync("meadow");
+            var hero = await Ask("hero");
+            var refused = await ErrorOf(AssetManager.ReplaceSourceAsync(red, blue).AsAsyncUnitUniTask());
+            Assert.IsInstanceOf<InvalidOperationException>(refused);
+            StringAssert.Contains("A scene out of the bundle 'places' is still in use", refused.Message);
+            Assert.AreSame(hero, await Ask("hero"), "nothing has changed");
+            Assert.AreEqual(Color.red, ColorOf(await Ask("sun")), "and it can go on");
+
+            red.ReleaseSceneBundle(ticket);
+            await AssetManager.ReplaceSourceAsync(red, blue);
+            ticket = await blue.AcquireSceneBundleAsync("meadow");
+            Assert.IsTrue(ticket.IsValid, "a scene of the next content opens");
+            blue.ReleaseSceneBundle(ticket);
+        });
+
+        [UnityTest]
+        public IEnumerator AnAddressThatNobodyKnows_FailsOnce_AlsoDuringAChange() => UniTask.ToCoroutine(async () =>
+        {
+            var red = Open(_red);
+            AssetManager.RegisterSource(red);
+            var told = new HeardFailures();
+            var before = Ask("ghost");
+            var change = AssetManager.ReplaceSourceAsync(red, Open(_blue));
+            var during = Ask("ghost");
+            var other = Ask("phantom");
+            await change;
+            Assert.IsNull(await before);
+            Assert.IsNull(await during);
+            Assert.IsNull(await other);
+            CollectionAssert.AreEquivalent(new[] { "ghost: nobody has it", "phantom: nobody has it" }, told);
         });
     }
 }

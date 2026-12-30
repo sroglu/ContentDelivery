@@ -29,14 +29,6 @@ namespace PFound.ContentDelivery
     /// </summary>
     public static class AssetManager
     {
-        // instanceID -> the (address, owner) whose ref-count this instance holds (released on Destroy).
-        private readonly struct InstanceRef
-        {
-            public readonly AssetAddress Address;
-            public readonly AssetOwner Owner;
-            public InstanceRef(AssetAddress address, AssetOwner owner) { Address = address; Owner = owner; }
-        }
-
         private static readonly RankedList<IAssetSource> s_sources = new RankedList<IAssetSource>
         {
             { new ResourcesAssetSource(), (int)AssetSourcePlace.Fallback },
@@ -44,8 +36,12 @@ namespace PFound.ContentDelivery
         private static SharedLoads<AssetAddress, AssetOwner, LoadedAsset> s_assets = NothingLoaded();
         // The type that a running load asks for.
         private static readonly Dictionary<AssetAddress, System.Type> s_loadingAs = new Dictionary<AssetAddress, System.Type>();
-        private static readonly Dictionary<int, InstanceRef> s_instances = new Dictionary<int, InstanceRef>();
+        // By the id of an instance: what it holds until it is destroyed.
+        private static readonly Dictionary<int, SharedLoads<AssetAddress, AssetOwner, LoadedAsset>.Reference> s_instances =
+            new Dictionary<int, SharedLoads<AssetAddress, AssetOwner, LoadedAsset>.Reference>();
         private static readonly FailureLog<AssetAddress> s_failures = new FailureLog<AssetAddress>();
+        // The newest change of the content (ReplaceSourceAsync). It is over when the files of the content before are closed.
+        private static Task s_change = Task.CompletedTask;
 
         // Deferred unload: when > 0, an entry whose ref-count reaches zero is kept resident for that many frames
         // (a re-load within the window revives it) before its source is released — the configurable alternative to
@@ -83,6 +79,62 @@ namespace PFound.ContentDelivery
         /// <summary>Removes a previously-registered source (e.g. the editor fast-path source when toggled off).
         /// Returns whether it was present.</summary>
         public static bool UnregisterSource(IAssetSource source) => source != null && s_sources.Remove(source);
+
+        /// <summary>
+        /// Goes on with other content in a running app: <paramref name="next"/> takes the place of <paramref name="old"/>, and
+        /// that is closed for good. From the call on every request gets the thing of <paramref name="next"/>, also for an address
+        /// that was loaded before, and so does who still waits for a load of <paramref name="old"/>. They all wait until the call
+        /// is over, because Unity opens no bundle as long as one of the same name is open. For the same reason nothing may be
+        /// loaded from <paramref name="next"/> itself before that, like a scene. To preload it is fine.
+        /// <para>
+        /// Who holds a thing of <paramref name="old"/> keeps it until he gives it back, in the same way as always. What nobody
+        /// holds and no object uses is freed here, with a garbage collection and <see cref="Resources.UnloadUnusedAssets"/>, and
+        /// that takes a moment. So the place for this call is behind a loading page, when the screen is gone.
+        /// </para>
+        /// </summary>
+        /// <exception cref="System.ArgumentException"><paramref name="old"/> is not registered, or <paramref name="next"/> is.</exception>
+        /// <exception cref="System.InvalidOperationException">
+        /// <paramref name="old"/> cannot be closed now, for example because of a scene. Nothing has changed.
+        /// </exception>
+        public static async UniTask ReplaceSourceAsync(IAssetSource old, IAssetSource next)
+        {
+            if (old == null) throw new System.ArgumentNullException(nameof(old));
+            if (next == null) throw new System.ArgumentNullException(nameof(next));
+            var line = new List<IAssetSource>(s_sources);
+            int place = line.IndexOf(old);
+            if (place < 0) throw new System.ArgumentException("It is not registered.", nameof(old));
+            if (line.Contains(next)) throw new System.ArgumentException("It is registered already.", nameof(next));
+            if (old is IClosableAssetSource { ReasonToStayOpen: string reason }) throw new System.InvalidOperationException(reason);
+
+            var changeBefore = s_change;
+            var isOver = new TaskCompletionSource<bool>();
+            s_change = isOver.Task;
+            try
+            {
+                // Up to the first wait all belongs together: nobody can ask for something in between.
+                s_sources.Replace(old, next);
+                s_failures.Clear(); // what goes wrong from now on is news
+                // The sources in front are asked first as before. What came from another one can be in next too.
+                var inFront = line.GetRange(0, place);
+                s_assets.SetAside(loaded => !inFront.Contains(loaded.Source));
+                // The binder never gives an atlas back. A sprite that is still on the screen keeps its own alive.
+                s_assets.GiveBackAllSetAside(new AssetOwner(SpriteAtlasBinder.AtlasLoader));
+                var closing = old is IClosableAssetSource open ? open.CloseAsync() : UniTask.CompletedTask;
+
+                await changeBefore;
+                await closing;
+                // Unity keeps what a load has brought as long as the object of that load (AssetBundleRequest) lives, and that
+                // ends in its finalizer. The last one can be the caller of this line, and in the next frame it is still in use.
+                await UniTask.DelayFrame(2);
+                System.GC.Collect();
+                System.GC.WaitForPendingFinalizers();
+                await Resources.UnloadUnusedAssets();
+            }
+            finally
+            {
+                isOver.SetResult(true);
+            }
+        }
 
         /// <summary>
         /// Frames to keep a zero-ref entry resident before releasing its source. 0 (default) releases immediately.
@@ -212,7 +264,11 @@ namespace PFound.ContentDelivery
             LowMemoryHandled?.Invoke();
         }
 
-        /// <summary>Is the asset there? Not yet, as long as it loads.</summary>
+        /// <summary>
+        /// Is the asset there? Not yet, as long as it loads. This, <see cref="RefCount"/> and <see cref="RefCountFor"/> tell of
+        /// what a request gets now. What somebody still holds of content that was replaced (<see cref="ReplaceSourceAsync"/>)
+        /// is only in the memory report.
+        /// </summary>
         public static bool IsAssetLoaded(AssetAddress address) => s_assets.IsLoaded(address);
 
         /// <summary>Total references held on <paramref name="address"/> across ALL owners, also while it loads.</summary>
@@ -228,6 +284,7 @@ namespace PFound.ContentDelivery
             RegisterSource(new ResourcesAssetSource(), AssetSourcePlace.Fallback);
             s_deferredUnloads.Clear();
             s_failures.Clear();
+            s_change = Task.CompletedTask;
             LoadFailed = (_, _) => { };
         }
 
@@ -244,10 +301,11 @@ namespace PFound.ContentDelivery
 
         internal static async UniTask<T> InstantiateAsync<T>(AssetAddress address, AssetOwner owner) where T : Object
         {
-            var asset = await LoadInternal(new AssetLoadOperation<T>(address, owner));
+            var op = new AssetLoadOperation<T>(address, owner);
+            var asset = await LoadInternal(op);
             if (asset == null) return null;
             var instance = Object.Instantiate(asset);
-            s_instances[instance.GetInstanceID()] = new InstanceRef(address, owner);
+            s_instances[instance.GetInstanceID()] = op.Reference;
             return instance;
         }
 
@@ -256,10 +314,10 @@ namespace PFound.ContentDelivery
         {
             if (instance == null) return;
             int id = instance.GetInstanceID();
-            if (s_instances.TryGetValue(id, out var inst))
+            if (s_instances.TryGetValue(id, out var held))
             {
                 s_instances.Remove(id);
-                UnloadAsset(inst.Address, inst.Owner);
+                held.GiveBack();
             }
             // Object.Destroy is deferred and throws in edit mode; DestroyImmediate is the edit-mode/tooling path.
             if (Application.isPlaying) Object.Destroy(instance);
@@ -296,8 +354,11 @@ namespace PFound.ContentDelivery
             s_loadingAs[address] = typeof(T);
             try
             {
+                var change = s_change;
+                await change; // the files of the content before have to be closed first
                 var asked = new List<IAssetSource>();
-                while (TryGetNextSource(asked, out var source))
+                // When the content changes meanwhile, SharedLoads begins again. next must not be asked before.
+                while (change == s_change && TryGetNextSource(asked, out var source))
                 {
                     asked.Add(source);
                     var asset = await source.LoadAsync<T>(address);
@@ -355,10 +416,10 @@ namespace PFound.ContentDelivery
         }
 
         // By id: several loaders can have the same one, and each is an owner of its own.
-        private static Dictionary<AssetLoaderId, int> CountByLoader(AssetAddress address)
+        private static Dictionary<AssetLoaderId, int> CountByLoader(IReadOnlyDictionary<AssetOwner, int> owners)
         {
             var counts = new Dictionary<AssetLoaderId, int>();
-            foreach (var held in s_assets.OwnersOf(address))
+            foreach (var held in owners)
             {
                 counts.TryGetValue(held.Key.Id, out int count);
                 counts[held.Key.Id] = count + held.Value;
@@ -368,32 +429,40 @@ namespace PFound.ContentDelivery
 
         /// <summary>How many references <paramref name="loader"/> currently holds on <paramref name="address"/>, also while it loads.</summary>
         public static int RefCountFor(AssetAddress address, AssetLoaderId loader) =>
-            CountByLoader(address).TryGetValue(loader, out int count) ? count : 0;
+            CountByLoader(s_assets.OwnersOf(address)).TryGetValue(loader, out int count) ? count : 0;
 
         /// <summary>The live source chain, for the memory reporter to collect bundle residency from.</summary>
         internal static IReadOnlyList<IAssetSource> Sources => s_sources;
 
         /// <summary>
         /// Snapshots every resident asset entry into detached <see cref="AssetMemoryRow"/>s (address, type, total
-        /// and per-owner ref-counts, resolving source). When <paramref name="deep"/>, also measures each asset's
-        /// runtime memory via the Profiler; otherwise the size is left unmeasured (-1).
+        /// and per-owner ref-counts, resolving source), and after them what somebody still holds of content that was replaced.
+        /// When <paramref name="deep"/>, also measures each asset's runtime memory via the Profiler; otherwise the size is left
+        /// unmeasured (-1).
         /// </summary>
         internal static IReadOnlyList<AssetMemoryRow> SnapshotAssetRows(bool deep)
         {
             var rows = new List<AssetMemoryRow>();
-            foreach (var pair in s_assets.Loaded)
-            {
-                var byLoader = new List<LoaderRef>();
-                foreach (var count in CountByLoader(pair.Key))
-                    byLoader.Add(new LoaderRef(count.Key.ToString(), count.Value));
-
-                var asset = pair.Value.Asset;
-                string typeName = asset != null ? asset.GetType().Name : "null";
-                rows.Add(new AssetMemoryRow(
-                    pair.Key.Value, typeName, s_assets.CountOf(pair.Key), pair.Value.Source.GetType().Name, byLoader,
-                    deep ? RuntimeMemorySizeOf(asset) : -1));
-            }
+            foreach (var pair in s_assets.Loaded) rows.Add(RowOf(pair.Key, pair.Value, s_assets.OwnersOf(pair.Key), deep, isReplaced: false));
+            foreach (var (address, loaded, owners) in s_assets.StillHeld) rows.Add(RowOf(address, loaded, owners, deep, isReplaced: true));
             return rows;
+        }
+
+        private static AssetMemoryRow RowOf(
+            AssetAddress address, LoadedAsset loaded, IReadOnlyDictionary<AssetOwner, int> owners, bool deep, bool isReplaced)
+        {
+            int refCount = 0;
+            var byLoader = new List<LoaderRef>();
+            foreach (var count in CountByLoader(owners))
+            {
+                refCount += count.Value;
+                byLoader.Add(new LoaderRef(count.Key.ToString(), count.Value));
+            }
+
+            var asset = loaded.Asset;
+            string typeName = asset != null ? asset.GetType().Name : "null";
+            return new AssetMemoryRow(
+                address.Value, typeName, refCount, loaded.Source.GetType().Name, byLoader, deep ? RuntimeMemorySizeOf(asset) : -1, isReplaced);
         }
 
         // The deep-pass size is meaningful only where the Profiler tracks runtime sizes (editor / dev builds);

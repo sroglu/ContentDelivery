@@ -182,21 +182,13 @@ namespace PFound.ContentDelivery.Tests
             Assert.AreEqual(1, AssetManager.RefCount("a"), "a failed load has nothing to give back");
         });
 
-        // What LoadFailed says from here on, a line for each time.
-        private static List<string> Failures()
-        {
-            var told = new List<string>();
-            AssetManager.LoadFailed += (address, reason) => told.Add($"{address.Value}: {(reason == null ? "nobody has it" : reason.Message)}");
-            return told;
-        }
-
         [UnityTest]
         public IEnumerator LoadFailed_IsRaisedOnceForALoad_BeforeThoseWhoWaitHearOfIt() => UniTask.ToCoroutine(async () =>
         {
             var slow = SlowSource(out var gate);
             slow.Add("a");
             slow.Error = new System.IO.IOException("the line broke");
-            var told = Failures();
+            var told = new HeardFailures();
             var handles = Enumerable.Range(0, 20).Select(i => AssetManager.LoadAssetAsync<TestAsset>("a", new AssetLoaderId("loader " + i))).ToArray();
             var statusThen = AssetLoadingStatus.NotLoaded;
             System.Exception reasonThen = null;
@@ -221,7 +213,7 @@ namespace PFound.ContentDelivery.Tests
         {
             var slow = SlowSource(out var gate);
             slow.Add("a");
-            var told = Failures();
+            var told = new HeardFailures();
             AssetManager.LoadAssetAsync<TestAsset>("ghost").Release();
             var asset = AssetManager.LoadAssetAsync<TestAsset>("a");
             var wrong = AssetManager.LoadAssetAsync<Material>("a");
@@ -232,7 +224,7 @@ namespace PFound.ContentDelivery.Tests
             CollectionAssert.IsEmpty(told, "nobody waited for the ghost, and the asset is there");
 
             slow = SlowSource(out gate);
-            told = Failures();
+            told = new HeardFailures();
             slow.Error = new System.IO.IOException("the line broke");
             AssetManager.LoadAssetAsync<TestAsset>("b").Release();
             gate.TrySetResult(); // and nothing in the log: an error there would fail the test
@@ -246,9 +238,9 @@ namespace PFound.ContentDelivery.Tests
         {
             var slow = SlowSource(out var gate);
             slow.Error = new System.IO.IOException("the line broke");
-            var before = Failures();
+            var before = new HeardFailures();
             AssetManager.LoadFailed += (_, _) => throw new System.InvalidOperationException("a mistake of the game");
-            var after = Failures();
+            var after = new HeardFailures();
             var handle = AssetManager.LoadAssetAsync<TestAsset>("a");
 
             LogAssert.Expect(LogType.Error, new Regex("Load failed for 'a'"));

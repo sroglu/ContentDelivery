@@ -76,6 +76,13 @@ namespace PFound.ContentDelivery.Tests
         }
     }
 
+    /// <summary>What <see cref="AssetManager.LoadFailed"/> says from here on, a line for each time.</summary>
+    internal sealed class HeardFailures : List<string>
+    {
+        public HeardFailures() => AssetManager.LoadFailed += (address, reason) =>
+            Add($"{address.Value}: {(reason == null ? "nobody has it" : reason.Message)}");
+    }
+
     /// <summary>A device with so much room.</summary>
     internal sealed class FakeDiskSpace : IDiskSpace
     {
