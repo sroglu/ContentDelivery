@@ -1128,7 +1128,7 @@ namespace PFound.ContentDelivery.Core.Tests
                 var tablet = new Tablet();
                 Content named = tablet.Make(name, new[] { Bundle("lake") });
                 InstalledContent session = tablet.Start(named);
-                bool isTaken = name.StartsWith("catalog", StringComparison.Ordinal) && !name.EndsWith(".part") && !name.EndsWith(".tmp");
+                bool isTaken = name.StartsWith("catalog", StringComparison.OrdinalIgnoreCase) && !name.EndsWith(".part") && !name.EndsWith(".tmp");
                 AssertEqual(isTaken ? ContentVerdict.NothingNew : ContentVerdict.NoCatalog, session.Judge(name), name);
                 AssertEqual(isTaken, session.Chosen == name, "only then it is loaded, " + name);
                 session.Works();

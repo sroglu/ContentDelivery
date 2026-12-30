@@ -1,4 +1,3 @@
-using System;
 using System.Collections.Generic;
 using System.IO;
 
@@ -18,16 +17,11 @@ namespace PFound.ContentDelivery.Core
         /// </summary>
         public static void KeepOnly(string folder, ICollection<string> keep)
         {
+            // A .meta file belongs to the file or folder whose name it carries, so it stays and goes with that one.
             foreach (string path in Directory.GetFiles(folder))
-                if (!keep.Contains(WithoutMeta(Path.GetFileName(path)))) File.Delete(path);
+                if (!keep.Contains(AssetBundleLayout.WithoutEnding(Path.GetFileName(path), MetaExtension))) File.Delete(path);
             foreach (string path in Directory.GetDirectories(folder))
                 if (!keep.Contains(Path.GetFileName(path))) Directory.Delete(path, true);
         }
-
-        // A .meta file belongs to the file or folder whose name it carries, so it stays and goes with that one.
-        private static string WithoutMeta(string fileName) =>
-            fileName.EndsWith(MetaExtension, StringComparison.Ordinal)
-                ? fileName.Substring(0, fileName.Length - MetaExtension.Length)
-                : fileName;
     }
 }

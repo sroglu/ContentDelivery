@@ -83,6 +83,9 @@ namespace PFound.ContentDelivery.Core
             return v != 0 ? v : Build.CompareTo(other.Build);
         }
 
+        /// <summary>A name without a version is never newer and never older.</summary>
+        public bool IsNewerThan(CatalogNameVersion other) => Parsed && other.Parsed && CompareTo(other) > 0;
+
         // Dotted numeric compare with ordinal fallback for any non-numeric segment.
         private static int CompareAppVersions(string a, string b)
         {

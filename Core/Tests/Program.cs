@@ -36,6 +36,7 @@ namespace PFound.ContentDelivery.Core.Tests
                 Run("GetBundleClosure throws on cycle", () => Closure_Cycle());
                 Run("GetBundleClosure throws on missing bundle", () => Closure_Missing());
                 Run("A bundle has one name on the server, one among the downloads and one inside of the app", () => Places_Names());
+                Run("A file beside the bundles is a bundle, a catalog or neither of them", () => Places_BundleOrCatalog());
                 Run("A bundle is looked for in the app, then among the downloads, and is missing otherwise", () => Places_InThisOrder(temp));
                 Run("What lies in the app is known from its own catalog, whatever a catalog of the server says", () => Places_OnlyTheAppKnowsWhatItHas(temp));
                 Run("An app without content inside has only downloads", () => Places_NothingInTheApp(temp));
@@ -329,6 +330,21 @@ namespace PFound.ContentDelivery.Core.Tests
             AssertEqual("a1 b2 d4", All(AssetBundleLayout.NameOnServer), "the bytes that are sent");
             AssertEqual("a1 c3 d4", All(AssetBundleLayout.NameOfDownload), "the bytes that Unity opens");
             AssertEqual("a1.bundle c3.bundle d4.bundle", All(AssetBundleLayout.NameInTheApp), "the same with the ending that Android leaves alone");
+        }
+
+        private static void Places_BundleOrCatalog()
+        {
+            foreach (var (name, isBundle, isCatalog) in new[]
+            {
+                ("00112233aabbccdd", true, false), ("00112233aabbccdd.bundle", true, false), ("00112233aabbccdd.bundle.meta", false, false),
+                ("catalog_camp_v1.0_b7_prod_70.lzma", false, true), ("Catalog.JSON", false, true), ("the_catalog", true, false),
+                (AssetBundleLayout.EmbeddedCatalogPointerFileName, false, false), (AssetBundleLayout.RemoteCatalogPointerFileName, false, false),
+            })
+            {
+                AssertEqual(isBundle, AssetBundleLayout.IsShippableBundle(name), "is a bundle: " + name);
+                AssertEqual(isBundle, AssetBundleLayout.IsShippableBundle("catalog/" + name), "wherever it lies: " + name);
+                AssertEqual(isCatalog, AssetBundleLayout.IsCatalog(name), "is a catalog: " + name);
+            }
         }
 
         private static void Places_InThisOrder(string root)
@@ -2248,7 +2264,13 @@ namespace PFound.ContentDelivery.Core.Tests
             };
             for (int i = 0; i < ascending.Length; i++)
                 for (int k = 0; k < ascending.Length; k++)
+                {
                     AssertEqual(Math.Sign(i.CompareTo(k)), Math.Sign(ascending[i].CompareTo(ascending[k])), ascending[i] + " against " + ascending[k]);
+                    AssertEqual(i > k, ascending[i].IsNewerThan(ascending[k]), ascending[i] + " is newer than " + ascending[k]);
+                }
+
+            foreach (var version in ascending)
+                Assert(!version.IsNewerThan(CatalogNameVersion.None) && !CatalogNameVersion.None.IsNewerThan(version), "without a version nobody knows which is newer: " + version);
         }
 
         private static void Pointer_NamesNoPath()
