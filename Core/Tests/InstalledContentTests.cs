@@ -2820,7 +2820,7 @@ namespace PFound.ContentDelivery.Core.Tests
                 Directory.CreateDirectory(Folder);
                 File.WriteAllBytes(UnfinishedFile.NameOf(PathOf(catalog)), file);
                 UnfinishedFile.Finish(PathOf(catalog));
-                var provisioner = new BundleProvisioner(Server, Folder, "https://cdn/", hasher: _hasher);
+                var provisioner = new BundleProvisioner(Server, new BundlePlaces(Folder), "https://cdn/", hasher: _hasher);
                 foreach (CatalogBundle bundle in session.MissingBundles(catalog, Decode(file))) provisioner.EnsureBundleAsync(bundle).Wait();
                 Assert(session.Ready(catalog, _hasher.Compute(file)), "all of it is here");
             }

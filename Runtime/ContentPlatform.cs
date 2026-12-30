@@ -66,17 +66,24 @@ namespace PFound.ContentDelivery
 #endif
         }
 
+        // Where earlier versions had their downloads.
+        internal static string[] FoldersOfEarlierVersions(string persistentDataPath) => new[]
+        {
+            Path.Combine(persistentDataPath, AssetBundleLayout.AssetBundlesFolder),
+            Path.Combine(persistentDataPath, ContentDeliveryPaths.ContentFolderName, "cache"),
+        };
+
         // Nobody reads them any more, and they lie in the backup. An app also starts when they cannot be deleted.
         internal static void DeleteDownloadsOfEarlierVersions(string persistentDataPath)
         {
-            foreach (string folder in new[]
-            {
-                Path.Combine(persistentDataPath, AssetBundleLayout.AssetBundlesFolder),
-                Path.Combine(persistentDataPath, ContentDeliveryPaths.ContentFolderName, "cache"),
-            })
+            foreach (string folder in FoldersOfEarlierVersions(persistentDataPath))
             {
                 if (!Directory.Exists(folder)) continue;
-                try { Directory.Delete(folder, true); }
+                try
+                {
+                    Directory.Delete(folder, true);
+                    Debug.Log($"[ContentDelivery] Deleted '{folder}'. Earlier versions of the library had their downloads there.");
+                }
                 catch (Exception e) { Debug.LogWarning($"[ContentDelivery] The downloads of an earlier version stay in '{folder}': {e.Message}"); }
             }
         }

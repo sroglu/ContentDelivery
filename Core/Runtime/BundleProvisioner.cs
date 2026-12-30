@@ -54,12 +54,6 @@ namespace PFound.ContentDelivery.Core
             _diskSpace = diskSpace ?? new DriveDiskSpace();
         }
 
-        /// <summary>For an app without content inside: every bundle is a download and goes into <paramref name="cacheDirectory"/>.</summary>
-        public BundleProvisioner(
-            IDownloadTransport transport, string cacheDirectory, string baseUrl,
-            int maxAttempts = 3, IContentHasher hasher = null, IDiskSpace diskSpace = null)
-            : this(transport, new BundlePlaces(cacheDirectory), baseUrl, maxAttempts, hasher, diskSpace) { }
-
         /// <summary>Where the bundles are.</summary>
         public BundlePlaces Places { get; }
 
@@ -324,19 +318,32 @@ namespace PFound.ContentDelivery.Core
         /// For a bundle whose file cannot be opened. A file with other bytes than its name says is deleted, so that the next
         /// <see cref="EnsureBundleAsync"/> fetches it again. So is one that cannot be read, unless only the app has too many
         /// files open. One with the right bytes stays: a download would bring the same ones, and without internet none at all.
-        /// Nothing inside of the app is ever deleted.
+        /// Nothing inside of the app is ever deleted, there it only says whether the file is damaged.
         /// </summary>
         /// <returns>Whether the next request can work, and a sentence for the error: what became of the file.</returns>
         public async Task<(bool Retryable, string Why)> DeleteDamagedAsync(CatalogBundle bundle)
         {
-            if (Places.IsInTheApp(bundle))
-                return (false, "It lies inside of the app, where nothing is deleted. The app itself is damaged: it has to be installed again, " +
-                               "or its content has to be built again.");
+            if (Places.Find(bundle, out string inTheApp) == BundlePlace.InTheApp)
+                return await LookInTheAppAsync(inTheApp, AssetBundleLayout.NameOfDownload(bundle));
             string path = GetCachePath(bundle);
             (bool, string) end = default;
             await InTurnAsync(path, isDownload: false, s_nobody,
                 _ => RunBesideCaller(() => end = DeleteWhenDamaged(path), CancellationToken.None), CancellationToken.None);
             return end;
+        }
+
+        private async Task<(bool Retryable, string Why)> LookInTheAppAsync(string path, string hash)
+        {
+            const string WhatToDo = "it has to be installed again, or its content has to be built again.";
+            if (AssetBundleLayout.IsUrl(path)) // .NET cannot read it there, so nobody knows whether it is whole
+                return (false, "It lies inside of the app. Either a bundle with this name is open already, then Unity says so in the log. " +
+                               "Or the app itself is damaged: " + WhatToDo);
+
+            (bool IsDamaged, bool Retryable, string Finding) file = default;
+            await RunBesideCaller(() => file = Look(path, hash), CancellationToken.None);
+            return file.IsDamaged
+                ? (false, "It lies inside of the app. " + file.Finding + ". The app itself is damaged: " + WhatToDo)
+                : (file.Retryable, "It lies inside of the app. " + file.Finding);
         }
 
         // What cannot be read is of no use, and nothing else would ever take it away. When it was only for a moment, that costs
@@ -345,25 +352,34 @@ namespace PFound.ContentDelivery.Core
         {
             if (!File.Exists(path)) return (true, "The file is gone, the next request fetches it again.");
 
-            string damage = "has wrong bytes";
-            try
-            {
-                if (HasHash(path, Path.GetFileName(path))) return (false, "The file has the right bytes and stays.");
-            }
-            catch (Exception e) when (IsFileError(e))
-            {
-                if (e.HResult == TooManyOpenFiles) return (true, "The file cannot be read now (" + e.Message + ") and stays.");
-                damage = "cannot be read (" + e.Message + ")";
-            }
-
+            var (isDamaged, retryable, finding) = Look(path, Path.GetFileName(path));
+            if (!isDamaged) return (retryable, finding);
             try
             {
                 File.Delete(path);
-                return (true, "The file " + damage + " and is deleted, the next request fetches it again.");
+                return (true, finding + " and is deleted, the next request fetches it again.");
             }
             catch (Exception e) when (IsFileError(e))
             {
-                return (false, "The file " + damage + " and cannot be deleted: " + e.Message);
+                return (false, finding + " and cannot be deleted: " + e.Message);
+            }
+        }
+
+        // Whether the file is the reason why Unity opens nothing. There are others, and then a new file would not help.
+        private (bool IsDamaged, bool Retryable, string Finding) Look(string path, string hash)
+        {
+            try
+            {
+                return HasHash(path, hash)
+                    ? (false, false, "The file has the right bytes and stays. Unity says in the log what is wrong, " +
+                                     "for example that a bundle with this name is open already.")
+                    : (true, false, "The file has wrong bytes");
+            }
+            catch (Exception e) when (IsFileError(e))
+            {
+                return e.HResult == TooManyOpenFiles
+                    ? (false, true, "The file cannot be read now (" + e.Message + ") and stays.")
+                    : (true, false, "The file cannot be read (" + e.Message + ")");
             }
         }
 
