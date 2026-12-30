@@ -45,9 +45,10 @@ namespace PFound.ContentDelivery.Core
     /// without news writes nothing.
     /// <para>
     /// A start: <see cref="Open"/>. When the server has named a catalog, <see cref="Judge"/>, and if it says so the download: the
-    /// catalog, then <see cref="MissingBundles"/>, then <see cref="Ready"/>. <see cref="Begin"/> before anything of the content is
-    /// opened; what the server says after that is for the next start. When the first screen stands <see cref="Works"/> and
-    /// <see cref="Sweep"/>, otherwise <see cref="Fails"/>, and the session goes on with the content of the app.
+    /// catalog into its place, then <see cref="MissingBundles"/>, then <see cref="Ready"/>, and when that says no, all three once
+    /// more. <see cref="Begin"/> before anything of the content is opened; what the server says after that is for the next start.
+    /// When the first screen stands <see cref="Works"/> and <see cref="Sweep"/>, otherwise <see cref="Fails"/>, and the session
+    /// goes on with the content of the app.
     /// </para>
     /// Not made for several threads: the calls have to come one after another. Nothing here asks the network.
     /// </summary>
@@ -197,38 +198,52 @@ namespace PFound.ContentDelivery.Core
         /// <summary>
         /// The bundles that have to be loaded before a content is complete: they lie neither in the app nor among the downloads.
         /// A file that is cut off is deleted here, because <see cref="BundleProvisioner"/> trusts a file by its name and would
-        /// never fetch it again.
+        /// never fetch it again. Nothing has to be loaded for a content that is not the one to load any more: the server can
+        /// name something else while its catalog comes.
         /// </summary>
         /// <param name="catalog">
-        /// The content that <see cref="Judge"/> wants to have loaded. Whoever has loaded it has checked it: the file name of a
-        /// bundle must be no path, because this can delete that file. Its catalog file has to lie among the downloads first:
-        /// <see cref="Sweep"/> reads there which bundles it must not delete.
+        /// The name that <see cref="Judge"/> wants to have loaded. The file has to lie in its place each time before this is
+        /// called: <see cref="Sweep"/> reads there which bundles it must not delete.
         /// </param>
-        public IReadOnlyList<CatalogBundle> MissingBundles(Catalog catalog)
+        /// <param name="opened">
+        /// What stands in it. Whoever has loaded it has checked it: the file name of a bundle must be no path, because this can
+        /// delete that file.
+        /// </param>
+        public IReadOnlyList<CatalogBundle> MissingBundles(string catalog, Catalog opened)
         {
-            var missing = _files.DeleteBrokenAndListMissing(catalog ?? throw new ArgumentNullException(nameof(catalog)));
+            if (opened == null) throw new ArgumentNullException(nameof(opened));
+            if (catalog != _loading) return Array.Empty<CatalogBundle>();
+            if (!_files.Has(catalog)) throw new InvalidOperationException("First the file '" + catalog + "' has to lie among the downloads.");
+
+            var missing = _files.DeleteBrokenAndListMissing(opened);
             if (!_hasBegun) Choose(); // the chosen one can have needed a file that was damaged
             return missing;
         }
 
         /// <summary>
-        /// The content that had to be loaded is complete now. Before <see cref="Begin"/> it is chosen at once, later it waits for
-        /// the next start. When it is not chosen then, its files are not what they should be.
+        /// The content that had to be loaded is here. Before <see cref="Begin"/> it is chosen at once, later it waits for the
+        /// next start.
         /// </summary>
         /// <param name="hash">Of the bytes of the catalog as they came from the server. A later start compares it with the file.</param>
-        public void Ready(string catalog, string hash)
+        /// <returns>
+        /// Whether that is true. False when a file of it is missing or damaged: one that was here when the download began can be
+        /// deleted since, <see cref="MissingBundles"/> names it then. False also when it is not the one to load any more. Nothing
+        /// is noted then, so a content that waits keeps its place.
+        /// </returns>
+        public bool Ready(string catalog, string hash)
         {
             if (string.IsNullOrEmpty(hash)) throw new ArgumentException("The hash of the catalog file is missing.", nameof(hash));
 
-            // A download can end late: the server has named something else since, or this content has failed in the meantime.
-            if (catalog != _loading || _note.IsBad(catalog)) return;
+            var content = new NotedContent(catalog, hash);
+            if (catalog != _loading || !_files.IsComplete(content)) return false;
 
             _loading = string.Empty;
             // It has a place in the note already when only a file of it was missing, and keeps that: a good content that has got a
             // lost bundle back is still the last one that has worked.
-            _note.Add(new NotedContent(catalog, hash));
+            _note.Add(content);
             if (!_hasBegun) Choose();
             _file.TryWrite(_note);
+            return true;
         }
 
         /// <summary>
@@ -296,6 +311,7 @@ namespace PFound.ContentDelivery.Core
             _hasWorked = false;
             if (_note.StartsOf(catalog) == 0) _note.AddStart(catalog);
             if (!fileWasDamaged || _note.StartsOf(catalog) >= StartsOnTrial) _note.CallBad(catalog);
+            if (_note.IsBad(_loading)) _loading = string.Empty; // the owner had taken it back and named it again in this session
             _file.TryWrite(_note);
             return true;
         }
@@ -355,6 +371,8 @@ namespace PFound.ContentDelivery.Core
                 if (!IsHere(bundle)) return false;
             return true;
         }
+
+        public bool Has(string file) => _folder.TryGetSize(file, out _);
 
         public IReadOnlyList<CatalogBundle> DeleteBrokenAndListMissing(Catalog catalog)
         {
