@@ -48,6 +48,7 @@ namespace PFound.ContentDelivery.Core.Tests
             Program.Run("InstalledContent: what the server takes back while it runs does not become good", Judge_WhileItRuns);
             Program.Run("InstalledContent: the chosen content can have lost a file when the server names it", Judge_LostAFile);
             Program.Run("InstalledContent: what is ready is taken at once, after the beginning at the next start", Ready_NowOrNext);
+            Program.Run("InstalledContent: an app with its own content hears of a good download that is here", AnotherWaits_WithTheContentOfTheApp);
             Program.Run("InstalledContent: what is ready too late, or was not asked for, is not taken", Ready_NotAskedFor);
             Program.Run("InstalledContent: what is not complete is not ready, and says so", Ready_NotComplete);
             Program.Run("InstalledContent: what works is good and is not counted any more", Works_IsGood);
@@ -1418,6 +1419,78 @@ namespace PFound.ContentDelivery.Core.Tests
             AssertEqual(first.Name, session.Chosen, "so it is taken");
             Assert(!session.Ready(first.Name), "nobody waits for it any more");
             AssertEqual(first.Name, session.Begin(), "and nothing takes it away again");
+        }
+
+        private static void AnotherWaits_WithTheContentOfTheApp()
+        {
+            // A newer one did not work, and the one before it is still good.
+            var tablet = new Tablet();
+            Content good = tablet.Make(4), broken = tablet.Make(5);
+            tablet.StartThatWorks(good);
+            InstalledContent session = tablet.Start(broken);
+            session.Fails(fileWasDamaged: false);
+            Assert(session.IsContentOfTheApp && session.IsAnotherWaiting, "the good one is still here");
+            AssertEqual(ContentVerdict.KnownAsBad, session.Judge(broken.Name), "nobody has taken it back yet");
+            Assert(session.IsAnotherWaiting, "that changes nothing");
+            session.Judge(good.Name);
+            Assert(session.IsAnotherWaiting, "also when the owner has gone back to it");
+            session = tablet.Open();
+            AssertEqual(good.Name, session.Begin(), "that is what the next session takes");
+            Assert(!session.IsAnotherWaiting, "and then nothing waits");
+
+            // The good one does not work any more either. Then nothing is left.
+            session.Fails(fileWasDamaged: false);
+            Assert(!session.IsAnotherWaiting, "both are bad");
+
+            // The owner takes everything back.
+            tablet = new Tablet();
+            tablet.StartThatWorks(good = tablet.Make(4));
+            session = tablet.Start(tablet.Make(5));
+            session.Fails(fileWasDamaged: false);
+            session.Judge(tablet.InTheApp.Name);
+            Assert(!session.IsAnotherWaiting, "the content of the app is the one that is wanted");
+
+            // A file was missing at the start, and comes while the app runs. The content stands in the line as good or on trial.
+            foreach (bool hasWorked in new[] { true, false })
+            {
+                tablet = new Tablet();
+                session = tablet.Start(good = tablet.Make(4));
+                if (hasWorked) session.Works();
+                tablet.Disk.Stored.Remove(HashOf("lake4"));
+                session = tablet.StartWithoutInternet();
+                Assert(session.IsContentOfTheApp && !session.IsAnotherWaiting, "it is not whole, has worked: " + hasWorked);
+                AssertEqual(ContentVerdict.Load, session.Judge(good.Name), "the file is missing");
+                Assert(tablet.Load(session, good) && session.IsAnotherWaiting, "now it is whole, has worked: " + hasWorked);
+                session = tablet.Open();
+                AssertEqual(good.Name, session.Begin(), "the next session takes it, has worked: " + hasWorked);
+                Assert(!session.IsAnotherWaiting, "and then nothing waits, has worked: " + hasWorked);
+            }
+
+            // A start of the good one did not say that it works, and now the device is full: its starts cannot be counted, so nobody takes
+            // it. An app that began anew for it would do that after every question.
+            tablet = new Tablet();
+            tablet.StartThatWorks(good = tablet.Make(4));
+            tablet.StartWithoutInternet();
+            tablet.Disk.Has = FakeDisk.Trouble.NoRoom;
+            for (int start = 1; start <= 3; start++)
+            {
+                session = tablet.Start(good);
+                Assert(session.IsContentOfTheApp && !session.IsAnotherWaiting, "a full disk, start " + start);
+                AssertEqual(ContentVerdict.NothingNew, session.Judge(good.Name), "it is here");
+                Assert(!session.IsAnotherWaiting, "nor after a question, start " + start);
+            }
+            tablet.Disk.Has = FakeDisk.Trouble.None;
+            AssertEqual(good.Name, tablet.Start(good).Chosen, "with room it is taken");
+
+            // The same with one that is on trial and nothing good before it.
+            tablet = new Tablet();
+            session = tablet.Open();
+            session.Judge((good = tablet.Make(4)).Name);
+            tablet.Fetch(session, good);
+            tablet.Disk.Has = FakeDisk.Trouble.NoRoom;
+            Assert(session.Ready(good.Name), "only the memory knows it");
+            session.Begin();
+            Assert(session.IsContentOfTheApp && !session.IsAnotherWaiting, "on trial and a full disk");
         }
 
         private static void Ready_NotAskedFor()

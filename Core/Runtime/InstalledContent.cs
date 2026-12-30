@@ -92,6 +92,7 @@ namespace PFound.ContentDelivery.Core
         private bool _isInBackground;
         private bool _hasBegun;
         private bool _hasWorked;
+        private bool _couldNotCount;             // there was no room for the note, so what stands first in the line was not taken
 
         internal InstalledContent(
             IDownloadsFolder folder, string appVersion, string catalogInTheApp, DownloadedFiles files, Catalog inside = null)
@@ -415,7 +416,10 @@ namespace PFound.ContentDelivery.Core
             // First the count, then the content. Without the note nobody would count, and a content that ends the app would be
             // taken for ever.
             while (!TryCountStart())
+            {
+                _couldNotCount = true;
                 if (_chosen.Catalog != _note.Trial.Catalog || !TryChoose(_note.Good)) ChooseTheApp();
+            }
             WriteAll(); // what this start has found out. Without it the next one finds out the same.
             // When there is no room even for that, the content is taken all the same. It has worked.
             if (!_chosen.IsNone && !IsOnTrial) _file.Mark();
@@ -461,10 +465,17 @@ namespace PFound.ContentDelivery.Core
 
         /// <summary>
         /// A session that begins now takes another content than this one: a newer one is whole here and waits, or the owner has gone
-        /// back behind the one in use. A content that has only lost a file is no reason, it gets that file again.
+        /// back behind the one in use, or this session has the content of the app although an earlier download is good. That is so after
+        /// a newer one did not work, and when a file was missing at the start and has come since. A content that has only lost a file is
+        /// no reason, it gets that file again. Neither is one that this session could not take because the device is full: the next one
+        /// could not take it either.
         /// </summary>
         public bool IsAnotherWaiting =>
-            _hasBegun && (IsHere(_note.Next) || !_chosen.IsNone && _note.Find(_chosen.Catalog).IsNone);
+            _hasBegun && (IsHere(_note.Next) || (_chosen.IsNone ? IsDownloadLeft : _note.Find(_chosen.Catalog).IsNone));
+
+        private bool IsDownloadLeft => !_couldNotCount && (IsNotInUseAndHere(_note.Trial) || IsNotInUseAndHere(_note.Good));
+
+        private bool IsNotInUseAndHere(NotedContent content) => content.Catalog != _inUse.Catalog && _files.IsComplete(content);
 
         /// <summary>The app is in front again, so this start counts as a whole one again.</summary>
         public void ComesToFront() => SetBackground(false);

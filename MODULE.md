@@ -657,7 +657,8 @@ if (session.IsAnotherWaiting)                   // newer content is whole here, 
 }
 ```
 
-`IsAnotherWaiting` is not the same as the outcome: what came quietly some time ago is `NothingNew` for the server, and it still
+It is also true when the app has its own content in use although a good download is here: a newer one did not work and was thrown
+out, or a file was missing at the start and has come since. `IsAnotherWaiting` is not the same as the outcome: what came quietly some time ago is `NothingNew` for the server, and it still
 waits. Packs that were on their way end with the session, and `PacksToLoad` of the next one names them.
 
 **The older ways to start** know nothing of all this. A new content is in use as soon as its catalog is here, its bundles come
