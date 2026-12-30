@@ -799,7 +799,10 @@ namespace PFound.ContentDelivery.Tests
             Assert.AreEqual(sources, AssetManager.Sources.Count, "nothing is registered");
 
             Name(_first);
-            AssertOutcome(UpdateResult.Loaded, "4 new bundle(s)", await _session.UpdateAsync()); // however long it takes
+            var update = _session.UpdateAsync();
+            LogAssert.Expect(LogType.Error, new Regex("There is no content to use.*The loading still runs."));
+            Assert.IsFalse(_session.Use(), "it does not wait, the loading needs this thread");
+            AssertOutcome(UpdateResult.Loaded, "4 new bundle(s)", await update); // however long it takes
             Assert.IsTrue(_session.HasContent);
             Assert.IsTrue(_session.Use(), "the second time");
             Assert.AreEqual("forest1 lake1 sea1", await OnTheScreen());
