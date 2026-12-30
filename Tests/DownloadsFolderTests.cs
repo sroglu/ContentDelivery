@@ -40,9 +40,14 @@ namespace PFound.ContentDelivery.Tests
         [Test]
         public void ThereIsOne_ForEveryoneWhoNamesNoOther()
         {
-            string folder = Path.Combine(Application.persistentDataPath, "PFoundContent", "Android");
-            Assert.AreEqual(folder, ContentPlatform.DownloadsFolder("Android"));
-            Assert.AreEqual(folder, RemoteCatalogResolver.Normalize(new ContentServiceOptions { PlatformFolder = "Android" }).CacheDirectory);
+            string content = Path.Combine(Application.persistentDataPath, "PFoundContent"), earlier = Path.Combine(content, "cache");
+            Directory.CreateDirectory(earlier);
+            Assert.AreEqual(Path.Combine(content, "Android"), ContentPlatform.DownloadsFolder("Android"));
+            Assert.AreEqual(Path.Combine(content, ContentPlatform.ActivePlatformFolder()), ContentPlatform.DownloadsFolder());
+            Assert.IsFalse(Directory.Exists(earlier), "whoever asks for it takes the one of earlier versions away");
+
+            Assert.AreEqual(Path.Combine(content, "Android"),
+                RemoteCatalogResolver.Normalize(new ContentServiceOptions { PlatformFolder = "Android" }).CacheDirectory);
         }
 
         [Test]

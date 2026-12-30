@@ -195,9 +195,14 @@ namespace PFound.ContentDelivery.Tests
         protected (Catalog Catalog, string Folder) Installed(ContentBuildReport report)
         {
             string app = Path.Combine(Root, "app", Guid.NewGuid().ToString("N"));
-            Directory.CreateDirectory(app);
-            foreach (string file in Directory.GetFiles(report.AppDirectory)) File.Copy(file, Path.Combine(app, Path.GetFileName(file)));
+            CopyFiles(report.AppDirectory, app);
             return (CatalogJson.Parse(report.CatalogJson), app);
+        }
+
+        protected static void CopyFiles(string from, string to)
+        {
+            Directory.CreateDirectory(to);
+            foreach (string file in Directory.GetFiles(from)) File.Copy(file, Path.Combine(to, Path.GetFileName(file)), overwrite: true);
         }
     }
 

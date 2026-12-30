@@ -122,17 +122,31 @@ namespace PFound.ContentDelivery.Tests
 
         // ----- an app in the store -----
 
-        /// <summary>Builds the app, publishes its content and returns the folder that the finished app has inside.</summary>
-        private string Release(CatalogEditorConfig config, string server, params string[] groups)
+        /// <summary>
+        /// Two releases, each with an app and a publish, and every group is Local. The second one has another tree and a hut.
+        /// </summary>
+        /// <returns>The server, what the two apps have inside, and the files that the second publish has brought.</returns>
+        private (string Origin, string Yesterday, string Today, string[] News) ReleaseTwice(string name)
         {
-            var report = CatalogEditorBuildRunner.Build(config, groups.Select(group => LocalGroup(group, group + ".prefab")).ToArray());
-            Directory.CreateDirectory(server);
-            foreach (string file in Directory.GetFiles(report.PublishDirectory)) File.Copy(file, Path.Combine(server, Path.GetFileName(file)), overwrite: true);
+            string origin = Path.Combine(Root, name), server = Path.Combine(origin, AssetBundleLayout.AssetBundlesFolder, ContentPlatform.ActivePlatformFolder());
+            var config = MakeConfig(name, isOffline: false);
+            string Release(string app, params string[] groups)
+            {
+                var report = CatalogEditorBuildRunner.Build(config, groups.Select(group => LocalGroup(group, group + ".prefab")).ToArray());
+                CopyFiles(report.PublishDirectory, server);
+                CopyFiles(ContentPlatform.GetEmbeddedAssetBundlePath(), Path.Combine(origin, app));
+                return Path.Combine(origin, app);
+            }
 
-            string app = Path.Combine(Root, "app", Guid.NewGuid().ToString("N"));
-            Directory.CreateDirectory(app);
-            foreach (string file in Directory.GetFiles(ContentPlatform.GetEmbeddedAssetBundlePath())) File.Copy(file, Path.Combine(app, Path.GetFileName(file)));
-            return app;
+            using (PutContentOfTheGameAside())
+            {
+                string yesterday = Release("yesterday", "tree", "boat");
+                string[] before = NamesIn(server);
+                Repaint("bark", 2);
+                string today = Release("today", "tree", "boat", "hut");
+                Repaint("bark", 1);
+                return (origin, yesterday, today, NamesIn(server).Except(before).ToArray());
+            }
         }
 
         private static void Repaint(string material, int scale)
@@ -141,33 +155,23 @@ namespace PFound.ContentDelivery.Tests
             AssetDatabase.SaveAssets();
         }
 
+        private static RemoteContentConfig ServerAt(string origin, string catalog = null) =>
+            new RemoteContentConfig(new Uri(origin).AbsoluteUri, ContentPlatform.ActivePlatformFolder(), catalog);
+
         [UnityTest]
         public IEnumerator AnAppInTheStore_DownloadsWhatIsNewInTheLocalGroups_UntilAnUpdateHasItInside() => UniTask.ToCoroutine(async () =>
         {
-            string platform = ContentPlatform.ActivePlatformFolder(), origin = Path.Combine(Root, "server");
-            string server = Path.Combine(origin, AssetBundleLayout.AssetBundlesFolder, platform), downloads = Path.Combine(Root, "downloads_in_the_store");
-            var remote = new RemoteContentConfig(new Uri(origin).AbsoluteUri, platform, catalogFileName: null);
+            var (origin, yesterday, today, news) = ReleaseTwice("store");
+            string downloads = Path.Combine(Root, "downloads_in_the_store");
+            var remote = ServerAt(origin);
             ContentServiceOptions Device(string app) => new ContentServiceOptions { PlatformFolder = app, CacheDirectory = downloads };
-
-            string yesterday, today;
-            string[] publishedYesterday;
-            var config = MakeConfig("store", isOffline: false);
-            using (PutContentOfTheGameAside())
-            {
-                yesterday = Release(config, server, "tree", "boat");
-                publishedYesterday = NamesIn(server);
-                Repaint("bark", 2);
-                today = Release(config, server, "tree", "boat", "hut");
-                Repaint("bark", 1);
-            }
 
             // No update from the store yet. What has changed and what is new comes from the server, and the boat is in the app.
             var start = await ContentDeliveryBootstrap.InitializeWithFallbackAsync(remote, Device(yesterday));
             Assert.AreEqual(CatalogSource.Download, start.Origin, start.Error);
             await AssertEverythingIsThere(start.Source);
-            var isNew = NamesIn(server).Except(publishedYesterday).ToList();
-            Assert.AreEqual(3, isNew.Count, "the catalog, the bundle of the tree and the one of the hut");
-            CollectionAssert.AreEquivalent(isNew, NamesIn(downloads));
+            Assert.AreEqual(3, news.Length, "the catalog, the bundle of the tree and the one of the hut");
+            CollectionAssert.AreEquivalent(news, NamesIn(downloads));
 
             // The next start has it all. The synchronous service looks in the same places.
             var next = await ContentCatalogService.AcquireCatalogAsync(remote, Device(yesterday));
@@ -180,12 +184,26 @@ namespace PFound.ContentDelivery.Tests
             }
 
             // The update from the store has everything inside and needs neither the server nor the downloads.
-            Directory.Delete(origin, true);
+            Directory.Delete(Path.Combine(origin, AssetBundleLayout.AssetBundlesFolder), true);
             Directory.Delete(downloads, true);
             start = await ContentDeliveryBootstrap.InitializeWithFallbackAsync(remote, Device(today));
             Assert.AreEqual(CatalogSource.Embedded, start.Origin, start.Error);
             await AssertEverythingIsThere(start.Source);
             Assert.IsFalse(Directory.Exists(downloads), "nothing is written");
+        });
+
+        [UnityTest]
+        public IEnumerator AStartThatNamesACatalogOfTheServer_StillOpensWhatTheAppHasInside() => UniTask.ToCoroutine(async () =>
+        {
+            var (origin, yesterday, _, news) = ReleaseTwice("named");
+            string catalog = news.Single(file => file.StartsWith("catalog")), downloads = Path.Combine(Root, "downloads_beside_a_named_catalog");
+            var server = ServerAt(origin, catalog);
+            using (PutContentOfTheGameAside())
+            {
+                CopyFiles(yesterday, ContentPlatform.GetEmbeddedAssetBundlePath());
+                await AssertEverythingIsThere(await ContentDeliveryBootstrap.InitializeAsync(server.ResolveContentUrl(), server.GetCatalogUrl(), downloads));
+            }
+            CollectionAssert.AreEquivalent(news.Where(file => file != catalog), NamesIn(downloads), "the boat is in the app");
         });
 
         private static readonly (string Address, string Picture)[] s_today = { ("tree", "bark*2"), ("boat", "sail*1"), ("hut", "roof*1") };
