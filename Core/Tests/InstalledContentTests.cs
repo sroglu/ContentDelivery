@@ -247,11 +247,13 @@ namespace PFound.ContentDelivery.Core.Tests
             public Content Add(Content content) => _contents[content.Name] = content;
 
             /// <summary>As the next start does it.</summary>
-            public InstalledContent Open()
-            {
-                var files = new DownloadedFiles(Disk, IsInTheApp, bytes => _contents[Encoding.UTF8.GetString(bytes)].Catalog, Hasher);
-                return new InstalledContent(Disk, AppVersion, InTheApp.Name, files);
-            }
+            public InstalledContent Open() => OpenWith(Decode);
+
+            public InstalledContent OpenWith(Func<byte[], Catalog> decode) =>
+                new InstalledContent(Disk, AppVersion, InTheApp.Name, new DownloadedFiles(Disk, IsInTheApp, decode, Hasher));
+
+            private Catalog Decode(byte[] bytes) => _contents.TryGetValue(Encoding.UTF8.GetString(bytes), out Content content)
+                ? content.Catalog : throw new ContentDeliveryException("These bytes are no catalog.");
 
             private bool IsInTheApp(CatalogBundle bundle) => InTheApp.BundleFiles.Contains(bundle.Hash);
 
@@ -618,6 +620,8 @@ namespace PFound.ContentDelivery.Core.Tests
             }
             tablet.Disk.Stored[HashOf("lake9")] = new byte[5];
             AssertChosen(true, "all is right again");
+            AssertThrows<InvalidOperationException>(
+                () => tablet.OpenWith(_ => throw new InvalidOperationException("a mistake in the code")), "that is no damaged file, so it is told");
 
             tablet.Disk.Stored[content.Name] = tablet.Make(8, "forest").File;
             AssertChosen(false, "a catalog that opens but has other bytes than after the download");

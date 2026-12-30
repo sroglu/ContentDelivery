@@ -106,7 +106,8 @@ namespace PFound.ContentDelivery.Core
         /// Whether a bundle, of any catalog, lies inside of the app. Then nobody looks for it in the folder.
         /// </param>
         /// <param name="decode">
-        /// Opens the bytes of a catalog file, see <see cref="CatalogCodec"/>. Throws when they are damaged.
+        /// Opens the bytes of a catalog file, see <see cref="CatalogCodec"/>. Throws a <see cref="ContentDeliveryException"/>
+        /// when they are damaged. Any other error is a mistake in it and is not caught here.
         /// </param>
         /// <param name="hasher">Has made the hashes that <see cref="Ready"/> gets, and the names of the bundles.</param>
         /// <remarks>
@@ -524,7 +525,7 @@ namespace PFound.ContentDelivery.Core
                 catalog = _decode(bytes);
                 return true;
             }
-            catch (Exception)
+            catch (ContentDeliveryException)
             {
                 return false; // damaged, whatever the decoder says about it
             }
