@@ -38,15 +38,18 @@ namespace PFound.ContentDelivery.Core
     /// <list type="bullet">
     ///   <item>New content is on trial until the app says that it works.</item>
     ///   <item>Two starts without that word make it bad, and so does the word that it does not work. This device never takes
-    ///         and never loads it again.</item>
+    ///         and never loads it again. One that has worked before has four such starts.</item>
     ///   <item>A start that ends while the app is in the background counts half: often only the child has gone home.</item>
+    ///   <item>Often it is not the content but a file that this device has damaged. So after a start without that word all its
+    ///         files are compared, and a damaged one is deleted and comes again.</item>
     ///   <item>Then the last content that has worked is taken, and without one the content of the app.</item>
     ///   <item>When the owner goes back to an earlier content on the server, the devices go back too.</item>
     ///   <item>After an update of the app the content inside of it wins, and all others are forgotten.</item>
     /// </list>
     /// What a device knows about its contents stands in a note among the downloads (<see cref="ContentNote"/>). It is written
     /// before a content on trial is touched, so an app that ends at any moment does not try the same one for ever. A start
-    /// without news writes nothing.
+    /// without news does not write it: with a content that has worked, an empty file lies beside it until the word comes, and
+    /// with the content of the app nothing is written at all.
     /// <para>
     /// A start: <see cref="Open"/>. When the server has named a catalog, <see cref="Judge"/>, and if it says so the download: the
     /// catalog into its place, then <see cref="MissingBundles"/>, then <see cref="Ready"/>, and when that says no, all three once
@@ -58,13 +61,11 @@ namespace PFound.ContentDelivery.Core
     /// </summary>
     public sealed class InstalledContent
     {
-        // Each start that has taken a content and has not said that it works raises the doubt about it.
+        // Each start that has taken a content and has not said that it works raises the doubt about it. When the content has
+        // worked before, something else is to blame more often.
         private const int IsBadAt = 8;
         private const int StartOnTrial = 4;
-        // When it ends in the background. The child has gone home while the loading page stood, and the system has ended the app
-        // later: that is no fault of the content. But everybody goes home from a first screen that hangs, so it cannot count
-        // nothing at all.
-        private const int StartInBackground = StartOnTrial / 2;
+        private const int StartOfGood = 2;
 
         private readonly DownloadedFiles _files;
         private readonly NoteFile _file;
@@ -84,8 +85,15 @@ namespace PFound.ContentDelivery.Core
             _note = _file.Read(appVersion, catalogInTheApp);
             _versionInNames = CatalogNameVersion.Parse(CatalogNameVersion.Compose("app", appVersion, 0)).AppVersion;
 
+            // The last start has taken the good content and has not said how it was. When there is a doubt about it in the note,
+            // it stands for that same start: with one the marker is not made.
+            if (_file.IsMarked && !_note.Good.IsNone && _note.DoubtOf(_note.Good.Catalog) == 0)
+                _note.SetDoubt(_note.Good.Catalog, StartOfGood);
+
             // Before another one is chosen: a trial that only made room for the next content could come back with its two starts.
             foreach (string catalog in _note.WithDoubt(IsBadAt)) _note.CallBad(catalog);
+            foreach (NotedContent content in new[] { _note.Good, _note.Trial, _note.Next })
+                if (_note.DoubtOf(content.Catalog) > 0) _files.DeleteDamaged(content);
             Choose();
         }
 
@@ -99,6 +107,7 @@ namespace PFound.ContentDelivery.Core
         /// Opens the bytes of a catalog file, see <see cref="CatalogCodec"/>. Throws when they are damaged.
         /// </param>
         /// <param name="hasher">Has made the hashes that <see cref="Ready"/> gets, and the names of the bundles.</param>
+        /// <remarks>After a start without the good word this reads all bundles of that content, and that can take a while.</remarks>
         public static InstalledContent Open(
             string folder, string appVersion, string catalogInTheApp,
             Func<CatalogBundle, bool> isInTheApp, Func<byte[], Catalog> decode, IContentHasher hasher)
@@ -128,8 +137,8 @@ namespace PFound.ContentDelivery.Core
         public bool IsContentOfTheApp => _chosen.IsNone;
 
         /// <summary>
-        /// The chosen content still has to show that it works, so <see cref="Begin"/> counts its starts. That is new content, and
-        /// also a good one after one of its files was damaged.
+        /// The chosen content still has to show that it works. That is new content, and also a good one after a start that has not
+        /// said so.
         /// </summary>
         public bool IsOnTrial =>
             !_chosen.IsNone && (_chosen.Catalog == _note.Trial.Catalog || _note.DoubtOf(_chosen.Catalog) > 0);
@@ -229,7 +238,7 @@ namespace PFound.ContentDelivery.Core
             if (catalog != _loading) return Array.Empty<CatalogBundle>();
             if (!_files.Has(catalog)) throw new InvalidOperationException("First the file '" + catalog + "' has to lie among the downloads.");
 
-            var missing = _files.DeleteBrokenAndListMissing(opened);
+            var missing = _files.DeleteBrokenAndListMissing(opened, compareBytes: _note.DoubtOf(catalog) > 0);
             if (!_hasBegun) Choose(); // the chosen one can have needed a file that was damaged
             return missing;
         }
@@ -263,10 +272,6 @@ namespace PFound.ContentDelivery.Core
         /// <summary>
         /// This session takes the chosen content now, before anything of it is opened. Returns <see cref="Chosen"/>: when the note
         /// cannot be written, no content on trial is taken but the next one in the line.
-        /// <para>
-        /// A content that has worked is not counted, because a start without news must not write. So when a damaged file makes it
-        /// end the app, the next start does not know. The caller has to find out before that, and to say <see cref="Fails"/>.
-        /// </para>
         /// </summary>
         public string Begin()
         {
@@ -277,8 +282,16 @@ namespace PFound.ContentDelivery.Core
             // taken for ever.
             while (!TryCountStart())
                 _chosen = _chosen.Catalog == _note.Trial.Catalog ? GoodOrNone() : default;
-            _file.TryWrite(_note); // what this start has found out. Without it the next one finds out the same.
+            WriteAll(); // what this start has found out. Without it the next one finds out the same.
+            // When there is no room even for that, the content is taken all the same. It has worked.
+            if (!_chosen.IsNone && !IsOnTrial) _file.Mark();
             return Chosen;
+        }
+
+        // Only when the note says already what the marker says, because that one goes.
+        private void WriteAll()
+        {
+            if (_file.TryWrite(_note)) _file.Unmark();
         }
 
         // False when it has to be counted and that does not work.
@@ -293,8 +306,14 @@ namespace PFound.ContentDelivery.Core
         }
 
         // Always from the doubt before it, so it can be done again: an app comes and goes many times in one start.
-        private void CountStart() =>
-            _note.SetDoubt(_chosen.Catalog, _doubtBefore + (_isInBackground ? StartInBackground : StartOnTrial));
+        // In the background it counts half. The child has gone home while the loading page stood, and the system has ended the app
+        // later: that is no fault of the content. But everybody goes home from a first screen that hangs, so it cannot count
+        // nothing at all.
+        private void CountStart()
+        {
+            int start = _chosen.Catalog == _note.Good.Catalog ? StartOfGood : StartOnTrial;
+            _note.SetDoubt(_chosen.Catalog, _doubtBefore + (_isInBackground ? start / 2 : start));
+        }
 
         /// <summary>
         /// The app goes into the background and often does not come back from there. Until <see cref="ComesToFront"/> this start
@@ -309,9 +328,10 @@ namespace PFound.ContentDelivery.Core
         private void SetBackground(bool isInBackground)
         {
             _isInBackground = isInBackground;
-            if (!_hasBegun || !IsOnTrial) return; // nothing is counted
+            if (!_hasBegun || _hasWorked || _chosen.IsNone) return; // nothing is counted
             CountStart();
             _file.TryWrite(_note);
+            _file.Unmark(); // it stands for a whole start. When the note is refused, going home does not count at all.
         }
 
         /// <summary>The app says that the first screen stands.</summary>
@@ -330,6 +350,7 @@ namespace PFound.ContentDelivery.Core
                 _note.Good = _chosen;
             }
             _file.TryWrite(_note);
+            _file.Unmark();
         }
 
         /// <summary>
@@ -347,12 +368,12 @@ namespace PFound.ContentDelivery.Core
             if (_chosen.IsNone) return false;
 
             string catalog = _chosen.Catalog;
-            CountStart(); // a content that had worked was not counted before
+            CountStart(); // for one that has worked before only the marker has done it yet
             if (!fileWasDamaged || _note.DoubtOf(catalog) >= IsBadAt) _note.CallBad(catalog);
             _chosen = default;
             _hasWorked = false;
             if (_note.IsBad(_loading)) _loading = string.Empty; // the owner had taken it back and named it again in this session
-            _file.TryWrite(_note);
+            WriteAll();
             return true;
         }
 
@@ -370,7 +391,7 @@ namespace PFound.ContentDelivery.Core
             ContentNote onDisk = _file.Read(_note.AppVersion, _note.CatalogInTheApp);
             _files.KeepOnly(
                 new[] { _chosen, _note.Good, _note.Trial, _note.Next, onDisk.Good, onDisk.Trial, onDisk.Next }, _loading);
-            _file.TryWrite(_note); // now there may be room for it
+            WriteAll(); // now there may be room for it
             _file.DeleteLeftover();
         }
 
@@ -414,12 +435,18 @@ namespace PFound.ContentDelivery.Core
 
         public bool Has(string file) => _folder.TryGetSize(file, out _);
 
-        public IReadOnlyList<CatalogBundle> DeleteBrokenAndListMissing(Catalog catalog)
+        /// <summary>A disk changes bytes and not the size, so <see cref="IsComplete"/> does not see that.</summary>
+        public void DeleteDamaged(NotedContent content)
+        {
+            if (TryOpen(content, out Catalog catalog)) DeleteBrokenAndListMissing(catalog, compareBytes: true);
+        }
+
+        public IReadOnlyList<CatalogBundle> DeleteBrokenAndListMissing(Catalog catalog, bool compareBytes)
         {
             var missing = new List<CatalogBundle>();
             foreach (CatalogBundle bundle in catalog.AllBundles)
             {
-                if (IsHere(bundle)) continue;
+                if (IsHere(bundle) && (!compareBytes || _isInTheApp(bundle) || HasRightBytes(FileNameOf(bundle)))) continue;
                 _folder.Delete(FileNameOf(bundle)); // when it lies there and is damaged
                 missing.Add(bundle);
             }

@@ -179,6 +179,7 @@ namespace PFound.ContentDelivery.Core
     {
         // Neither the name of a catalog nor a hash, so it is never taken for a file of a content.
         public const string FileName = "installed-content.txt";
+        public const string MarkerName = "installed-content.begun";
 
         private const string HashKey = "hash=";
         private const string NotKnown = ""; // no note has this text
@@ -244,6 +245,19 @@ namespace PFound.ContentDelivery.Core
             return true;
         }
 
+        /// <summary>
+        /// An empty file beside the note: a session has taken the good content and has not said yet how it is. That happens in
+        /// every start, and the note itself is only written when there is news.
+        /// </summary>
+        public bool IsMarked => _folder.TryGetSize(MarkerName, out _);
+
+        public void Mark() => _folder.MakeEmpty(MarkerName);
+
+        public void Unmark()
+        {
+            if (IsMarked) _folder.Delete(MarkerName);
+        }
+
         /// <summary>Takes away what a write that was cut off has left. When only the unfinished note is whole, it stays.</summary>
         public void DeleteLeftover()
         {
@@ -276,6 +290,9 @@ namespace PFound.ContentDelivery.Core
 
         /// <summary>Gives an unfinished file its name, in place of an older one.</summary>
         bool TryFinish(string file);
+
+        /// <summary>Makes a file without anything in it. When that does not work, there is none.</summary>
+        void MakeEmpty(string file);
 
         /// <summary>What cannot be deleted stays.</summary>
         void Delete(string file);
@@ -328,6 +345,8 @@ namespace PFound.ContentDelivery.Core
         });
 
         public bool TryFinish(string file) => Try(() => UnfinishedFile.Finish(PathOf(file)));
+
+        public void MakeEmpty(string file) => Try(() => File.WriteAllBytes(PathOf(file), Array.Empty<byte>()));
 
         public void Delete(string file) => Try(() => File.Delete(PathOf(file)));
 
