@@ -39,7 +39,7 @@ namespace PFound.ContentDelivery.Tests
         [TearDown]
         public void End()
         {
-            AssetManager.ResetForTests();
+            ForgetTheApp();
             Directory.Delete(_root, true);
         }
 

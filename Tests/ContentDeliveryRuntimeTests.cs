@@ -18,6 +18,14 @@ namespace PFound.ContentDelivery.Tests
         private static ContentDeliveryRuntime[] Hosts() =>
             Resources.FindObjectsOfTypeAll<ContentDeliveryRuntime>().Where(host => host.gameObject.scene.IsValid()).ToArray();
 
+        [UnityTearDown]
+        public IEnumerator End()
+        {
+            ContentDeliveryRuntime.Uninstall();
+            ForgetTheApp();
+            if (Application.isPlaying) yield return new ExitPlayMode();
+        }
+
         private static async UniTask StartAnApp()
         {
             string file = NewPlace("catalog");
@@ -50,10 +58,6 @@ namespace PFound.ContentDelivery.Tests
             Assert.IsFalse(ContentDeliveryRuntime.IsInstalled);
             ContentDeliveryRuntime.Install();
             Assert.AreEqual(1, Hosts().Length, "it can come again");
-
-            ContentDeliveryRuntime.Uninstall();
-            ForgetTheApp();
-            yield return new ExitPlayMode();
         }
     }
 }
