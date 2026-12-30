@@ -99,7 +99,7 @@ namespace PFound.ContentDelivery
         private static async UniTask<T> LoadFromBundle<T>(AssetBundle bundle, string assetName) where T : Object
         {
             AssertNoComponent<T>(assetName);
-            if (TrySplitSubAsset(assetName, out string mainName, out string subName))
+            if (ContentCatalogIndex.TrySplitSubAsset(assetName, out string mainName, out string subName))
             {
                 var subRequest = bundle.LoadAssetWithSubAssetsAsync<T>(mainName);
                 await subRequest.ToUniTask();
@@ -119,18 +119,6 @@ namespace PFound.ContentDelivery
         internal static void AssertNoComponent<T>(string assetName) where T : Object =>
             Debug.Assert(!typeof(Component).IsAssignableFrom(typeof(T)),
                 $"[ContentDelivery] '{assetName}' is asked for as {typeof(T).Name}. A bundle does not find components: load the GameObject and take the component from the instance.");
-
-        // "main[sub]" → ("main","sub"); anything else → false. A trailing ']' with a non-empty selector is required.
-        internal static bool TrySplitSubAsset(string assetName, out string main, out string sub)
-        {
-            main = assetName; sub = null;
-            if (string.IsNullOrEmpty(assetName) || assetName[assetName.Length - 1] != ']') return false;
-            int open = assetName.IndexOf('[');
-            if (open <= 0) return false;
-            main = assetName.Substring(0, open);
-            sub = assetName.Substring(open + 1, assetName.Length - open - 2);
-            return sub.Length > 0;
-        }
 
         /// <summary>
         /// Provisions (download → verify → disk-cache, without loading into memory) every bundle backing an asset

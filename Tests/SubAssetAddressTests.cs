@@ -1,4 +1,5 @@
 using NUnit.Framework;
+using PFound.ContentDelivery.Core;
 
 namespace PFound.ContentDelivery.Tests
 {
@@ -12,7 +13,7 @@ namespace PFound.ContentDelivery.Tests
         [Test]
         public void Splits_MainAndSubAsset()
         {
-            Assert.IsTrue(RemoteBundleAssetSource.TrySplitSubAsset("atlas[hero]", out var main, out var sub));
+            Assert.IsTrue(ContentCatalogIndex.TrySplitSubAsset("atlas[hero]", out var main, out var sub));
             Assert.AreEqual("atlas", main);
             Assert.AreEqual("hero", sub);
         }
@@ -20,7 +21,7 @@ namespace PFound.ContentDelivery.Tests
         [Test]
         public void PlainName_IsNotASubAsset()
         {
-            Assert.IsFalse(RemoteBundleAssetSource.TrySplitSubAsset("ui/menu", out var main, out var sub));
+            Assert.IsFalse(ContentCatalogIndex.TrySplitSubAsset("ui/menu", out var main, out var sub));
             Assert.AreEqual("ui/menu", main, "a plain name passes through unchanged as the main asset");
             Assert.IsNull(sub);
         }
@@ -29,20 +30,22 @@ namespace PFound.ContentDelivery.Tests
         public void EmptySelector_IsNotASubAsset()
         {
             // "main[]" has no selector → treat as a plain (if odd) name, not a sub-asset request.
-            Assert.IsFalse(RemoteBundleAssetSource.TrySplitSubAsset("main[]", out _, out _));
+            Assert.IsFalse(ContentCatalogIndex.TrySplitSubAsset("main[]", out var main, out var sub));
+            Assert.AreEqual("main[]", main);
+            Assert.IsNull(sub);
         }
 
         [Test]
         public void MissingOpenBracket_IsNotASubAsset()
         {
-            Assert.IsFalse(RemoteBundleAssetSource.TrySplitSubAsset("weird]", out _, out _));
+            Assert.IsFalse(ContentCatalogIndex.TrySplitSubAsset("weird]", out _, out _));
         }
 
         [Test]
         public void NullOrEmpty_IsNotASubAsset()
         {
-            Assert.IsFalse(RemoteBundleAssetSource.TrySplitSubAsset("", out _, out _));
-            Assert.IsFalse(RemoteBundleAssetSource.TrySplitSubAsset(null, out _, out _));
+            Assert.IsFalse(ContentCatalogIndex.TrySplitSubAsset("", out _, out _));
+            Assert.IsFalse(ContentCatalogIndex.TrySplitSubAsset(null, out _, out _));
         }
     }
 }

@@ -4,6 +4,6 @@ using System.Runtime.CompilerServices;
 // between tests; expose internals to the test assembly only.
 [assembly: InternalsVisibleTo("PFound.ContentDelivery.Tests")]
 
-// The editor fast-path source reuses the runtime sub-asset address parser (TrySplitSubAsset) so the
-// editor and bundle paths split "main[sub]" addresses identically.
+// The editor reads a catalog and the package inside of the app with the code of the app, and the open project does not
+// find what a bundle does not find either (AssertNoComponent).
 [assembly: InternalsVisibleTo("PFound.ContentDelivery.Editor")]

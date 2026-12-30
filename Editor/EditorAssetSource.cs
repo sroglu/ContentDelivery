@@ -2,6 +2,7 @@ using System.Collections.Generic;
 using Cysharp.Threading.Tasks;
 using UnityEditor;
 using UnityEngine;
+using PFound.ContentDelivery.Core;
 
 namespace PFound.ContentDelivery.Editor
 {
@@ -31,7 +32,7 @@ namespace PFound.ContentDelivery.Editor
 
             // Sub-asset addresses ("main[sub]") pick the representation named `sub` from the asset file,
             // mirroring how the bundle path resolves them (same TrySplitSubAsset selector).
-            if (RemoteBundleAssetSource.TrySplitSubAsset(address.Value, out _, out var sub))
+            if (ContentCatalogIndex.TrySplitSubAsset(address.Value, out _, out var sub))
             {
                 foreach (var representation in AssetDatabase.LoadAllAssetRepresentationsAtPath(path))
                     if (representation is T typed && representation.name == sub)
