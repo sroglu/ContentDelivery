@@ -1958,6 +1958,10 @@ namespace PFound.ContentDelivery.Core.Tests
                 var app = new RealApp(temp);
                 app.Start(app.Publish(2, "lake")); // and the app ends, so the next start compares its files
                 app.Hasher.Threads.Clear();
+                using var stop = new CancellationTokenSource();
+                stop.Cancel();
+                AssertThrows<OperationCanceledException>(() => app.OpenAsync(stop.Token).GetAwaiter().GetResult(), "an app that closes waits for nothing");
+                AssertEqual(0, app.Hasher.Threads.Count, "and nothing is compared any more");
                 Program.OneThread.Run(async () =>
                 {
                     int own = Thread.CurrentThread.ManagedThreadId;
@@ -3110,7 +3114,8 @@ namespace PFound.ContentDelivery.Core.Tests
                 return catalog;
             }
 
-            public Task<InstalledContent> OpenAsync() => InstalledContent.OpenAsync(Places, "1.0", InTheApp, Decode, Hasher);
+            public Task<InstalledContent> OpenAsync(CancellationToken stop = default) =>
+                InstalledContent.OpenAsync(Places, "1.0", InTheApp, Decode, Hasher, stop);
 
             public InstalledContent Open() => OpenAsync().Result;
 

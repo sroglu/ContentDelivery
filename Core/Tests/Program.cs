@@ -1651,6 +1651,15 @@ namespace PFound.ContentDelivery.Core.Tests
             result = OneThread.Run(() =>
                 new DownloadScheduler(new BundleProvisioner(server, new BundlePlaces(dir), "https://cdn/", maxAttempts: 1), options).ProvisionAsync(bundles));
             AssertEqual("3 3", result.Succeeded + " " + asked, "two for b0 and one for b2: " + string.Join(", ", result.Failures));
+
+            // Nobody waits for a better line as long as there is no room.
+            asked = 0;
+            options.FindObstacle = () => { asked++; return new NetworkException("not now"); };
+            var full = new BundleProvisioner(
+                server, new BundlePlaces(Fresh(root)), "https://cdn/", maxAttempts: 1, diskSpace: new FakeDiskSpace { Free = 89 });
+            result = OneThread.Run(() => new DownloadScheduler(full, options).ProvisionAsync(bundles));
+            AssertEqual("3 0", result.Failed + " " + asked, "without room for all of them: " + string.Join(", ", result.Failures));
+            foreach (BundleFailure failure in result.Failures) Assert(failure.Error is NotEnoughDiskCapacityException, "the reason, and not: " + failure);
         }
 
         private static void Ensure_ChecksBesideTheCaller(string root)
@@ -2415,7 +2424,10 @@ namespace PFound.ContentDelivery.Core.Tests
                 Assert(AssetBundleLayout.IsRemoteCatalogPointer(file) && !AssetBundleLayout.IsShippableBundle("Android/" + file), "it is no bundle: " + file);
             }
             Assert(AssetBundleLayout.IsRemoteCatalogPointer(AssetBundleLayout.RemoteCatalogPointerFileName), "the general one is a pointer too");
-            foreach (string other in new[] { AssetBundleLayout.EmbeddedCatalogPointerFileName, NewerName, "00112233445566ff", "" })
+            foreach (string other in new[]
+            {
+                AssetBundleLayout.EmbeddedCatalogPointerFileName, AssetBundleLayout.RemoteCatalogPointerFileName + ".meta", NewerName, "00112233445566ff", "",
+            })
                 Assert(!AssetBundleLayout.IsRemoteCatalogPointer(other), "no pointer on the server: '" + other + "'");
 
             var server = ServerNaming(OlderName);
