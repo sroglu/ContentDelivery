@@ -104,6 +104,7 @@ namespace PFound.ContentDelivery.Tests
             var source = App(report, app, cache: downloads);
 
             LogAssert.Expect(LogType.Error, new Regex("Failed to read data for the AssetBundle '" + Path.GetFileName(file))); // Unity itself
+            LogAssert.Expect(LogType.Error, new Regex(Regex.Escape($"The bundle 'forest' did not come. Its place on this device is '{file}'")));
             try
             {
                 await source.LoadAsync<GameObject>("tree");

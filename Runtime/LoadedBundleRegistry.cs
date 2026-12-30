@@ -132,7 +132,10 @@ namespace PFound.ContentDelivery
             if (_closing.IsCancellationRequested) return; // nobody needs it any more
             reason.Data[MissingBundle] = bundle.Name;
             _failures.Tell(bundle.Hash, () =>
-                $"The bundle '{bundle.Name}' did not come. Its place on this device is '{_provisioner.GetCachePath(bundle)}'. {reason}");
+            {
+                _provisioner.Places.Find(bundle, out string path);
+                return $"The bundle '{bundle.Name}' did not come. Its place on this device is '{path}'. {reason}";
+            });
         }
 
         /// <summary>Snapshots every resident bundle into detached <see cref="BundleMemoryRow"/>s for the report.</summary>
