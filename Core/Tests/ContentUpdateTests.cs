@@ -17,6 +17,7 @@ namespace PFound.ContentDelivery.Core.Tests
     {
         private static readonly TimeSpan s_never = TimeSpan.FromHours(1);
         private static readonly TimeSpan s_soon = TimeSpan.FromMilliseconds(50);
+        private static readonly List<Exception> s_errorsOfPages = new List<Exception>(); // also those that a test finds with its page
 
         public static void RunAll(string temp)
         {
@@ -41,13 +42,16 @@ namespace PFound.ContentDelivery.Core.Tests
             Test("a later call begins with nothing", LaterCall);
             Test("after the beginning, new content is for the next start", AfterTheBeginning);
             Test("whatever a transport or a device throws becomes an outcome", OddErrors);
+            Test("a page that throws is told nothing more, its error is heard, and nothing comes twice", PageThrows);
             Test("content that ends the app is taken twice, and never asked for again", BrokenContent);
             Test("the transport and the device are only asked on the thread of the caller", OnTheCallersThread);
 
             void Test(string name, Func<string, Task> test) =>
                 Run("ContentUpdate: " + name, () => OneThread.Run(async () =>
                 {
+                    s_errorsOfPages.Clear();
                     await test(temp);
+                    Assert(s_errorsOfPages.Count == 0, "no page has complained, but: " + string.Join("\n", s_errorsOfPages));
                     return true;
                 }));
         }
@@ -83,7 +87,7 @@ namespace PFound.ContentDelivery.Core.Tests
                     Origin = "https://cdn", PlatformFolder = "Android", AppVersion = "1.0",
                     Transport = Line, Hasher = s_hasher, JsonParser = _ => throw new FormatException("no JSON here"),
                     AnswerLimit = s_never, TotalLimit = s_never, SilenceLimit = s_never, CatalogLimit = s_never,
-                    RetryPause = TimeSpan.FromMilliseconds(1),
+                    RetryPause = TimeSpan.FromMilliseconds(1), PageHasFailed = s_errorsOfPages.Add,
                 };
                 string downloads = Path.Combine(temp, "update_" + Guid.NewGuid().ToString("N")); // it is not there yet
                 if (!hasContentInside)
@@ -675,6 +679,38 @@ namespace PFound.ContentDelivery.Core.Tests
             AssertOutcome(UpdateResult.Failed, "a mistake in the transport", await tablet.OpenAndRunAsync(), "at a bundle");
             tablet.Options.Connection = () => throw new InvalidOperationException("a mistake in the device");
             AssertOutcome(UpdateResult.Failed, "a mistake in the device", await tablet.OpenAndRunAsync(), "before all of them");
+        }
+
+        private sealed class BrokenPage : IProgress<float>
+        {
+            public int Told;
+
+            public void Report(float fraction)
+            {
+                Told++;
+                throw new InvalidOperationException("the bar is gone");
+            }
+        }
+
+        private static async Task PageThrows(string temp)
+        {
+            var tablet = new Tablet(temp);
+            string second = tablet.Publish(2, "forest", "lake", "river");
+            var page = new BrokenPage();
+            AssertOutcome(UpdateResult.Loaded, second, await tablet.OpenAndRunAsync(page), "the content is not to blame");
+            AssertEqual("pointer b2 lake river", tablet.Asked(), "each once");
+            AssertEqual("1 the bar is gone", page.Told + " " + s_errorsOfPages.Single().Message, "it is heard, once");
+
+            tablet.Publish(3, "forest", "sea");
+            var good = new Page();
+            await tablet.Update.RunAsync(good);
+            AssertEqual(1f, good.Told.Last(), "the page of the next call has a bar again");
+            s_errorsOfPages.Clear();
+
+            tablet.Options.PageHasFailed = null;
+            try { tablet.Open(); }
+            catch (ArgumentException) { return; }
+            Assert(false, "nobody would hear of such an error");
         }
 
         private static async Task BrokenContent(string temp)

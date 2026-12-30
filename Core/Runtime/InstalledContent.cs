@@ -16,7 +16,7 @@ namespace PFound.ContentDelivery.Core
 
         /// <summary>
         /// It has to be loaded: its catalog (<see cref="InstalledContent.Keep"/>), then
-        /// <see cref="InstalledContent.MissingBundles"/>, then <see cref="InstalledContent.Ready"/>.
+        /// <see cref="InstalledContent.MissingBundlesAsync"/>, then <see cref="InstalledContent.Ready"/>.
         /// </summary>
         Load,
 
@@ -54,10 +54,10 @@ namespace PFound.ContentDelivery.Core
     /// What a device knows about its contents stands in a note among the downloads (<see cref="ContentNote"/>). It is written
     /// before a content on trial is touched, so an app that ends at any moment does not try the same one for ever. A start
     /// without news does not write it: with a content that has worked, an empty file lies beside it until the word comes, and
-    /// with the content of the app nothing is written at all.
+    /// with the content of the app nothing is written at all. Only the first start of another version of the app writes a new one.
     /// <para>
     /// A start: <see cref="OpenAsync"/>. When the server has named a catalog, <see cref="Judge"/>, and if it says so the download:
-    /// <see cref="Keep"/> for the catalog, then <see cref="MissingBundles"/>, then <see cref="Ready"/>, and when that says no, all
+    /// <see cref="Keep"/> for the catalog, then <see cref="MissingBundlesAsync"/>, then <see cref="Ready"/>, and when that says no, all
     /// three once more; <see cref="ContentUpdate"/> does all of that. <see cref="Begin"/> before anything of the content is
     /// opened; what the server says after that is for the next start. When the first screen stands <see cref="Works"/> and
     /// <see cref="Sweep"/>, otherwise <see cref="LookForDamageAsync"/> and <see cref="Fails"/>, and the session goes on with the
@@ -78,6 +78,7 @@ namespace PFound.ContentDelivery.Core
         private readonly ContentNote _note;
         private readonly string _versionInNames; // of the app, as the names of its catalogs spell it
         private NotedContent _chosen;            // none is the content of the app
+        private NotedContent _inUse;             // since the beginning. With Fails nothing is chosen any more, and it can be in use still
         private NotedContent _loading;           // in this session. Its hash is there as soon as its catalog is
         private int _doubtBefore;                // about the content in use, before this start
         private bool _isInBackground;
@@ -89,6 +90,7 @@ namespace PFound.ContentDelivery.Core
             _files = files;
             _file = new NoteFile(folder);
             _note = _file.Read(appVersion, catalogInTheApp);
+            IsFirstStartOfThisVersion = _file.IsOfAnotherVersion;
             _versionInNames = CatalogNameVersion.SpellAppVersion(appVersion);
 
             // The last start has taken the good content and has not said how it was. When there is a doubt about it in the note,
@@ -169,6 +171,12 @@ namespace PFound.ContentDelivery.Core
 
         /// <summary>Whether <see cref="Chosen"/> lies inside of the app. All others lie among the downloads.</summary>
         public bool IsContentOfTheApp => _chosen.IsNone;
+
+        /// <summary>
+        /// Another version of the app has written what this device knows about its contents, so all that lies among the downloads
+        /// is from before this version. It is only so until the note is written anew, in <see cref="Begin"/>.
+        /// </summary>
+        public bool IsFirstStartOfThisVersion { get; }
 
         /// <summary>
         /// The chosen content still has to show that it works. That is new content, and also a good one after a start that has not
@@ -286,20 +294,27 @@ namespace PFound.ContentDelivery.Core
         /// The bundles that have to be loaded before a content is complete: they lie neither in the app nor among the downloads.
         /// A file that is cut off is deleted here, because <see cref="BundleProvisioner"/> trusts a file by its name and would
         /// never fetch it again. Nothing has to be loaded for a content that is not the one to load any more.
+        /// <para>
+        /// When the content was taken before and did not work, all its files are compared. That takes as long as in
+        /// <see cref="OpenAsync"/>, so it is done beside the thread of the caller. Other calls may come in the meantime.
+        /// </para>
         /// </summary>
         /// <param name="catalog">The name that <see cref="Judge"/> wants to have loaded. First its file, see <see cref="Keep"/>.</param>
         /// <param name="opened">
         /// What stands in it. Whoever has loaded it has checked it: the file name of a bundle must be no path, because this can
         /// delete that file.
         /// </param>
-        public IReadOnlyList<CatalogBundle> MissingBundles(string catalog, Catalog opened)
+        /// <exception cref="OperationCanceledException">The caller has cancelled.</exception>
+        public async Task<IReadOnlyList<CatalogBundle>> MissingBundlesAsync(
+            string catalog, Catalog opened, CancellationToken cancellationToken = default)
         {
             if (opened == null) throw new ArgumentNullException(nameof(opened));
             if (!IsToLoad(catalog)) return Array.Empty<CatalogBundle>();
             if (_loading.Hash.Length == 0) throw new InvalidOperationException("First the file '" + catalog + "' has to lie among the downloads.");
 
             bool wasTaken = _note.DoubtOf(catalog) > 0 || _note.IsBad(catalog); // and did not work. Perhaps a file is to blame
-            var missing = _files.DeleteBrokenAndListMissing(opened, compareBytes: wasTaken);
+            IReadOnlyList<CatalogBundle> missing = Array.Empty<CatalogBundle>();
+            await BesideCaller.RunAsync(() => missing = _files.DeleteBrokenAndListMissing(opened, compareBytes: wasTaken), cancellationToken);
             if (!_hasBegun) Choose(); // the chosen one can have needed a file that was damaged
             return missing;
         }
@@ -310,7 +325,7 @@ namespace PFound.ContentDelivery.Core
         /// </summary>
         /// <returns>
         /// Whether that is true. False when a file of it is missing or damaged: one that was here when the download began can be
-        /// deleted since, <see cref="MissingBundles"/> names it then. False also when it is not the one to load any more, and
+        /// deleted since, <see cref="MissingBundlesAsync"/> names it then. False also when it is not the one to load any more, and
         /// when its catalog was not kept since the server has named it. Nothing is noted then, so a content that waits keeps its
         /// place.
         /// </returns>
@@ -343,6 +358,7 @@ namespace PFound.ContentDelivery.Core
             WriteAll(); // what this start has found out. Without it the next one finds out the same.
             // When there is no room even for that, the content is taken all the same. It has worked.
             if (!_chosen.IsNone && !IsOnTrial) _file.Mark();
+            _inUse = _chosen;
             return Chosen;
         }
 
@@ -432,8 +448,9 @@ namespace PFound.ContentDelivery.Core
         }
 
         /// <summary>
-        /// The app says that the content does not work. The session goes on with the content of the app. False when that one was
-        /// in use already: then nothing has changed.
+        /// The app says that the content does not work. The session goes on with the content of the app, and an app without one
+        /// with what it has: <see cref="Sweep"/> leaves that alone. False when the content of the app was in use already: then
+        /// nothing has changed.
         /// </summary>
         /// <param name="fileWasDamaged">
         /// Only a file on this device is to blame, see <see cref="LookForDamageAsync"/>. The content may be loaded again. But this
@@ -454,6 +471,7 @@ namespace PFound.ContentDelivery.Core
                 if (IsToLoad(catalog)) _loading = default; // the owner had taken it back and named it again in this session
             }
             ChooseTheApp();
+            if (HasContentInside) _inUse = default;
             _hasWorked = false;
             WriteAll();
             return true;
@@ -463,7 +481,8 @@ namespace PFound.ContentDelivery.Core
         /// Deletes what nobody needs any more: catalogs, bundles and unfinished files. The good content stays, the one on trial,
         /// the one that waits, the one in use and the one that this session loads, each with its catalog and all its bundles.
         /// Only after <see cref="Works"/>: until then an earlier content can be the last way out. What an earlier session has
-        /// loaded in part goes too, unless the server has named it again. So this is best called when the server has answered.
+        /// loaded in part goes too, unless the server has named it again. So this is best called when the server has answered, or when
+        /// no earlier session of this version can have loaded anything (<see cref="IsFirstStartOfThisVersion"/>).
         /// </summary>
         public void Sweep()
         {
@@ -472,7 +491,7 @@ namespace PFound.ContentDelivery.Core
             // When the device was full, the note on the disk is an older one, and the next start goes by that one.
             ContentNote onDisk = _file.Read(_note.AppVersion, _note.CatalogInTheApp);
             _files.KeepOnly(
-                new[] { _chosen, _note.Good, _note.Trial, _note.Next, onDisk.Good, onDisk.Trial, onDisk.Next }, _loading);
+                new[] { _inUse, _note.Good, _note.Trial, _note.Next, onDisk.Good, onDisk.Trial, onDisk.Next }, _loading);
             WriteAll(); // now there may be room for it
             _file.DeleteLeftover();
         }
