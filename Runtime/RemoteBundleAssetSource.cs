@@ -88,6 +88,9 @@ namespace PFound.ContentDelivery
             loads.Push(open);
         }
 
+        /// <summary>A bundle could not be opened, and not the content was to blame but its file on this device.</summary>
+        internal bool HasFoundDamage => _registry.HasFoundDamage;
+
         /// <summary>Reports the bundles this source currently holds resident (for the memory report).</summary>
         public IReadOnlyList<BundleMemoryRow> SnapshotBundleRows() => _registry.SnapshotMemoryRows();
 

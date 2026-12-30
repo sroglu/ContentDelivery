@@ -64,6 +64,12 @@ namespace PFound.ContentDelivery
             });
         private readonly FailureLog<string> _failures = new FailureLog<string>();
 
+        /// <summary>
+        /// A bundle could not be opened because of its file on this device: it was damaged or gone. The next request fetches it
+        /// again, so later nobody can see that any more.
+        /// </summary>
+        public bool HasFoundDamage { get; private set; }
+
         /// <param name="closing">From then on no bundle is opened any more, and what is opened just then is given back.</param>
         public LoadedBundleRegistry(BundleProvisioner provisioner, CancellationToken closing)
         {
@@ -123,6 +129,7 @@ namespace PFound.ContentDelivery
 
             // Unity gives no exception, only a null, which would show up somewhere else.
             var (retryable, why) = await _provisioner.DeleteDamagedAsync(bundle);
+            HasFoundDamage |= retryable;
             throw new ContentDeliveryException($"Unity cannot open the bundle '{bundle.Name}' at '{path}'. {why}", retryable);
         }
 

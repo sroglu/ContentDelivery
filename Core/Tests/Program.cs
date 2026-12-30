@@ -2815,8 +2815,10 @@ namespace PFound.ContentDelivery.Core.Tests
             Assert(!line.Replace("server", "third server"), "and is nowhere any more");
             line.Add("newest server", 5);
             AssertEqual("newest server", line[2], "the ranks have stayed: " + string.Join(", ", line));
+            Assert(line.HasRank(5) && !line.HasRank(4), "the ranks that are there");
 
             line.Clear();
+            Assert(!line.HasRank(5), "none after a clear");
             line.Add("only", 3);
             AssertEqual("only", string.Join(", ", line), "empty after a clear");
         }
