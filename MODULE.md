@@ -232,7 +232,8 @@ static UniTask<LoadedContentScene> ContentSceneLoader.LoadSceneAsync(
 static void Enable(Func<string, AssetAddress> resolveAddress = null);  // hook SpriteAtlasManager.atlasRequested
 static void Disable();                                                 // default resolver: address == atlas tag
 // On a late-bound atlas request it loads the atlas (Include-in-Build off, packed into a bundle) via AssetManager
-// under the SpriteAtlasBinder.AtlasLoader owner and hands it to the engine callback.
+// under the SpriteAtlasBinder.AtlasLoader owner and hands it to the engine callback. When it does not come, the request
+// stays open, and the log says it like for any other load (§7). An atlas that nobody knows is a warning.
 ```
 
 **Download policy — `DownloadSchedulerOptions` / `DownloadSpeedMeter`:**
