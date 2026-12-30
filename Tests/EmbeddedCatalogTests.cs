@@ -10,6 +10,7 @@ using NUnit.Framework;
 using UnityEngine;
 using UnityEngine.TestTools;
 using PFound.ContentDelivery.Core;
+using static PFound.ContentDelivery.Tests.TestTools;
 
 namespace PFound.ContentDelivery.Tests
 {
@@ -29,16 +30,14 @@ namespace PFound.ContentDelivery.Tests
         [SetUp]
         public void SetUp()
         {
-            _folder = Path.Combine(Application.temporaryCachePath, "pf_cd_embedded_" + Guid.NewGuid().ToString("N"));
+            _folder = NewPlace("embedded");
             Directory.CreateDirectory(_folder);
         }
 
         [TearDown]
         public void TearDown()
         {
-            // The start of an app registers its source and the hook for atlases, and both would stay for the other tests.
-            AssetManager.ResetForTests();
-            SpriteAtlasBinder.Disable();
+            ForgetTheApp();
             if (Directory.Exists(_folder)) Directory.Delete(_folder, true);
         }
 
@@ -47,6 +46,12 @@ namespace PFound.ContentDelivery.Tests
         private void Put(string name, byte[] bytes) => File.WriteAllBytes(Path.Combine(_folder, name), bytes);
 
         private void Put(string name, string text) => Put(name, Encoding.UTF8.GetBytes(text));
+
+        private void PutTheOneInside()
+        {
+            Put(Pointer, CatalogName);
+            Put(CatalogName, CatalogBytes());
+        }
 
         private static byte[] CatalogBytes() =>
             CatalogBinary.Write(new Catalog(Array.Empty<CatalogBundle>(), Array.Empty<CatalogAsset>(), "inside"));
@@ -152,8 +157,7 @@ namespace PFound.ContentDelivery.Tests
         [UnityTest]
         public IEnumerator Resolver_WithoutServerAddress_OpensTheOneInside() => UniTask.ToCoroutine(async () =>
         {
-            Put(Pointer, CatalogName);
-            Put(CatalogName, CatalogBytes());
+            PutTheOneInside();
             var server = new DeadServer();
 
             var result = await Resolve(string.Empty, server);
@@ -166,8 +170,7 @@ namespace PFound.ContentDelivery.Tests
         [UnityTest]
         public IEnumerator Resolver_WithDeadServer_OpensTheOneInside_AndWarns() => UniTask.ToCoroutine(async () =>
         {
-            Put(Pointer, CatalogName);
-            Put(CatalogName, CatalogBytes());
+            PutTheOneInside();
             LogAssert.Expect(LogType.Warning, new Regex(Regex.Escape(CatalogName) + ".*no answer"));
 
             var result = await Resolve("https://nobody.invalid", new DeadServer());
@@ -188,6 +191,9 @@ namespace PFound.ContentDelivery.Tests
 
         private const string ServerFolder = "AssetBundles/Android/";
 
+        private static void PutPointer(TestServer server, string catalog) => server.Put(
+            ServerFolder + AssetBundleLayout.RemoteCatalogPointerFileName, Encoding.UTF8.GetBytes(AssetBundleLayout.CatalogFileNameKey + "=" + catalog));
+
         /// <summary>Puts a catalog and its pointer on the server, as the build does. Returns the name of the catalog.</summary>
         private static string Publish(TestServer server, int build, bool isLocal = false)
         {
@@ -197,15 +203,14 @@ namespace PFound.ContentDelivery.Tests
                 new[] { bundle }, Array.Empty<CatalogAsset>(), Catalog.ComputeContentHash(new[] { bundle.Hash }, hasher)));
             string name = CatalogNameVersion.Compose("test", "1.0", build, "dev", hasher.Compute(file));
             server.Put(ServerFolder + name, file);
-            server.Put(ServerFolder + AssetBundleLayout.RemoteCatalogPointerFileName, Encoding.UTF8.GetBytes(AssetBundleLayout.CatalogFileNameKey + "=" + name));
+            PutPointer(server, name);
             return name;
         }
 
         [UnityTest]
         public IEnumerator Resolver_TakesTheNewestFromTheServer_WhenItsHashesAreRight() => UniTask.ToCoroutine(async () =>
         {
-            Put(Pointer, CatalogName);
-            Put(CatalogName, CatalogBytes());
+            PutTheOneInside();
             using var server = new TestServer();
             string newest = Publish(server, build: 2);
 
@@ -219,7 +224,7 @@ namespace PFound.ContentDelivery.Tests
             byte[] file = File.ReadAllBytes(Path.Combine(Cache, newest));
             string other = Publish(server, build: 3).Replace("_dev_", "_dev_0");
             server.Put(ServerFolder + other, file);
-            server.Put(ServerFolder + AssetBundleLayout.RemoteCatalogPointerFileName, Encoding.UTF8.GetBytes(AssetBundleLayout.CatalogFileNameKey + "=" + other));
+            PutPointer(server, other);
             LogAssert.Expect(LogType.Warning, new Regex(Regex.Escape(CatalogName) + ".*" + Regex.Escape(other) + ".*other bytes than its name says"));
             Assert.AreEqual(CatalogSource.Embedded, (await Resolve(server.Url, null)).Source);
             CollectionAssert.AreEqual(new[] { newest }, Array.ConvertAll(Directory.GetFiles(Cache), Path.GetFileName), "it is not kept");
@@ -250,8 +255,7 @@ namespace PFound.ContentDelivery.Tests
         public IEnumerator Resolver_WithAPageInsteadOfTheCatalog_OpensTheOneInside() => UniTask.ToCoroutine(async () =>
         {
             const string named = "catalog_test_v1.0_b2_dev.lzma"; // by the config, which does not know the hash
-            Put(Pointer, CatalogName);
-            Put(CatalogName, CatalogBytes());
+            PutTheOneInside();
             using var server = new TestServer();
             foreach (string page in new[] { "{}", "{\"error\":\"please log in\"}" })
             {
@@ -273,13 +277,9 @@ namespace PFound.ContentDelivery.Tests
             UniTask<RemoteBundleAssetSource> Start(string catalog) => ContentDeliveryBootstrap.InitializeAsync(folder, folder + catalog, Cache);
             async UniTask AssertRefused(string catalog, string why)
             {
-                try { await Start(catalog); }
-                catch (ContentDeliveryException error)
-                {
-                    StringAssert.Contains(why, error.Message);
-                    return;
-                }
-                Assert.Fail(catalog + " was opened");
+                var error = await ErrorOf(Start(catalog));
+                Assert.IsInstanceOf<ContentDeliveryException>(error, catalog);
+                StringAssert.Contains(why, error.Message);
             }
 
             var source = await Start(built + "?token=1"); // what stands behind the file is no part of its name
@@ -295,8 +295,7 @@ namespace PFound.ContentDelivery.Tests
         [UnityTest]
         public IEnumerator Resolver_WithASilentServer_OpensTheOneInside_WhenTheTimeIsOver([Values] bool isPointer) => UniTask.ToCoroutine(async () =>
         {
-            Put(Pointer, CatalogName);
-            Put(CatalogName, CatalogBytes());
+            PutTheOneInside();
             using var server = new TestServer();
             string silent = Publish(server, build: 2);
             if (isPointer) silent = AssetBundleLayout.RemoteCatalogPointerFileName;

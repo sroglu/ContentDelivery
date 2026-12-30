@@ -7,6 +7,7 @@ using UnityEditor;
 using UnityEngine;
 using PFound.ContentDelivery.Core;
 using PFound.ContentDelivery.Editor;
+using static PFound.ContentDelivery.Tests.TestTools;
 using Object = UnityEngine.Object;
 
 namespace PFound.ContentDelivery.Tests
@@ -26,7 +27,7 @@ namespace PFound.ContentDelivery.Tests
         [SetUp]
         public void SetUp()
         {
-            _folder = Path.Combine(Application.temporaryCachePath, "pf_cd_validation_" + Guid.NewGuid().ToString("N"));
+            _folder = NewPlace("validation");
             Directory.CreateDirectory(_folder);
         }
 

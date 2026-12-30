@@ -14,6 +14,7 @@ using UnityEngine;
 using UnityEngine.TestTools;
 using PFound.ContentDelivery.Core;
 using PFound.ContentDelivery.Transport;
+using static PFound.ContentDelivery.Tests.TestTools;
 
 namespace PFound.ContentDelivery.Tests
 {
@@ -26,7 +27,7 @@ namespace PFound.ContentDelivery.Tests
         [SetUp]
         public void SetUp()
         {
-            _root = Path.Combine(Application.temporaryCachePath, "pf_cd_transport_" + Guid.NewGuid().ToString("N"));
+            _root = NewPlace("transport");
             _origin = Path.Combine(_root, "origin");
             _cache = Path.Combine(_root, "cache");
             Directory.CreateDirectory(_origin);
@@ -97,10 +98,7 @@ namespace PFound.ContentDelivery.Tests
             var bundle = new CatalogBundle { Name = "b", Hash = wrongHash };
             var provisioner = new BundleProvisioner(new UnityWebRequestTransport(), new BundlePlaces(_cache), OriginUrl(), maxAttempts: 1);
 
-            bool threw = false;
-            try { await provisioner.EnsureBundleAsync(bundle); }
-            catch (ContentDeliveryException) { threw = true; }
-            Assert.IsTrue(threw, "a hash mismatch must be rejected, not cached");
+            Assert.IsInstanceOf<ContentDeliveryException>(await ErrorOf(provisioner.EnsureBundleAsync(bundle)), "a hash mismatch must be rejected, not cached");
             Assert.IsFalse(File.Exists(Path.Combine(_cache, wrongHash)), "rejected bytes must not be cached");
         });
 
@@ -139,17 +137,7 @@ namespace PFound.ContentDelivery.Tests
         private static async Task<Exception> ErrorOf(Task task)
         {
             await Until(() => task.IsCompleted, "it comes to an end");
-            try { await task; }
-            catch (Exception e) { return e; }
-            Assert.Fail("it did not fail");
-            return null;
-        }
-
-        private sealed class Listener : IProgress<long>
-        {
-            private readonly Action<long> _hear;
-            public Listener(Action<long> hear) { _hear = hear; }
-            public void Report(long bytes) => _hear(bytes);
+            return await TestTools.ErrorOf(task.AsUniTask());
         }
 
         [UnityTest]
@@ -159,7 +147,7 @@ namespace PFound.ContentDelivery.Tests
             var content = Noise(200000);
             server.Put("pack", content);
             var heard = new List<long>();
-            var received = new Listener(bytes =>
+            var received = new Listener<long>(bytes =>
             {
                 heard.Add(bytes);
                 CollectionAssert.AreEqual(toFile ? new[] { "pack.tmp" } : new string[0], FilesInCache(), "a file has its name when it is complete");
@@ -252,7 +240,7 @@ namespace PFound.ContentDelivery.Tests
             server.Put("pack", Noise(10000000)); // would take 20 seconds
             using var cancelled = new CancellationTokenSource();
             var sinceThen = new Stopwatch();
-            var received = new Listener(bytes =>
+            var received = new Listener<long>(bytes =>
             {
                 if (bytes < 50000 || cancelled.IsCancellationRequested) return;
                 sinceThen.Start();

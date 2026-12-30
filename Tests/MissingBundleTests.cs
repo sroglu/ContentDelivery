@@ -10,6 +10,7 @@ using UnityEngine.TestTools;
 using UnityEngine.U2D;
 using PFound.ContentDelivery.Core;
 using PFound.ContentDelivery.Transport;
+using static PFound.ContentDelivery.Tests.TestTools;
 
 namespace PFound.ContentDelivery.Tests
 {
@@ -28,7 +29,7 @@ namespace PFound.ContentDelivery.Tests
         [SetUp]
         public void Begin()
         {
-            _root = Path.Combine(Application.temporaryCachePath, "pf_cd_missing_" + Guid.NewGuid().ToString("N"));
+            _root = NewPlace("missing");
             Directory.CreateDirectory(_root);
             _failed.Clear();
             AssetManager.ResetForTests();

@@ -27,12 +27,7 @@ namespace PFound.ContentDelivery.Tests
         [OneTimeSetUp]
         public void MakeFiles()
         {
-            MakeShader("Painted");
-            foreach (string name in new[] { "bark", "sail", "rope" })
-            {
-                MakePicture(name);
-                MakeMaterial(name, Load<Shader>("Painted.shader"), Load<Texture2D>(name + ".png"));
-            }
+            MakePainted("bark", "sail", "rope");
             MakePrefab("tree", "bark");
             MakePrefab("boat", "bark", "sail", "rope");
             MakePrefab("hut", "sail", "rope");
@@ -105,9 +100,7 @@ namespace PFound.ContentDelivery.Tests
 
             var layout = Build(BundleCompression.None,
                 Group("places", "harbour.unity"), Group("seaside", "ship.prefab"), Group("village", "dock.prefab")).Layout;
-            string script = AssetDatabase.GetAssetPath(
-                MonoScript.FromMonoBehaviour(Load<GameObject>("ship.prefab").GetComponent<ContentDeliveryRuntime>()));
-            CollectionAssert.IsSubsetOf(new[] { script, "Material 'Default-Material' of Unity" }, Bundle(layout, "places").Files.Select(f => f.Path),
+            CollectionAssert.IsSubsetOf(new[] { ScriptOf("ship.prefab"), "Material 'Default-Material' of Unity" }, Bundle(layout, "places").Files.Select(f => f.Path),
                 "in the scene itself, because the bundles that it opens before are not asked for what they only lead to");
         }
 
@@ -151,8 +144,7 @@ namespace PFound.ContentDelivery.Tests
 
         private static async UniTask<string> PaintOf(RemoteBundleAssetSource source, string address)
         {
-            var materials = (await source.LoadAsync<GameObject>(address)).GetComponent<MeshRenderer>().sharedMaterials;
-            string paint = string.Join(" ", materials.Select(m => $"{m.mainTexture.name}*{m.mainTextureScale.x}"));
+            string paint = PaintOf(await source.LoadAsync<GameObject>(address));
             source.Release(address);
             return paint;
         }
@@ -165,7 +157,7 @@ namespace PFound.ContentDelivery.Tests
             Assert.AreEqual("bark*1", await PaintOf(App(first, app, server: Path.Combine(Root, "no_server")), "tree"));
 
             // Only what the groups of the server share changes, and there is no new app.
-            Change(2);
+            Repaint(2, "sail", "rope");
             try
             {
                 var second = Build(BundleCompression.Lzma, Start_Seaside_Village_Cards());
@@ -175,13 +167,7 @@ namespace PFound.ContentDelivery.Tests
                 Assert.AreEqual("bark*1 sail*2 rope*2", await PaintOf(source, "boat"));
                 Assert.AreEqual("sail*2 rope*2", await PaintOf(source, "hut"));
             }
-            finally { Change(1); }
-
-            void Change(int scale)
-            {
-                foreach (string file in new[] { "sail.mat", "rope.mat" }) Load<Material>(file).mainTextureScale = new Vector2(scale, scale);
-                AssetDatabase.SaveAssets();
-            }
+            finally { Repaint(1, "sail", "rope"); }
         });
 
         // ----- the app build -----

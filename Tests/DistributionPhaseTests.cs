@@ -1,18 +1,17 @@
 using System;
 using System.Collections;
-using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
-using System.Threading.Tasks;
 using Cysharp.Threading.Tasks;
 using NUnit.Framework;
 using UnityEngine;
 using UnityEngine.TestTools;
 using PFound.ContentDelivery.Core;
 using PFound.ContentDelivery.Transport;
+using static PFound.ContentDelivery.Tests.TestTools;
 
 namespace PFound.ContentDelivery.Tests
 {
@@ -31,7 +30,7 @@ namespace PFound.ContentDelivery.Tests
         [SetUp]
         public void SetUp()
         {
-            _root = Path.Combine(Application.temporaryCachePath, "pf_cd_dist_" + Guid.NewGuid().ToString("N"));
+            _root = NewPlace("dist");
             _remote = Path.Combine(_root, "remote");
             _cache = Path.Combine(_root, "cache");
             Directory.CreateDirectory(_remote);
@@ -120,7 +119,7 @@ namespace PFound.ContentDelivery.Tests
 
             disk.Free = long.MaxValue;
             float last = 0;
-            result = await source.PreloadAsync(AssetPhase.Essential, new Bar(now => last = now.Fraction));
+            result = await source.PreloadAsync(AssetPhase.Essential, new Listener<SchedulerProgress>(now => last = now.Fraction));
             Assert.AreEqual(2, result.Succeeded);
             CollectionAssert.IsEmpty(result.Failures);
             Assert.AreEqual(forest.Length + lake.Length, result.BytesProvisioned);
@@ -135,13 +134,6 @@ namespace PFound.ContentDelivery.Tests
             var (isCancelled, _) = await source.PreloadAsync(AssetPhase.Essential, null, cancelled.Token).SuppressCancellationThrow();
             Assert.IsTrue(isCancelled, "that is no result");
         });
-
-        private sealed class Bar : IProgress<SchedulerProgress>
-        {
-            private readonly Action<SchedulerProgress> _show;
-            public Bar(Action<SchedulerProgress> show) { _show = show; }
-            public void Report(SchedulerProgress progress) => _show(progress);
-        }
 
         [UnityTest]
         public IEnumerator PreloadSequential_EssentialCompletesBeforeStandardBegins() => UniTask.ToCoroutine(async () =>
@@ -184,34 +176,5 @@ namespace PFound.ContentDelivery.Tests
             Assert.Greater(stdIndex, essIndex, "Standard must be fetched AFTER the Essential bundle");
             Assert.Greater(stdIndex, sharedIndex, "Standard must be fetched AFTER Essential's dependency");
         });
-
-        /// <summary>Wraps a transport and records the order of fetches, so a test can assert provisioning sequence.</summary>
-        private sealed class RecordingTransport : IDownloadTransport
-        {
-            private readonly IDownloadTransport _inner;
-            public readonly List<string> Fetches = new List<string>(); // URLs, in call order
-
-            public RecordingTransport(IDownloadTransport inner) { _inner = inner; }
-
-            public Task<byte[]> DownloadBytesAsync(string url, CancellationToken cancellationToken = default)
-            {
-                Fetches.Add(url);
-                return _inner.DownloadBytesAsync(url, cancellationToken);
-            }
-
-            public Task DownloadToFileAsync(string url, string destinationPath, CancellationToken cancellationToken = default)
-            {
-                Fetches.Add(url);
-                return _inner.DownloadToFileAsync(url, destinationPath, cancellationToken);
-            }
-
-            /// <summary>Index of the first fetch whose URL ends with <paramref name="hash"/> (content-addressed name), or -1.</summary>
-            public int IndexOfHash(string hash)
-            {
-                for (int i = 0; i < Fetches.Count; i++)
-                    if (Fetches[i].EndsWith(hash, StringComparison.Ordinal)) return i;
-                return -1;
-            }
-        }
     }
 }

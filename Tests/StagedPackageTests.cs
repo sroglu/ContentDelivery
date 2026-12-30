@@ -7,6 +7,7 @@ using UnityEditor;
 using UnityEngine;
 using PFound.ContentDelivery.Core;
 using PFound.ContentDelivery.Editor;
+using static PFound.ContentDelivery.Tests.TestTools;
 using Object = UnityEngine.Object;
 
 namespace PFound.ContentDelivery.Tests
@@ -19,6 +20,7 @@ namespace PFound.ContentDelivery.Tests
     public sealed class StagedPackageTests
     {
         private const string Pointer = AssetBundleLayout.EmbeddedCatalogPointerFileName;
+        private static readonly string[] s_lastBuild = { "bundle_of_before", "catalog_of_before.lzma", Pointer };
 
         private readonly List<AssetGroup> _groups = new List<AssetGroup>();
         private string _root, _built, _inside, _publish;
@@ -28,7 +30,7 @@ namespace PFound.ContentDelivery.Tests
         [SetUp]
         public void SetUp()
         {
-            _root = Path.Combine(Application.temporaryCachePath, "pf_cd_staged_" + Guid.NewGuid().ToString("N"));
+            _root = NewPlace("staged");
             _built = Path.Combine(_root, "built");
             _inside = Path.Combine(_root, "inside");
             _publish = Path.Combine(_root, "publish");
@@ -37,7 +39,7 @@ namespace PFound.ContentDelivery.Tests
             _manifest = ScriptableObject.CreateInstance<ContentBuildManifest>();
 
             // An earlier build: Unity has laid a .meta beside every file.
-            foreach (string name in new[] { "bundle_of_before", "catalog_of_before.lzma", Pointer })
+            foreach (string name in s_lastBuild)
             {
                 File.WriteAllText(Path.Combine(_inside, name), "before");
                 File.WriteAllText(Path.Combine(_inside, name + ".meta"), "before");
@@ -50,16 +52,16 @@ namespace PFound.ContentDelivery.Tests
             Object.DestroyImmediate(_config);
             Object.DestroyImmediate(_manifest);
             Directory.Delete(_root, true);
-            foreach (var group in _groups)
-            {
-                AssetDatabase.DeleteAsset(PathOf(group.Entries[0].Address));
-                Object.DestroyImmediate(group);
-            }
+            var stuck = _groups.Select(group => PathOf(group.Entries[0].Address)).Where(path => !AssetDatabase.DeleteAsset(path)).ToArray();
+            foreach (var group in _groups) Object.DestroyImmediate(group);
             _groups.Clear();
+            CollectionAssert.IsEmpty(stuck, "still in the project");
         }
 
         private static string[] FilesIn(string folder) =>
             Directory.GetFileSystemEntries(folder).Select(Path.GetFileName).ToArray();
+
+        private void AssertTheLastBuildIsWhole() => CollectionAssert.IsSubsetOf(s_lastBuild, FilesIn(_inside), "the last build still opens");
 
         // A Local bundle and a Remote one, where the pipeline puts them. Offline it makes both of them Local and publishes none.
         private void Stage(bool offline)
@@ -125,7 +127,7 @@ namespace PFound.ContentDelivery.Tests
             var stop = Assert.Throws<FileNotFoundException>(() => Stage(new Catalog(
                 new[] { new CatalogBundle { Name = "a", Hash = "never_written", Local = true } }, Array.Empty<CatalogAsset>())));
             StringAssert.Contains("never_written", stop.Message);
-            CollectionAssert.IsSubsetOf(new[] { "bundle_of_before", "catalog_of_before.lzma", Pointer }, FilesIn(_inside), "the last build still opens");
+            AssertTheLastBuildIsWhole();
         }
 
         [Test]
@@ -137,7 +139,7 @@ namespace PFound.ContentDelivery.Tests
 
             var stop = Assert.Throws<ContentDeliveryException>(() => Stage(catalog));
             StringAssert.Contains("other bundles", stop.Message);
-            CollectionAssert.IsSubsetOf(new[] { "bundle_of_before", "catalog_of_before.lzma", Pointer }, FilesIn(_inside), "the last build still opens");
+            AssertTheLastBuildIsWhole();
             Assert.AreEqual("before", File.ReadAllText(Path.Combine(_inside, Pointer)));
             CollectionAssert.AreEqual(new[] { "remote" }, FilesIn(_publish), "and no pointer names this one for the apps");
         }
@@ -164,7 +166,7 @@ namespace PFound.ContentDelivery.Tests
             var stop = Assert.Throws<ContentDeliveryException>(() => CatalogEditorBuildRunner.StagePackage(
                 report, CatalogJson.Parse(report.CatalogJson), _config, _inside));
             StringAssert.Contains("no bundle", stop.Message);
-            CollectionAssert.IsSubsetOf(new[] { "bundle_of_before", "catalog_of_before.lzma", Pointer }, FilesIn(_inside), "the last build still opens");
+            AssertTheLastBuildIsWhole();
         }
 
         [TestCase("pf_cd_same", "pf_cd_same")]
@@ -216,6 +218,7 @@ namespace PFound.ContentDelivery.Tests
         {
             const string path = "Assets/__pf_cd_staged_config.asset";
             AssetDatabase.CreateAsset(_config, path);
+            bool isGone;
             try
             {
                 _config.OfflineBuild = true; // as a script does it, Unity does not know that the config has changed
@@ -226,7 +229,8 @@ namespace PFound.ContentDelivery.Tests
                 Assert.IsTrue(config, "it is there again");
                 Assert.IsTrue(config.OfflineBuild, "and says what the build started with");
             }
-            finally { AssetDatabase.DeleteAsset(path); }
+            finally { isGone = AssetDatabase.DeleteAsset(path); }
+            Assert.IsTrue(isGone, path);
         }
     }
 }

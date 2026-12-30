@@ -4,8 +4,6 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text.RegularExpressions;
-using System.Threading;
-using System.Threading.Tasks;
 using Cysharp.Threading.Tasks;
 using NUnit.Framework;
 using UnityEditor;
@@ -13,6 +11,7 @@ using UnityEngine;
 using UnityEngine.TestTools;
 using PFound.ContentDelivery.Core;
 using PFound.ContentDelivery.Transport;
+using static PFound.ContentDelivery.Tests.TestTools;
 
 namespace PFound.ContentDelivery.Tests
 {
@@ -39,7 +38,7 @@ namespace PFound.ContentDelivery.Tests
         [OneTimeSetUp]
         public void BuildBundle()
         {
-            _root = Path.Combine(Application.temporaryCachePath, "pf_cd_e2e_" + Guid.NewGuid().ToString("N"));
+            _root = NewPlace("e2e");
             _origin = Path.Combine(_root, "origin");
             _cache = Path.Combine(_root, "cache");
             string staging = Path.Combine(_root, "staging");
@@ -81,6 +80,12 @@ namespace PFound.ContentDelivery.Tests
             _catalog = CatalogOf(Bundle("e2e_bundle", _hash), Bundle("e2e_ball", _ballHash, "e2e_bundle"));
         }
 
+        [SetUp]
+        public void Begin() => AssetManager.ResetForTests();
+
+        [TearDown]
+        public void End() => AssetManager.ResetForTests();
+
         private string Publish(string staging, string bundle)
         {
             string hash = ContentHash.ComputeFile(Path.Combine(staging, bundle));
@@ -109,42 +114,19 @@ namespace PFound.ContentDelivery.Tests
 
         private string FreshCache() => Path.Combine(_root, "cache_" + Guid.NewGuid().ToString("N"));
 
-        /// <summary>Counts what is downloaded.</summary>
-        private sealed class CountingTransport : IDownloadTransport
-        {
-            private readonly UnityWebRequestTransport _inner = new UnityWebRequestTransport();
-            public int Calls;
-
-            public Task<byte[]> DownloadBytesAsync(string url, CancellationToken cancellationToken = default)
-            {
-                Calls++;
-                return _inner.DownloadBytesAsync(url, cancellationToken);
-            }
-
-            public Task DownloadToFileAsync(string url, string destinationPath, CancellationToken cancellationToken = default)
-            {
-                Calls++;
-                return _inner.DownloadToFileAsync(url, destinationPath, cancellationToken);
-            }
-        }
-
         // Unity refuses a file that it has open already, with an error in the log. So this also finds what was forgotten.
         private static void AssertClosed(RemoteBundleAssetSource source, string cache, params string[] hashes)
         {
             CollectionAssert.IsEmpty(source.SnapshotBundleRows(), "nothing is open");
-            foreach (string hash in hashes)
-            {
-                var bundle = AssetBundle.LoadFromFile(Path.Combine(cache, hash));
-                Assert.IsNotNull(bundle, "also not for Unity");
-                bundle.Unload(true);
-            }
+            foreach (string hash in hashes) AssertUnityOpens(Path.Combine(cache, hash), "also not for Unity");
         }
 
         [OneTimeTearDown]
         public void Cleanup()
         {
-            AssetDatabase.DeleteAsset(AssetFolder);
+            bool isGone = AssetDatabase.DeleteAsset(AssetFolder);
             if (Directory.Exists(_root)) Directory.Delete(_root, true);
+            Assert.IsTrue(isGone, AssetFolder);
         }
 
         [UnityTest]
@@ -184,7 +166,7 @@ namespace PFound.ContentDelivery.Tests
         public IEnumerator AHundredAtOnce_DownloadAndOpenABundleOnce() => UniTask.ToCoroutine(async () =>
         {
             string cache = FreshCache();
-            var transport = new CountingTransport();
+            var transport = new RecordingTransport(new UnityWebRequestTransport());
             var source = OpenSource(_catalog, transport, cache);
             var addresses = Enumerable.Range(0, 100).Select(i => i % 2 == 0 ? PrefabAddress : BallAddress).ToArray();
 
@@ -193,7 +175,7 @@ namespace PFound.ContentDelivery.Tests
             await preload;
 
             CollectionAssert.AllItemsAreNotNull(loaded);
-            Assert.AreEqual(2, transport.Calls, "two bundles, each downloaded once");
+            Assert.AreEqual(2, transport.Fetches.Count, "two bundles, each downloaded once");
             Assert.AreEqual(100, source.SnapshotBundleRows().Single(row => row.Name == "e2e_bundle").RefCount, "the balls need it too");
             Assert.AreEqual(50, source.SnapshotBundleRows().Single(row => row.Name == "e2e_ball").RefCount);
 
@@ -209,9 +191,8 @@ namespace PFound.ContentDelivery.Tests
         public IEnumerator AsTheGameDoesIt_ManyRequests_AndSomeLeaveBeforeTheirAssetIsThere() => UniTask.ToCoroutine(async () =>
         {
             string cache = FreshCache();
-            var transport = new CountingTransport();
+            var transport = new RecordingTransport(new UnityWebRequestTransport());
             var source = OpenSource(_catalog, transport, cache);
-            AssetManager.ResetForTests();
             AssetManager.RegisterSource(source);
             var stays = new AssetLoader("place");
             var leaves = new AssetLoader("place");
@@ -224,13 +205,12 @@ namespace PFound.ContentDelivery.Tests
 
             Assert.AreEqual(80, handles.Count(handle => handle.Result != null), "those who stayed");
             Assert.IsNull(material.Result);
-            Assert.AreEqual(2, transport.Calls, "each bundle once");
+            Assert.AreEqual(2, transport.Fetches.Count, "each bundle once");
             Assert.AreEqual(80, AssetManager.RefCount(PrefabAddress) + AssetManager.RefCount(BallAddress));
             Assert.AreEqual(2, source.SnapshotBundleRows().Single(row => row.Name == "e2e_bundle").RefCount, "the tent and the ball, not the material");
 
             stays.Dispose();
             AssertClosed(source, cache, _hash, _ballHash);
-            AssetManager.ResetForTests();
         });
 
         [UnityTest]
@@ -238,7 +218,6 @@ namespace PFound.ContentDelivery.Tests
         {
             string cache = FreshCache();
             var source = OpenSource(_catalog, new UnityWebRequestTransport(), cache);
-            AssetManager.ResetForTests();
             AssetManager.RegisterSource(source);
             var loader = new AssetLoader("place");
             await loader.LoadAssetAsync<GameObject>(PrefabAddress);
@@ -254,7 +233,6 @@ namespace PFound.ContentDelivery.Tests
             Assert.IsNotNull(await loader.LoadAssetAsync<GameObject>(BallAddress), "the next request opens them again");
             loader.Dispose();
             AssertClosed(source, cache, _hash, _ballHash);
-            AssetManager.ResetForTests();
         });
 
         [UnityTest]
@@ -280,7 +258,6 @@ namespace PFound.ContentDelivery.Tests
         {
             string cache = FreshCache(), server = Path.Combine(_root, "server_" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(server);
-            AssetManager.ResetForTests();
             AssetManager.RegisterSource(new RemoteBundleAssetSource(
                 _catalog, new UnityWebRequestTransport(), new BundlePlaces(cache), new Uri(server).AbsoluteUri, hasher: new Sha256ContentHasher()));
             using var log = new HeardInTheLog();
@@ -297,7 +274,6 @@ namespace PFound.ContentDelivery.Tests
             await AssetManager.LoadAssetAsync<GameObject>(PrefabAddress).Task;
             Assert.AreEqual(2, log.Texts.Count, "the bundle and the address, without a pause");
             foreach (string text in log.Texts) StringAssert.DoesNotContain("since this was last said", text, "nothing of the times before");
-            AssetManager.ResetForTests();
         });
 
         [UnityTest]
@@ -344,7 +320,6 @@ namespace PFound.ContentDelivery.Tests
                 new CatalogAsset { Address = "door", Bundle = "e2e_bundle", AssetName = PrefabAddress + "[door]" },
             });
             var source = OpenSource(catalog, new UnityWebRequestTransport(), cache);
-            AssetManager.ResetForTests();
             AssetManager.RegisterSource(source);
             var told = new HeardFailures();
             using var log = new HeardInTheLog();
@@ -370,7 +345,6 @@ namespace PFound.ContentDelivery.Tests
             Assert.AreEqual((4, 3), (told.Count, log.Texts.Count), "and told again, but not so soon in the log");
             right.Release();
             AssertClosed(source, cache, _hash, _ballHash);
-            AssetManager.ResetForTests();
         });
 
         [UnityTest]
@@ -380,7 +354,7 @@ namespace PFound.ContentDelivery.Tests
             string file = Path.Combine(cache, _hash);
             Directory.CreateDirectory(cache);
             File.WriteAllText(file, "this is no bundle");
-            var transport = new CountingTransport();
+            var transport = new RecordingTransport(new UnityWebRequestTransport());
             var source = OpenSource(_catalog, transport, cache);
 
             LogAssert.Expect(LogType.Error, new Regex("Failed to read data for the AssetBundle '" + _hash)); // Unity itself, once
@@ -398,10 +372,10 @@ namespace PFound.ContentDelivery.Tests
             }
             CollectionAssert.IsEmpty(source.SnapshotBundleRows(), "no null is kept as an open bundle");
             Assert.IsFalse(File.Exists(file), "the damaged file is gone");
-            Assert.AreEqual(0, transport.Calls);
+            Assert.AreEqual(0, transport.Fetches.Count);
 
             Assert.IsNotNull(await source.LoadAsync<GameObject>(PrefabAddress), "the next request fetches it");
-            Assert.AreEqual(1, transport.Calls);
+            Assert.AreEqual(1, transport.Fetches.Count);
             source.Release(PrefabAddress);
             AssertClosed(source, cache, _hash);
         });
@@ -425,13 +399,5 @@ namespace PFound.ContentDelivery.Tests
             Assert.IsTrue(File.Exists(Path.Combine(cache, hash)));
             CollectionAssert.IsEmpty(source.SnapshotBundleRows());
         });
-
-        private static async UniTask<Exception> ErrorOf<T>(UniTask<T> load)
-        {
-            try { await load; }
-            catch (Exception e) { return e; }
-            Assert.Fail("it did not fail");
-            return null;
-        }
     }
 }

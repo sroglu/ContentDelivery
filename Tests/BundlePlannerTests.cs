@@ -397,15 +397,14 @@ namespace PFound.ContentDelivery.Tests
             for (int seed = 0; seed < 3000; seed++)
             {
                 var content = new RandomContent(new System.Random(seed));
-                BundlePlan plan;
-                try { plan = BundlePlanner.Make(content.Groups, content.Files); }
-                catch (ContentDeliveryException e)
+                if (content.HasCircle())
                 {
-                    StringAssert.StartsWith("These bundles need each other in a circle", e.Message, content.ToString());
-                    Assert.IsTrue(content.HasCircle(), $"the groups have no circle, the plan has made it\n{content}\n{e.Message}");
+                    StringAssert.StartsWith("These bundles need each other in a circle", StopOf(content.Files, content.Groups.ToArray()), content.ToString());
                     stopped++;
                     continue;
                 }
+                BundlePlan plan = null;
+                Assert.DoesNotThrow(() => plan = BundlePlanner.Make(content.Groups, content.Files), $"the groups have no circle, the plan has made it\n{content}");
                 planned++;
                 string about = $"seed {seed}\n{content}\n{Text(plan)}";
                 Assert.IsFalse(plan.Bundles.Any(b => b.AllNeeds.Contains(b)), "a circle " + about);

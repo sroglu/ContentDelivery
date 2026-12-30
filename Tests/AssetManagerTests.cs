@@ -6,6 +6,7 @@ using Cysharp.Threading.Tasks;
 using NUnit.Framework;
 using UnityEngine;
 using UnityEngine.TestTools;
+using static PFound.ContentDelivery.Tests.TestTools;
 
 namespace PFound.ContentDelivery.Tests
 {
@@ -82,10 +83,7 @@ namespace PFound.ContentDelivery.Tests
             await handle.Task; // the bridge completes on the terminal state without throwing
             Assert.AreEqual(AssetLoadingStatus.Failed, handle.Status);
 
-            bool rethrew = false;
-            try { await handle; } // awaiting the value rethrows the captured source exception
-            catch (System.InvalidOperationException) { rethrew = true; }
-            Assert.IsTrue(rethrew, "a pipeline error surfaces when the handle is awaited for its value");
+            Assert.IsInstanceOf<System.InvalidOperationException>(await ErrorOf(handle), "a pipeline error surfaces when the handle is awaited for its value");
         });
 
         [Test]
@@ -178,8 +176,7 @@ namespace PFound.ContentDelivery.Tests
                 Assert.AreEqual(AssetLoadingStatus.Failed, handle.Status);
                 Assert.AreSame(slow.Error, await ErrorOf(handle));
             }
-            try { await copy; Assert.Fail("a copy of nothing"); }
-            catch (System.IO.IOException) { }
+            Assert.IsInstanceOf<System.IO.IOException>(await ErrorOf(copy), "a copy of nothing");
             Assert.AreEqual(1, slow.LoadCalls, "one load for all");
             Assert.AreEqual(0, AssetManager.RefCount("a"), "nothing is kept");
 
@@ -291,13 +288,6 @@ namespace PFound.ContentDelivery.Tests
             Assert.AreEqual(1, after.Count, "and the next listener hears of it too");
         });
 
-        private static async UniTask<System.Exception> ErrorOf(AsyncAssetLoadHandle<TestAsset> handle)
-        {
-            try { await handle; }
-            catch (System.Exception e) { return e; }
-            return null;
-        }
-
         [Test]
         public void UnloadedWhileItLoads_ComesForNobody_AndIsFreed()
         {
@@ -339,7 +329,7 @@ namespace PFound.ContentDelivery.Tests
             LogAssert.Expect(LogType.Error, new Regex("FakeAssetSource could not release 'a': .*it is stuck")); // nobody else hears of it
             gate.TrySetResult();
             Assert.AreEqual(AssetLoadingStatus.Failed, handle.Status);
-            Assert.IsNull(await ErrorOf(handle), "the load itself was fine");
+            await handle; // the load itself was fine
         });
 
         [Test]
@@ -470,13 +460,6 @@ namespace PFound.ContentDelivery.Tests
         }
 
         private static AsyncAssetLoadHandle<TestAsset> Ask(string address) => AssetManager.LoadAssetAsync<TestAsset>(address);
-
-        private static async UniTask<System.Exception> ErrorOf(UniTask change)
-        {
-            try { await change; }
-            catch (System.Exception e) { return e; }
-            return null;
-        }
 
         [UnityTest]
         public IEnumerator AChange_KeepsWhatCameFromInFront_AndAsksNextBeforeThoseBehind() => UniTask.ToCoroutine(async () =>

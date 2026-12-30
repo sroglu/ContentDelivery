@@ -15,6 +15,7 @@ using UnityEngine.TestTools;
 using PFound.ContentDelivery.Core;
 using PFound.ContentDelivery.Editor;
 using PFound.ContentDelivery.Transport;
+using static PFound.ContentDelivery.Tests.TestTools;
 using Object = UnityEngine.Object;
 
 namespace PFound.ContentDelivery.Tests
@@ -76,19 +77,8 @@ namespace PFound.ContentDelivery.Tests
 
         private static void Paint(string name, Color color)
         {
-            string path = $"{Folder}/{name}.png";
-            var picture = new Texture2D(16, 16);
-            picture.SetPixels(Enumerable.Repeat(color, 16 * 16).ToArray());
-            File.WriteAllBytes(path, picture.EncodeToPNG());
-            Object.DestroyImmediate(picture);
-            AssetDatabase.ImportAsset(path);
-
-            var importer = (TextureImporter)AssetImporter.GetAtPath(path);
-            importer.textureType = TextureImporterType.Sprite;
-            importer.spriteImportMode = SpriteImportMode.Single;
-            importer.isReadable = true;
-            importer.textureCompression = TextureImporterCompression.Uncompressed;
-            importer.SaveAndReimport();
+            MakePicture(name, 16, () => color);
+            TurnIntoSprite(name, hasReadablePixels: true);
         }
 
         /// <summary>A server that keeps everybody waiting until the test lets it answer.</summary>
@@ -115,9 +105,8 @@ namespace PFound.ContentDelivery.Tests
         private RemoteBundleAssetSource Open(Content content, string cache = null, IDownloadTransport transport = null) => new RemoteBundleAssetSource(
             content.Catalog, transport ?? new UnityWebRequestTransport(), new BundlePlaces(cache ?? FreshCache()), new Uri(content.Server).AbsoluteUri);
 
-        private string FreshCache() => Path.Combine(Root, "cache", Guid.NewGuid().ToString("N"));
-
-        private static bool IsOurs(AssetBundle bundle) => bundle.name == "core" || bundle.name == "yard" || bundle.name == "places";
+        private static readonly string[] s_bundles = { "core", "yard", "places" };
+        private static bool IsOurs(AssetBundle bundle) => s_bundles.Contains(bundle.name);
 
         private static string[] OpenInUnity() => AssetBundle.GetAllLoadedAssetBundles().Where(IsOurs).Select(b => b.name).OrderBy(n => n).ToArray();
 
@@ -126,22 +115,10 @@ namespace PFound.ContentDelivery.Tests
         private void AssertTheBlueOnesOpen()
         {
             CollectionAssert.IsEmpty(OpenInUnity());
-            foreach (string name in new[] { "core", "yard", "places" })
-            {
-                var bundle = AssetBundle.LoadFromFile(_blue.FileOf(name));
-                Assert.IsNotNull(bundle, name);
-                bundle.Unload(true);
-            }
+            foreach (string name in s_bundles) AssertUnityOpens(_blue.FileOf(name), name);
         }
 
         private static Color ColorOf(Sprite sprite) => sprite.texture.GetPixel(8, 8);
-
-        private static async UniTask<Exception> ErrorOf<T>(UniTask<T> load)
-        {
-            try { await load; }
-            catch (Exception e) { return e; }
-            return null;
-        }
 
         // The reason why the bundles of a content have to be closed before the next one opens its own.
         [Test]
@@ -177,7 +154,7 @@ namespace PFound.ContentDelivery.Tests
             var closed = new List<Exception>
             {
                 await ErrorOf(source.LoadAsync<Sprite>("sun")), await ErrorOf(source.AcquireSceneBundleAsync("meadow")),
-                await ErrorOf(source.PreloadAsync(AssetPhase.Deferred)), await ErrorOf(source.PreloadPhasesSequentialAsync(AssetPhase.Deferred).AsAsyncUnitUniTask()),
+                await ErrorOf(source.PreloadAsync(AssetPhase.Deferred)), await ErrorOf(source.PreloadPhasesSequentialAsync(AssetPhase.Deferred)),
             };
             foreach (var error in closed)
             {
@@ -253,7 +230,7 @@ namespace PFound.ContentDelivery.Tests
         {
             var source = Open(_red);
             var ticket = await source.AcquireSceneBundleAsync("meadow");
-            var refused = await ErrorOf(source.CloseAsync().AsAsyncUnitUniTask());
+            var refused = await ErrorOf(source.CloseAsync());
             Assert.IsInstanceOf<InvalidOperationException>(refused);
             StringAssert.Contains("A scene out of the bundle 'places' is still in use. Unload it first", refused.Message);
 
@@ -403,7 +380,7 @@ namespace PFound.ContentDelivery.Tests
             await change;
             for (int i = 0; i < loads.Length; i++)
             {
-                if (i % Pictures.Length == 0) Assert.IsNotNull(await ErrorOf(AwaitOnce(loads[i])), "this load has failed for all who waited for it");
+                if (i % Pictures.Length == 0) Assert.IsNotNull(await ErrorOf(loads[i]), "this load has failed for all who waited for it");
                 else Assert.AreEqual(Color.blue, ColorOf(await loads[i]));
             }
             Assert.AreEqual(Color.blue, ColorOf(await Ask(Pictures[0])), "and works when somebody asks again");
@@ -412,8 +389,6 @@ namespace PFound.ContentDelivery.Tests
             StringAssert.Contains("The bundle 'core' did not come", log.Texts[0]);
             StringAssert.Contains($"Load failed for '{Pictures[0]}' as Sprite: the bundle 'core' did not come", log.Texts[1]);
         });
-
-        private static async UniTask<T> AwaitOnce<T>(AsyncAssetLoadHandle<T> load) where T : Object => await load;
 
         [UnityTest]
         public IEnumerator AChangeDuringAChange() => UniTask.ToCoroutine(async () =>
@@ -438,7 +413,7 @@ namespace PFound.ContentDelivery.Tests
             await AssetManager.ReplaceSourceAsync(blue, Open(_red));
             Assert.AreEqual(Color.red, ColorOf(await Ask("sun")));
             CollectionAssert.AreEqual(new[] { "hero x1", "moon x1", "star x1", "sun x1" }, ReplacedOnes(), "of two contents");
-            Assert.IsInstanceOf<ArgumentException>(await ErrorOf(AssetManager.ReplaceSourceAsync(blue, Open(_blue)).AsAsyncUnitUniTask()), "it is gone");
+            Assert.IsInstanceOf<ArgumentException>(await ErrorOf(AssetManager.ReplaceSourceAsync(blue, Open(_blue))), "it is gone");
         });
 
         // The red pictures in memory. Those of the project are blue since the second build, so these came out of a bundle.
@@ -512,7 +487,7 @@ namespace PFound.ContentDelivery.Tests
             AssetManager.RegisterSource(red);
             var ticket = await red.AcquireSceneBundleAsync("meadow");
             var hero = await Ask("hero");
-            var refused = await ErrorOf(AssetManager.ReplaceSourceAsync(red, blue).AsAsyncUnitUniTask());
+            var refused = await ErrorOf(AssetManager.ReplaceSourceAsync(red, blue));
             Assert.IsInstanceOf<InvalidOperationException>(refused);
             StringAssert.Contains("A scene out of the bundle 'places' is still in use", refused.Message);
             Assert.AreSame(hero, await Ask("hero"), "nothing has changed");

@@ -2,8 +2,8 @@ using System;
 using System.IO;
 using System.Text;
 using NUnit.Framework;
-using UnityEngine;
 using PFound.ContentDelivery.Core;
+using static PFound.ContentDelivery.Tests.TestTools;
 
 namespace PFound.ContentDelivery.Tests
 {
@@ -41,7 +41,7 @@ namespace PFound.ContentDelivery.Tests
         public void ComputeFile_EqualsComputeBytes_ForEverySize()
         {
             const int piece = 1 << 16;
-            string path = Path.Combine(Application.temporaryCachePath, "pf_cd_hash_" + Guid.NewGuid().ToString("N"));
+            string path = NewPlace("hash");
             try
             {
                 foreach (int size in new[]

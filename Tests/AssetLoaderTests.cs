@@ -21,7 +21,7 @@ namespace PFound.ContentDelivery.Tests
             fake.Add("b");
             AssetManager.RegisterSource(fake);
 
-            var loader = new AssetLoader(new FixedString64Bytes("owner"));
+            var loader = NewLoader();
             await loader.LoadAssetAsync<TestAsset>("a").Task;
             await loader.LoadAssetAsync<TestAsset>("b").Task;
             Assert.IsTrue(AssetManager.IsAssetLoaded("a"));
@@ -39,7 +39,7 @@ namespace PFound.ContentDelivery.Tests
             fake.Add("a");
             AssetManager.RegisterSource(fake);
 
-            var loader = new AssetLoader(new FixedString64Bytes("owner"));
+            var loader = NewLoader();
             await loader.LoadAssetAsync<TestAsset>("a").Task;
             loader.UnloadAsset("a");
             Assert.IsFalse(AssetManager.IsAssetLoaded("a"));
@@ -53,7 +53,7 @@ namespace PFound.ContentDelivery.Tests
             fake.Add("prefab");
             AssetManager.RegisterSource(fake);
 
-            var loader = new AssetLoader(new FixedString64Bytes("owner"));
+            var loader = NewLoader();
             var instance = await loader.InstantiateAsync<TestAsset>("prefab");
             Assert.IsNotNull(instance);
             Assert.IsTrue(AssetManager.IsAssetLoaded("prefab"));
