@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 
 namespace PFound.ContentDelivery.Core
@@ -41,7 +42,8 @@ namespace PFound.ContentDelivery.Core
     ///         and never loads it again. One that has worked before has four such starts.</item>
     ///   <item>A start that ends while the app is in the background counts half: often only the child has gone home.</item>
     ///   <item>Often it is not the content but a file that this device has damaged. So after a start without that word all its
-    ///         files are compared, and a damaged one is deleted and comes again.</item>
+    ///         files are compared, and a damaged one is deleted and comes again. As long as the device does not delete it, another
+    ///         content is taken, and no start counts against this one.</item>
     ///   <item>Then the last content that has worked is taken, and without one the content of the app.</item>
     ///   <item>When the owner goes back to an earlier content on the server, the devices go back too.</item>
     ///   <item>After an update of the app the content inside of it wins, and all others are forgotten.</item>
@@ -220,8 +222,9 @@ namespace PFound.ContentDelivery.Core
         /// <summary>
         /// The bundles that have to be loaded before a content is complete: they lie neither in the app nor among the downloads.
         /// A file that is cut off is deleted here, because <see cref="BundleProvisioner"/> trusts a file by its name and would
-        /// never fetch it again. Nothing has to be loaded for a content that is not the one to load any more: the server can
-        /// name something else while its catalog comes.
+        /// never fetch it again. When the device does not delete it, it is named each time, and <see cref="Ready"/> says no.
+        /// Nothing has to be loaded for a content that is not the one to load any more: the server can name something else while
+        /// its catalog comes.
         /// </summary>
         /// <param name="catalog">
         /// The name that <see cref="Judge"/> wants to have loaded. The file has to lie in its place each time before this is
@@ -410,6 +413,10 @@ namespace PFound.ContentDelivery.Core
         private readonly Func<byte[], Catalog> _decode;
         private readonly IContentHasher _hasher;
 
+        // Damaged, and the device does not delete them. As long as such a file lies there, only its bytes can say that it is
+        // right, not its name and its size. For several threads: comparing bytes takes long and is best done beside the others.
+        private readonly ConcurrentDictionary<string, bool> _stuck = new ConcurrentDictionary<string, bool>(StringComparer.Ordinal);
+
         public DownloadedFiles(
             IDownloadsFolder folder, Func<CatalogBundle, bool> isInTheApp, Func<byte[], Catalog> decode, IContentHasher hasher)
         {
@@ -421,8 +428,8 @@ namespace PFound.ContentDelivery.Core
 
         /// <summary>
         /// The catalog lies in the folder with the right bytes, and every bundle it names lies in the app or in the folder with
-        /// the right size. The bytes of a bundle are only read when its size is another one, that would take too long for every
-        /// start.
+        /// the right size. The bytes of a bundle are only read when its size is another one, or when it was damaged and could not
+        /// be deleted. For all of them that would take too long in every start.
         /// </summary>
         public bool IsComplete(NotedContent content)
         {
@@ -448,6 +455,7 @@ namespace PFound.ContentDelivery.Core
                 string file = AssetBundleLayout.NameOfDownload(bundle);
                 if (IsHere(bundle) && (!compareBytes || _isInTheApp(bundle) || HasRightBytes(file))) continue;
                 _folder.Delete(file); // when it lies there and is damaged
+                if (_folder.TryGetSize(file, out _)) _stuck[file] = true;
                 missing.Add(bundle);
             }
             return missing;
@@ -462,7 +470,8 @@ namespace PFound.ContentDelivery.Core
             bool isKnown = bundle.SizeBytes > 0 && bundle.Compression == BundleCompression.None;
             // Another size can also be a mistake in this catalog. The file may belong to a content that works, so its bytes
             // decide and not the catalog of one that nobody has tried yet.
-            return !isKnown || size == bundle.SizeBytes || HasRightBytes(file);
+            bool looksRight = (!isKnown || size == bundle.SizeBytes) && !_stuck.ContainsKey(file);
+            return looksRight || HasRightBytes(file);
         }
 
         // Its name is the hash of them.
