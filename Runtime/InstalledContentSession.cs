@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using Cysharp.Threading.Tasks;
@@ -144,6 +145,15 @@ namespace PFound.ContentDelivery
         private RemoteBundleAssetSource SourceOf(Catalog catalog) => new RemoteBundleAssetSource(
             catalog, _options.Transport, _places, new RemoteContentConfig(_options.Origin, _options.PlatformFolder, null).ResolveContentUrl(),
             _options.Hasher, _options.DiskSpace, _update.FindObstacle);
+
+        public override bool HasPack(string pack) => _installed.HasPack(pack);
+
+        public override IReadOnlyList<string> PacksToLoad => _installed.PacksToLoad;
+
+        public override UniTask<UpdateOutcome> LoadPackAsync(string pack, IProgress<float> progress) =>
+            _isInUse
+                ? _update.LoadPackAsync(pack, progress).AsUniTask()
+                : throw new InvalidOperationException("The session has no content in use yet, so nobody knows what is in the pack '" + pack + "'.");
 
         public override void Works()
         {

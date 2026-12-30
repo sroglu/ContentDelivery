@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using Cysharp.Threading.Tasks;
@@ -28,6 +29,13 @@ namespace PFound.ContentDelivery
             ContentDeliveryBootstrap.ConnectWithEngine(); // late-bound atlases come from the project too
             return true;
         }
+
+        public override bool HasPack(string pack) => true;
+
+        public override IReadOnlyList<string> PacksToLoad => Array.Empty<string>();
+
+        public override UniTask<UpdateOutcome> LoadPackAsync(string pack, IProgress<float> progress) =>
+            UniTask.FromResult(new UpdateOutcome(UpdateResult.NothingNew, "The open project has the pack '" + pack + "'.", 0));
 
         public override void Works() { }
 

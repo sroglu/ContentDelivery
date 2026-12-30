@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using Cysharp.Threading.Tasks;
@@ -169,6 +170,34 @@ namespace PFound.ContentDelivery
         /// called again.
         /// </returns>
         public abstract bool Use();
+
+        /// <summary>
+        /// Whether all of a pack (<see cref="CatalogPack"/>) is on this device, so that everything in it can be loaded. A pack that
+        /// lies in the app is always here, and so is one that this content does not know: nothing of it is missing. Ask before
+        /// anything of a pack is loaded by its address. Otherwise that load waits for the network, and when it fails it is one more
+        /// <see cref="AssetManager.LoadFailed"/>. This looks at the files, so it is nothing for every frame.
+        /// </summary>
+        public abstract bool HasPack(string pack);
+
+        /// <summary>
+        /// The packs that somebody has asked for on this device and that are not here: a download was cut off, or the app was
+        /// updated and brings them in a new form. Call <see cref="LoadPackAsync"/> for them again, in every start and whenever the
+        /// line may be back.
+        /// </summary>
+        public abstract IReadOnlyList<string> PacksToLoad { get; }
+
+        /// <summary>
+        /// Brings one pack while the app is in use, after <see cref="Use"/>. From now on it belongs to this device: it is in
+        /// <see cref="PacksToLoad"/> until it is here, and every update brings it along. Can be called again at any time: what is
+        /// on its way is waited for, and what has come before stays. It never harms the content. It ends with the session.
+        /// </summary>
+        /// <param name="progress">From 0 to 1 over the bytes of the whole pack. Only the last caller hears of it.</param>
+        /// <returns>
+        /// <see cref="UpdateResult.Loaded"/> or <see cref="UpdateResult.NothingNew"/> when it is here, otherwise the reason. It is
+        /// never an error.
+        /// </returns>
+        /// <exception cref="InvalidOperationException"><see cref="Use"/> was not called yet.</exception>
+        public abstract UniTask<UpdateOutcome> LoadPackAsync(string pack, IProgress<float> progress = null);
 
         /// <summary>
         /// The app says that its first screen stands. New content is on trial until then: after two starts without this word the

@@ -137,6 +137,9 @@ namespace PFound.ContentDelivery.Core
     /// A child looks at a loading page meanwhile, so the time is limited. When it is over, the app goes on with what it has, and
     /// the rest comes quietly, one bundle after the other. Only an app that has nothing to open waits until the end.
     /// </para>
+    /// <para>
+    /// A pack that somebody asks for while the app runs comes by <see cref="LoadPackAsync"/>, beside all of that.
+    /// </para>
     /// Everything happens on the thread of the caller, see <see cref="DownloadScheduler"/>, and all calls have to come from it.
     /// </summary>
     public sealed class ContentUpdate
@@ -168,6 +171,9 @@ namespace PFound.ContentDelivery.Core
         private long _bytes;
         private float _told;
         private IProgress<float> _progress = s_nobody;
+
+        private readonly CancellationTokenSource _stopPacks = new CancellationTokenSource();
+        private readonly Dictionary<string, PackLoading> _packs = new Dictionary<string, PackLoading>(StringComparer.Ordinal);
 
         public ContentUpdate(InstalledContent installed, BundlePlaces places, ContentUpdateOptions options)
         {
@@ -225,11 +231,93 @@ namespace PFound.ContentDelivery.Core
             }
         }
 
-        /// <summary>Stops the loading. The task ends when nothing is running any more.</summary>
+        /// <summary>Stops the loading, and that of packs for good. The task ends when nothing is running any more.</summary>
         public Task StopAsync()
         {
             _stop.Cancel();
-            return Loading;
+            _stopPacks.Cancel();
+            return Task.WhenAll(_packs.Values.Select(pack => pack.End).Append(Loading));
+        }
+
+        /// <summary>
+        /// Brings one pack of the content that this session has chosen. It belongs to this device from now on
+        /// (<see cref="InstalledContent.PacksToLoad"/>), also when it does not come. The parts that have come stay, and the next
+        /// call loads the rest. Several packs can come at the same time. Whatever goes wrong becomes the outcome, and the content
+        /// is as good as before.
+        /// </summary>
+        /// <param name="progress">
+        /// From 0 to 1 over the bytes of the whole pack, so it does not begin at 0 when parts are here. When the pack is on its
+        /// way already this call waits for that, and only the last caller hears of the progress.
+        /// </param>
+        public Task<UpdateOutcome> LoadPackAsync(string pack, IProgress<float> progress = null)
+        {
+            if (string.IsNullOrEmpty(pack)) throw new ArgumentException("A pack has a name.", nameof(pack));
+            bool isOnItsWay = _packs.TryGetValue(pack, out PackLoading loading) && !loading.End.IsCompleted;
+            if (!isOnItsWay) loading = _packs[pack] = new PackLoading();
+            loading.Progress = progress ?? s_nobody;
+            if (!isOnItsWay) loading.End = LoadPackAsync(pack, loading, _stopPacks.Token);
+            return loading.End;
+        }
+
+        private async Task<UpdateOutcome> LoadPackAsync(string pack, PackLoading loading, CancellationToken stop)
+        {
+            try
+            {
+                IReadOnlyList<CatalogBundle> missing = _installed.AskForPack(pack);
+                if (missing.Count == 0) return PackOutcome(UpdateResult.NothingNew, "is here.");
+                if (_server.IsOffline) return PackOutcome(UpdateResult.NotAsked, "is not here, and there is no server.");
+                NotNowException obstacle = FindReasonToWait();
+                if (obstacle != null) return PackOutcome(obstacle.Result, "is not here. " + obstacle.Message);
+
+                loading.Expect(_installed.SizeOfPack(pack), missing.Sum(bundle => bundle.SizeBytes), _options.PageHasFailed);
+                SchedulerResult result = await NewScheduler().ProvisionAsync(missing, loading, stop);
+                if (result.Failed > 0)
+                {
+                    BundleFailure told = WorstOf(result.Failures);
+                    return PackOutcome(ResultOf(told.Error), "is not here, " + result.Failed + " of " + missing.Count + " bundle(s) did not come. " + told);
+                }
+                return _installed.HasPack(pack)
+                    ? PackOutcome(UpdateResult.Loaded, "is here with " + missing.Count + " new bundle(s).")
+                    : PackOutcome(UpdateResult.Failed, "is not here, its files do not stay or the content is another one by now.");
+            }
+            catch (OperationCanceledException) when (stop.IsCancellationRequested)
+            {
+                return PackOutcome(UpdateResult.Failed, "is not here, the loading was stopped.");
+            }
+            catch (Exception e)
+            {
+                return PackOutcome(ResultOf(e), "could not be loaded: " + e.Message);
+            }
+
+            UpdateOutcome PackOutcome(UpdateResult result, string what) => new UpdateOutcome(result, "The pack '" + pack + "' " + what, loading.Bytes);
+        }
+
+        /// <summary>One pack on its way, and who wants to know how far it is.</summary>
+        private sealed class PackLoading : IProgress<SchedulerProgress>
+        {
+            private long _all, _before;
+            private float _told;
+            private Action<Exception> _pageHasFailed;
+
+            public Task<UpdateOutcome> End;
+            public IProgress<float> Progress;
+            public long Bytes;
+
+            public void Expect(long all, long missing, Action<Exception> pageHasFailed)
+            {
+                _all = all;
+                _before = Math.Max(0, all - missing);
+                _pageHasFailed = pageHasFailed;
+            }
+
+            public void Report(SchedulerProgress progress)
+            {
+                Bytes = progress.BytesProvisioned;
+                float fraction = _all > 0 ? Math.Min(1f, (float)((double)(_before + Bytes) / _all)) : progress.Fraction;
+                if (fraction <= _told) return;
+                _told = fraction;
+                TellPage(ref Progress, fraction, _pageHasFailed);
+            }
         }
 
         private void BeginLoading()
@@ -238,16 +326,18 @@ namespace PFound.ContentDelivery.Core
             _named = string.Empty;
             _bytes = 0;
             _told = 0;
-            _scheduler = new DownloadScheduler(_provisioner, new DownloadSchedulerOptions
-            {
-                RetryBackoff = _options.RetryPause,
-                MaxIntegrityRetries = 2,
-                IntegrityRetryBackoff = new TimeSpan(5 * _options.RetryPause.Ticks),
-                StallTimeout = _options.SilenceLimit,
-                FindObstacle = FindObstacle,
-            });
+            _scheduler = NewScheduler();
             Loading = LoadAsync(_stop.Token);
         }
+
+        private DownloadScheduler NewScheduler() => new DownloadScheduler(_provisioner, new DownloadSchedulerOptions
+        {
+            RetryBackoff = _options.RetryPause,
+            MaxIntegrityRetries = 2,
+            IntegrityRetryBackoff = new TimeSpan(5 * _options.RetryPause.Ticks),
+            StallTimeout = _options.SilenceLimit,
+            FindObstacle = FindObstacle,
+        });
 
         private UpdateOutcome GoOnQuietly()
         {
@@ -326,10 +416,13 @@ namespace PFound.ContentDelivery.Core
 
         private UpdateOutcome OutcomeOf(BundleFailure[] failures, int missing)
         {
-            // Without room nothing else matters. Otherwise the first one has to do, most often all of them have one reason.
-            BundleFailure told = failures.OrderByDescending(failure => failure.Error is NotEnoughDiskCapacityException).First();
+            BundleFailure told = WorstOf(failures);
             return Outcome(ResultOf(told.Error), "'" + _named + "' is not here, " + failures.Length + " of " + missing + " new bundle(s) did not come. " + told);
         }
+
+        // Without room nothing else matters. Otherwise the first one has to do, most often all of them have one reason.
+        private static BundleFailure WorstOf(BundleFailure[] failures) =>
+            failures.OrderByDescending(failure => failure.Error is NotEnoughDiskCapacityException).First();
 
         private UpdateOutcome Outcome(UpdateResult result, string message) => new UpdateOutcome(result, message, _bytes);
 
@@ -368,15 +461,20 @@ namespace PFound.ContentDelivery.Core
         {
             if (fraction <= _told) return; // a second round begins with nothing
             _told = fraction;
+            TellPage(ref _progress, fraction, _options.PageHasFailed);
+        }
+
+        private static void TellPage(ref IProgress<float> page, float fraction, Action<Exception> hasFailed)
+        {
             try
             {
-                _progress.Report(fraction);
+                page.Report(fraction);
             }
             catch (Exception e)
             {
                 // This is called in the middle of a download, which would take it for a bad line and begin again.
-                _progress = s_nobody;
-                _options.PageHasFailed(e);
+                page = s_nobody;
+                hasFailed(e);
             }
         }
 

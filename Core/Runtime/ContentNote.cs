@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using System.Linq;
 using System.Runtime.CompilerServices;
 using System.Text;
 
@@ -275,6 +276,36 @@ namespace PFound.ContentDelivery.Core
         }
 
         private static string WithHash(string text) => text + HashKey + ContentHash.Compute(Encoding.UTF8.GetBytes(text)) + "\n";
+    }
+
+    /// <summary>
+    /// The packs that somebody has asked for on this device, one name in each line. Not in the note: that one is about contents
+    /// and begins anew with each version of the app, and a pack stays wanted.
+    /// </summary>
+    internal sealed class AskedPacks
+    {
+        public const string FileName = "asked-packs.txt"; // neither the name of a catalog nor a hash, as with the note
+
+        private readonly IDownloadsFolder _folder;
+        private readonly List<string> _names;
+
+        public AskedPacks(IDownloadsFolder folder)
+        {
+            _folder = folder;
+            bool isThere = folder.TryRead(FileName, out byte[] bytes) || folder.TryRead(UnfinishedFile.NameOf(FileName), out bytes);
+            _names = isThere
+                ? Encoding.UTF8.GetString(bytes).Split(new[] { '\n' }, StringSplitOptions.RemoveEmptyEntries).ToList()
+                : new List<string>();
+        }
+
+        public IReadOnlyList<string> Names => _names;
+
+        public void Add(string pack)
+        {
+            if (_names.Contains(pack)) return;
+            _names.Add(pack);
+            if (_folder.TryWriteUnfinished(FileName, Encoding.UTF8.GetBytes(string.Join("\n", _names)))) _folder.TryFinish(FileName);
+        }
     }
 
     /// <summary>

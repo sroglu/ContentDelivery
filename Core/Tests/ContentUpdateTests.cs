@@ -44,6 +44,10 @@ namespace PFound.ContentDelivery.Core.Tests
             Test("whatever a transport or a device throws becomes an outcome", OddErrors);
             Test("a page that throws is told nothing more, its error is heard, and nothing comes twice", PageThrows);
             Test("content that ends the app is taken twice, and never asked for again", BrokenContent);
+            Test("a pack comes when somebody asks for it, stays, and every update brings it along", PackComes);
+            Test("a pack that was cut off is no fault of the content, and goes on with what is here", PackIsCutOff);
+            Test("a pack that the app only names comes too, and an update of the app does not take it away", PackOfTheApp);
+            Test("a damaged pack comes again, and the content stays", PackIsDamaged);
             Test("the transport and the device are only asked on the thread of the caller", OnTheCallersThread);
 
             void Test(string name, Func<string, Task> test) =>
@@ -75,11 +79,13 @@ namespace PFound.ContentDelivery.Core.Tests
             public readonly BundlePlaces Places;
             public readonly ContentUpdateOptions Options;
             public readonly string InTheApp;
+            public string AppVersion = "1.0";
             public InstalledContent Installed;
             public ContentUpdate Update;
 
             /// <summary>Its times are so long that none of them is ever over, and the pauses so short that nobody waits.</summary>
-            public Tablet(string temp, bool hasContentInside = true)
+            /// <param name="coast">The catalog of the app names these in the pack "coast", and the app does not have them inside.</param>
+            public Tablet(string temp, bool hasContentInside = true, params string[] coast)
             {
                 Line = new BadLine(Server);
                 Options = new ContentUpdateOptions
@@ -95,8 +101,9 @@ namespace PFound.ContentDelivery.Core.Tests
                     Places = new BundlePlaces(downloads);
                     return;
                 }
-                InTheApp = Publish(1, "forest");
-                var inside = new Catalog(new[] { BundleOf("forest", isLocal: true) }, Array.Empty<CatalogAsset>());
+                InTheApp = Publish(1, coast.Prepend("forest").ToArray());
+                var inside = new Catalog(
+                    coast.Select(name => BundleOf(name)).Prepend(BundleOf("forest", isLocal: true)), Array.Empty<CatalogAsset>(), null, PacksOf(coast));
                 Places = new BundlePlaces(inside, "inside of the app", downloads);
             }
 
@@ -106,13 +113,20 @@ namespace PFound.ContentDelivery.Core.Tests
             public string Publish(string appVersion, string platform, int build, params string[] bundles)
             {
                 foreach (string name in bundles) Server.Put(UrlOf(name), BytesOf(name));
-                var catalog = new Catalog(bundles.Select(name => BundleOf(name)), Array.Empty<CatalogAsset>(), platform: platform);
+                var catalog = new Catalog(bundles.Select(name => BundleOf(name)), Array.Empty<CatalogAsset>(), null, PacksOf(bundles), platform: platform);
                 byte[] file = CompressionCodecs.Default.Compress(CatalogBinary.Write(catalog));
                 string named = CatalogNameVersion.Compose("camp", appVersion, build, "prod", s_hasher.Compute(file));
                 Server.Put(ServerFolder + named, file);
                 _shortNames[named] = "b" + build;
                 Name(named);
                 return named;
+            }
+
+            // What begins with "sea" belongs to the pack "coast".
+            private static IEnumerable<CatalogPack> PacksOf(string[] bundles)
+            {
+                string[] coast = bundles.Where(name => name.StartsWith("sea ")).ToArray();
+                if (coast.Length > 0) yield return new CatalogPack { Name = "coast", Bundles = coast };
             }
 
             /// <summary>The pointer names this from now on.</summary>
@@ -138,7 +152,7 @@ namespace PFound.ContentDelivery.Core.Tests
             public void Open()
             {
                 Installed = InstalledContent.Open(
-                    Places, "1.0", InTheApp, bytes => CatalogCodec.Decode(bytes, Options.JsonParser), s_hasher);
+                    Places, AppVersion, InTheApp, bytes => CatalogCodec.Decode(bytes, Options.JsonParser), s_hasher);
                 Update = new ContentUpdate(Installed, Places, Options);
             }
 
@@ -146,6 +160,14 @@ namespace PFound.ContentDelivery.Core.Tests
             {
                 Open();
                 return Update.RunAsync(page);
+            }
+
+            /// <summary>The first screen of an app stands.</summary>
+            public void Play()
+            {
+                Installed.Begin();
+                Installed.Works();
+                if (Update.HasServerAnswered || Installed.IsFirstStartOfThisVersion) Installed.Sweep();
             }
 
             /// <summary>What was asked for since the last time, in this order.</summary>
@@ -179,6 +201,127 @@ namespace PFound.ContentDelivery.Core.Tests
         {
             AssertEqual(expected, outcome.Result, what + ", and it says: " + outcome);
             Assert(outcome.Message.Contains(saying), what + ": '" + outcome.Message + "' does not say '" + saying + "'");
+        }
+
+        private static async Task PackComes(string temp)
+        {
+            var tablet = new Tablet(temp);
+            string second = tablet.Publish(2, "forest", "lake", "sea a", "sea b");
+            AssertOutcome(UpdateResult.Loaded, "with 1 new bundle(s), this session takes it", await tablet.OpenAndRunAsync(), "no start waits for a pack that nobody has");
+            AssertEqual("pointer b2 lake", tablet.Asked(), "the coast does not come by itself");
+            tablet.Play();
+            Assert(!tablet.Installed.HasPack("coast") && tablet.Installed.HasPack("moon"), "the coast is missing, and of what nobody knows nothing is");
+            AssertEqual(0, tablet.Installed.PacksToLoad.Count, "nobody has asked for it");
+
+            var page = new Page();
+            Task<UpdateOutcome> first = tablet.Update.LoadPackAsync("coast"), again = tablet.Update.LoadPackAsync("coast", page);
+            Assert(first == again, "one download, however often a child taps");
+            AssertOutcome(UpdateResult.Loaded, "'coast' is here with 2 new bundle(s)", await again, "somebody wants it");
+            AssertEqual("sea a sea b", tablet.Asked(), "nothing else has to come");
+            AssertEqual(1f, page.Told[page.Told.Count - 1], "all of it");
+            Assert(tablet.Installed.HasPack("coast") && tablet.Installed.PacksToLoad.Count == 0, "it is here");
+            AssertOutcome(UpdateResult.NothingNew, "is here", await tablet.Update.LoadPackAsync("coast"), "once more");
+
+            await tablet.OpenAndRunAsync();
+            tablet.Play();
+            Assert(tablet.Installed.HasPack("coast"), "the next start has it, also after the old downloads were deleted");
+            AssertEqual("pointer", tablet.Asked(), "and nobody asks for it again");
+
+            string third = tablet.Publish(3, "forest", "lake", "sea a", "sea c");
+            AssertOutcome(UpdateResult.Loaded, third, await tablet.OpenAndRunAsync(), "newer content");
+            AssertEqual("pointer b3 sea c", tablet.Asked(), "brings the coast along, because the device has it");
+            tablet.Play();
+            Assert(tablet.Installed.HasPack("coast"), "so nothing was taken away");
+            AssertEqual("asked-packs.txt b3 lake note sea a sea c", tablet.Here(), "and nothing old stays");
+        }
+
+        private static async Task PackIsCutOff(string temp)
+        {
+            var tablet = new Tablet(temp);
+            string second = tablet.Publish(2, "forest", "sea a", "sea b");
+            await tablet.OpenAndRunAsync();
+            tablet.Play();
+
+            tablet.Options.Connection = () => DeviceConnection.MobileData;
+            tablet.Asked();
+            AssertOutcome(UpdateResult.MobileData, "mobile data", await tablet.Update.LoadPackAsync("coast"), "it can cost money");
+            AssertEqual("", tablet.Asked(), "nobody was asked");
+            tablet.Options.Connection = () => DeviceConnection.WiFi;
+
+            for (int attempt = 0; attempt < 5; attempt++) tablet.Line.Trouble(Tablet.UrlOf("sea b"), 50, LineBreaks);
+            AssertOutcome(UpdateResult.Failed, "the line broke", await tablet.Update.LoadPackAsync("coast"), "the server is gone");
+            Assert(!tablet.Installed.HasPack("coast"), "a half pack is none");
+            AssertEqual("coast", string.Join(" ", tablet.Installed.PacksToLoad), "but it is wanted");
+
+            string third = tablet.Publish(3, "forest", "lake", "sea a", "sea b");
+            tablet.Asked();
+            AssertOutcome(UpdateResult.Loaded, third, await tablet.OpenAndRunAsync(), "the next start");
+            AssertEqual("pointer b3 lake", tablet.Asked(), "does not wait for the pack");
+            tablet.Play();
+            AssertEqual("coast", string.Join(" ", tablet.Installed.PacksToLoad), "it still knows about it");
+            var page = new Page();
+            AssertOutcome(UpdateResult.Loaded, "with 1 new", await tablet.Update.LoadPackAsync("coast", page), "it goes on");
+            AssertEqual("sea b", tablet.Asked(), "with the rest");
+            Assert(page.Told[0] > 0.5f, "and the bar begins where it was: " + page.Told[0]);
+
+            var stopped = new Tablet(temp);
+            stopped.Publish(2, "forest", "sea a");
+            await stopped.OpenAndRunAsync();
+            stopped.Play();
+            stopped.Line.Trouble(Tablet.UrlOf("sea a"), 50, IsSilent);
+            Task<UpdateOutcome> loading = stopped.Update.LoadPackAsync("coast");
+            await Until(() => stopped.Line.Running == 1, "the beginning");
+            await stopped.Update.StopAsync();
+            AssertOutcome(UpdateResult.Failed, "was stopped", await loading, "the end of the app");
+        }
+
+        private static async Task PackOfTheApp(string temp)
+        {
+            var tablet = new Tablet(temp, true, "sea a");
+            tablet.Options.Connection = () => DeviceConnection.None;
+            await tablet.OpenAndRunAsync();
+            tablet.Play();
+            Assert(!tablet.Installed.HasPack("coast"), "the app opens without it");
+            tablet.Options.Connection = () => DeviceConnection.WiFi;
+            AssertOutcome(UpdateResult.Loaded, "is here", await tablet.Update.LoadPackAsync("coast"), "the first tap");
+
+            tablet.AppVersion = "1.1"; // from the store, and nobody has published anything for it
+            tablet.Options.AppVersion = "1.1";
+            await tablet.OpenAndRunAsync();
+            tablet.Play();
+            tablet.Installed.Sweep(); // the old downloads go
+            Assert(tablet.Installed.HasPack("coast"), "but not what the new app wants too");
+
+            File.Delete(tablet.PathOf("sea a")); // the same as an app that has the pack in a new form
+            await tablet.OpenAndRunAsync();
+            tablet.Play();
+            AssertEqual("coast", string.Join(" ", tablet.Installed.PacksToLoad), "it is remembered over the update");
+
+            tablet.Options.Origin = "";
+            tablet.Open();
+            AssertOutcome(UpdateResult.NotAsked, "no server", await tablet.Update.LoadPackAsync("coast"), "an app that asks nobody");
+        }
+
+        private static async Task PackIsDamaged(string temp)
+        {
+            var tablet = new Tablet(temp);
+            string second = tablet.Publish(2, "forest", "lake", "sea a");
+            await tablet.OpenAndRunAsync();
+            tablet.Play();
+            await tablet.Update.LoadPackAsync("coast");
+
+            File.WriteAllBytes(tablet.PathOf("sea a"), new byte[7]); // cut off
+            await tablet.OpenAndRunAsync();
+            AssertEqual(second, tablet.Installed.Begin(), "the content is complete without it");
+            AssertEqual("coast", string.Join(" ", tablet.Installed.PacksToLoad), "the pack is not here");
+            AssertOutcome(UpdateResult.Loaded, "with 1 new", await tablet.Update.LoadPackAsync("coast"), "and comes again");
+
+            // The app did not say that it works. The next start compares all files that are here, and the one after it loads.
+            File.WriteAllBytes(tablet.PathOf("sea a"), new byte[Tablet.BytesOf("sea a").Length]);
+            tablet.Open();
+            Assert(!File.Exists(tablet.PathOf("sea a")), "damaged, with the right size");
+            AssertEqual(second, tablet.Installed.Begin(), "the content is still the same");
+            Assert(!await tablet.Installed.LookForDamageAsync(), "a pack that is not here is no damage");
         }
 
         private static async Task NothingNew(string temp)

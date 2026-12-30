@@ -27,7 +27,8 @@ namespace PFound.ContentDelivery.Core
     }
 
     /// <summary>
-    /// A named set of bundles that ship/download as one unit (an updatable content pack). Members are bundle
+    /// A named set of bundles that ship/download as one unit (an updatable content pack). A content is complete without the
+    /// packs that nobody on this device has asked for, see <see cref="InstalledContent"/>. Members are bundle
     /// <see cref="CatalogBundle.Name"/>s; their transitive dependencies are pulled in by the closure, so a pack
     /// need only list the bundles it directly owns.
     /// </summary>
@@ -189,6 +190,37 @@ namespace PFound.ContentDelivery.Core
             var members = pack.Bundles;
             for (int i = 0; i < members.Length; i++) Visit(members[i], ordered, done, onStack);
             return ordered;
+        }
+
+        /// <summary>
+        /// The bundles that an app with these packs needs: all that belong to no pack, all of these packs, and what any of them
+        /// depends on. In the order of the catalog. Without packs in the catalog that is all of it. A pack that the catalog does
+        /// not know is passed over: a list of an earlier content can still name it.
+        /// </summary>
+        public IReadOnlyList<CatalogBundle> BundlesWith(IEnumerable<string> packs)
+        {
+            var inPacks = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var pack in _packs.Values) inPacks.UnionWith(pack.Bundles);
+
+            var toLookAt = new Stack<string>();
+            foreach (string name in _bundles.Keys)
+                if (!inPacks.Contains(name)) toLookAt.Push(name);
+            foreach (string name in packs)
+                if (_packs.TryGetValue(name, out var pack))
+                    foreach (string member in pack.Bundles) toLookAt.Push(member);
+
+            var needed = new HashSet<string>(StringComparer.Ordinal);
+            while (toLookAt.Count > 0)
+            {
+                string name = toLookAt.Pop();
+                if (!needed.Add(name) || !_bundles.TryGetValue(name, out var bundle)) continue;
+                foreach (string dependency in bundle.Dependencies) toLookAt.Push(dependency);
+            }
+
+            var bundles = new List<CatalogBundle>();
+            foreach (var bundle in _bundles.Values)
+                if (needed.Contains(bundle.Name)) bundles.Add(bundle);
+            return bundles;
         }
 
         private void Visit(string name, List<CatalogBundle> ordered, HashSet<string> done, HashSet<string> onStack)

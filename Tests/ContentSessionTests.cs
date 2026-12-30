@@ -44,7 +44,7 @@ namespace PFound.ContentDelivery.Tests
         }
 
         // Every bundle has one text, and that begins with a word of its own: "lake2" is the lake of the second release.
-        private Release _first, _second, _third, _broken;
+        private Release _first, _second, _third, _broken, _seaApart;
         private readonly Dictionary<string, string> _shortNames = new Dictionary<string, string>();
 
         private TestServer _server;
@@ -70,6 +70,9 @@ namespace PFound.ContentDelivery.Tests
                 WriteText("sea3");
                 _third = Build(config, Groups(s_addresses));
                 _broken = Build(config, Groups("forest", "lake")); // the owner has forgotten the sea
+                var sea = Group("sea", "sea.txt");
+                (sea.Distribution, sea.Pack) = (DistributionMode.Remote, "coast");
+                _seaApart = Build(config, Groups("forest", "lake").Append(sea).ToArray());
             }
             _shortNames[AssetBundleLayout.RemoteCatalogPointerFileNameFor(Application.version)] = "pointer";
             _shortNames["installed-content.txt"] = "note";
@@ -113,7 +116,7 @@ namespace PFound.ContentDelivery.Tests
             _playMode = (EditorSettings.enterPlayModeOptionsEnabled, EditorSettings.enterPlayModeOptions);
             AssetManager.ResetForTests();
             _server = new TestServer();
-            foreach (var release in new[] { _first, _second, _third, _broken }) Publish(release); // and nothing is named yet
+            foreach (var release in new[] { _first, _second, _third, _broken, _seaApart }) Publish(release); // and nothing is named yet
             _line = NetworkReachability.ReachableViaLocalAreaNetwork;
             _options = new ContentSessionOptions
             {
@@ -400,6 +403,33 @@ namespace PFound.ContentDelivery.Tests
             own.TakeAsked();
             Assert.AreEqual("lake2", await WordAsync("lake"));
             Assert.AreEqual("disk hasher transport", own.TakeAsked(), "and for a bundle that comes again while the app runs");
+        });
+
+        [UnityTest]
+        public IEnumerator APackThatTheAppDoesNotHave_ComesWhenSomebodyAsks_AndStays() => UniTask.ToCoroutine(async () =>
+        {
+            _options.AppFolder = _seaApart.App;
+            Name(_seaApart);
+            _session = await ContentSession.OpenAsync(_options);
+            _isRunning = true;
+            Assert.Throws<InvalidOperationException>(() => _session.LoadPackAsync("coast"), "nobody knows yet what is in it");
+            AssertOutcome(UpdateResult.NothingNew, _seaApart.Name, await StartAsync());
+            Assert.AreEqual((false, 0, true), (_session.HasPack("coast"), _session.PacksToLoad.Count, _session.HasPack("no pack")));
+            Assert.AreEqual("forest1", await WordAsync("forest"), "the app opens without it");
+            Asked();
+
+            Put(_seaApart.PathOf(FileOf("sea3")), breaksAfter: 100);
+            AssertOutcome(UpdateResult.Failed, "'coast' is not here", await _session.LoadPackAsync("coast"));
+            CollectionAssert.AreEqual(new[] { "coast" }, _session.PacksToLoad);
+
+            Put(_seaApart.PathOf(FileOf("sea3")));
+            var page = new Page();
+            AssertOutcome(UpdateResult.Loaded, "with 1 new bundle(s)", await _session.LoadPackAsync("coast", page));
+            Assert.AreEqual((1f, "sea3"), (page.Told.Last(), await WordAsync("sea")));
+            Asked();
+
+            await StartAsync();
+            Assert.AreEqual((true, "sea3", "pointer"), (_session.HasPack("coast"), await WordAsync("sea"), Asked()), "the next start has it");
         });
 
         // ----- a start with trouble -----

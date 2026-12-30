@@ -609,6 +609,26 @@ device knows about its contents stands in a small file among the downloads, `ins
 does not write it, only the first one of another version of the app does. With a download that has worked before, an empty
 file `installed-content.begun` lies beside it from `Use` to `Works`.
 
+**A pack comes when somebody asks for it.** Groups with the same `AssetGroup.Pack` make one, with `Distribution` Remote it is
+not inside of the app. A content is complete without the packs that the device does not have, so no start waits for them:
+
+```csharp
+if (!session.HasPack("Seaside")) outcome = await session.LoadPackAsync("Seaside", bar);   // while the app is in use, after Use
+foreach (string pack in session.PacksToLoad) session.LoadPackAsync(pack).Forget();         // in every start, and when the line may be back
+```
+
+- `HasPack` looks whether all of it is here. Ask it before anything of the pack is loaded by address: such a load would wait for
+  the network and could fail like any other. It is also true for a pack that lies in the app, and for a name that the content
+  does not know.
+- `LoadPackAsync` never throws and never harms the content. It ends with an `UpdateOutcome`: `Loaded` or `NothingNew`, or the
+  reason. The bundles that have come stay. The bar counts the whole pack, so the next call goes on where the last one was. A
+  second call for a pack that is on its way waits for that one.
+- What was asked for once is wanted for ever. It stands in `asked-packs.txt` among the downloads, also after an update of the
+  app, and in `PacksToLoad` until it is here. The session does not load it by itself, because the app knows better when.
+- Newer content is only ready with the packs that the device has in the present one, so an update takes none away. Those
+  that were asked for and are not here do not hold it up.
+- Nothing outside of a pack may need a file in it, or every start needs that bundle. `BundleBuildPipeline.Plan` shows that.
+
 An app has one session at a time, because both would write that file. A second `OpenAsync` throws an
 `InvalidOperationException` until `CloseAsync` has ended the first one. That is for an app that begins anew without ending.
 

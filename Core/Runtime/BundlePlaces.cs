@@ -35,6 +35,9 @@ namespace PFound.ContentDelivery.Core
         /// <summary>Where the downloads lie.</summary>
         public string DownloadsFolder { get; }
 
+        /// <summary>The catalog that lies inside of the app; null when there is none.</summary>
+        internal Catalog CatalogOfTheApp { get; }
+
         /// <param name="catalogOfTheApp">
         /// The catalog that lies inside of the app, never one from the server. Null when there is none: then every bundle has to
         /// be downloaded.
@@ -47,6 +50,7 @@ namespace PFound.ContentDelivery.Core
         public BundlePlaces(Catalog catalogOfTheApp, string appFolder, string downloadsFolder)
         {
             DownloadsFolder = downloadsFolder ?? throw new ArgumentNullException(nameof(downloadsFolder));
+            CatalogOfTheApp = catalogOfTheApp;
             if (catalogOfTheApp == null) return;
 
             _appFolder = appFolder ?? throw new ArgumentNullException(nameof(appFolder));
