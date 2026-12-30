@@ -37,14 +37,17 @@ namespace PFound.ContentDelivery.Tests
         private string[] Files() => Directory.GetFiles(_root, "*", SearchOption.AllDirectories)
             .Select(path => path.Substring(_root.Length + 1).Replace('\\', '/')).OrderBy(path => path, StringComparer.Ordinal).ToArray();
 
+        // Here it is the real folder of the project. It is left as a start of the app leaves it.
         [Test]
         public void ThereIsOne_ForEveryoneWhoNamesNoOther()
         {
             string content = Path.Combine(Application.persistentDataPath, "PFoundContent"), earlier = Path.Combine(content, "cache");
+            bool wasThere = Directory.Exists(content);
             Directory.CreateDirectory(earlier);
             Assert.AreEqual(Path.Combine(content, "Android"), ContentPlatform.DownloadsFolder("Android"));
             Assert.AreEqual(Path.Combine(content, ContentPlatform.ActivePlatformFolder()), ContentPlatform.DownloadsFolder());
             Assert.IsFalse(Directory.Exists(earlier), "whoever asks for it takes the one of earlier versions away");
+            if (!wasThere) Directory.Delete(content);
 
             Assert.AreEqual(Path.Combine(content, "Android"),
                 RemoteCatalogResolver.Normalize(new ContentServiceOptions { PlatformFolder = "Android" }).CacheDirectory);
