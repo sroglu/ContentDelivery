@@ -149,7 +149,7 @@ namespace PFound.ContentDelivery.Editor
             string lastMode = CatalogNameVersion.Parse(lastBuilt.FileName).Mode;
             if (Config && !string.IsNullOrEmpty(lastMode))
             {
-                string cur = Config.Mode == BuildMode.Production ? "prod" : "dev";
+                string cur = Config.ModeToken();
                 if (!string.Equals(lastMode, cur, StringComparison.OrdinalIgnoreCase))
                     yield return AuthoringIssue.Warning($"Last embedded build was '{lastMode}' but Config.Mode is now '{cur}' — rebuild to match.");
             }

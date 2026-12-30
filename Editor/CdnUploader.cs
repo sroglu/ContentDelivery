@@ -47,8 +47,7 @@ namespace PFound.ContentDelivery.Editor
             foreach (var path in files)
             {
                 string name = Path.GetFileName(path);
-                if (name.StartsWith("catalog", StringComparison.OrdinalIgnoreCase) &&
-                    !name.EndsWith(".meta", StringComparison.OrdinalIgnoreCase))
+                if (AssetBundleLayout.IsCatalog(name) && !name.EndsWith(".meta", StringComparison.OrdinalIgnoreCase))
                     await uploader.UploadFileAsync(path, name, cancellationToken);
             }
 

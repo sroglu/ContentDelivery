@@ -91,8 +91,7 @@ namespace PFound.ContentDelivery.Editor
             FolderSweep.KeepOnly(ContentDeliveryPaths.StreamingAssetsContentDirectory, new HashSet<string> { AssetBundleLayout.AssetBundlesFolder });
 
             AssetDatabase.Refresh();
-            string mode = config.Mode == BuildMode.Production ? "prod" : "dev";
-            Debug.Log($"[ContentDelivery] Built {report.BundleCount} bundle(s) [{groups.Count} group(s), {mode}, {(config.OfflineBuild ? "OFFLINE" : "online")}] → embedded {config.PlatformFolder()}.");
+            Debug.Log($"[ContentDelivery] Built {report.BundleCount} bundle(s) [{groups.Count} group(s), {catalog.Mode}, {(config.OfflineBuild ? "OFFLINE" : "online")}] → embedded {config.PlatformFolder()}.");
             return report;
         }
 
@@ -175,7 +174,7 @@ namespace PFound.ContentDelivery.Editor
             // Publish/CDN dir (online only): the SAME single .lzma catalog beside the bundles, plus a remote
             // pointer naming it — so the runtime resolver discovers the catalog by name (RemoteCatalogPointerReader),
             // never having to predict the hash-stamped file name.
-            if (!config.OfflineBuild && !string.IsNullOrEmpty(report.PublishDirectory))
+            if (!config.OfflineBuild)
             {
                 Directory.CreateDirectory(report.PublishDirectory);
                 File.WriteAllBytes(Path.Combine(report.PublishDirectory, catalogFileName), stored);

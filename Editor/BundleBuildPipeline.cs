@@ -46,6 +46,9 @@ namespace PFound.ContentDelivery.Editor
     /// </summary>
     public static class BundleBuildPipeline
     {
+        /// <summary>The folder in the output of a build with all that goes to the server.</summary>
+        internal const string PublishFolder = "publish";
+
         /// <summary>Builds for the active editor build target into <paramref name="outputDirectory"/>.</summary>
         public static ContentBuildReport Build(IReadOnlyList<AssetGroup> groups, string outputDirectory) =>
             Build(groups, outputDirectory, EditorUserBuildSettings.activeBuildTarget);
@@ -161,7 +164,7 @@ namespace PFound.ContentDelivery.Editor
             // Every bundle goes to the server, also a Local one: an app that is in the store does not have the new one inside.
             // What ships waits beside the project until the package is staged (CatalogEditorBuildRunner). A place in Assets
             // would ship it a second time.
-            string publish = MakeEmptyFolder(outputDirectory, "publish");
+            string publish = MakeEmptyFolder(outputDirectory, PublishFolder);
             string app = MakeEmptyFolder(outputDirectory, "app");
 
             var entries = new List<BundleReportEntry>(built.Count);
@@ -219,7 +222,7 @@ namespace PFound.ContentDelivery.Editor
             var addresses = new List<CatalogBuilder.AddressRecord>();
             foreach (var group in groups.OrderBy(g => g.ResolveBundleName(), System.StringComparer.Ordinal))
                 foreach (var e in group.Entries)
-                    addresses.Add(new CatalogBuilder.AddressRecord { Address = e.Address, Phase = (int)group.Phase, Labels = e.Labels?.ToArray() });
+                    addresses.Add(new CatalogBuilder.AddressRecord { Address = e.Address, Phase = (int)group.Phase, Labels = e.Labels.ToArray() });
             return addresses;
         }
 

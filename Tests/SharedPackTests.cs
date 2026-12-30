@@ -409,6 +409,16 @@ namespace PFound.ContentDelivery.Tests
         }
 
         [Test]
+        public void QuickLookAtCommonFiles_NamesTheBundlesAsTheBuildDoes()
+        {
+            var village = Group("village", "tree.prefab", "boat.prefab");
+            village.Packing = BundlePackingMode.PackSeparately;
+            var common = BundleDuplicateAnalyzer.Analyze(new[] { village }).Single(file => file.Asset == Folder + "/common.mat");
+            CollectionAssert.AreEqual(new[] { "village/boat", "village/tree" }, common.Bundles);
+            CollectionAssert.IsSubsetOf(common.Bundles, BundleBuildPipeline.Plan(new[] { village }).Bundles.Select(b => b.Name));
+        }
+
+        [Test]
         public void AnotherWayOfPacking_WorksInTheFolderOfTheLastBuild()
         {
             AssetGroup Village(BundlePackingMode packing)

@@ -142,6 +142,15 @@ namespace PFound.ContentDelivery.Tests
             CollectionAssert.AreEqual(new[] { "remote" }, FilesIn(_publish), "and no pointer names this one for the apps");
         }
 
+        [Test]
+        public void OnlineBuildWithoutAFolderForTheServer_Stops()
+        {
+            var catalog = new Catalog(new[] { new CatalogBundle { Name = "b", Hash = "remote" } }, Array.Empty<CatalogAsset>());
+            Assert.Throws<ArgumentNullException>(
+                () => CatalogEditorBuildRunner.StagePackage(new ContentBuildReport { AppDirectory = _built }, catalog, _config, _inside),
+                "otherwise the server would never name this catalog, and nobody would hear of it");
+        }
+
         // All groups of the build are still without an entry, or their files are gone.
         [TestCase(false)]
         [TestCase(true)]
