@@ -1,5 +1,6 @@
 using System;
 using System.Collections;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text.RegularExpressions;
@@ -230,15 +231,19 @@ namespace PFound.ContentDelivery.Tests
         });
 
         [UnityTest]
-        public IEnumerator AStartThatNamesACatalogOfTheServer_StillOpensWhatTheAppHasInside() => UniTask.ToCoroutine(async () =>
+        public IEnumerator AStartThatNamesACatalogOfTheServer_StillOpensWhatTheAppHasInside([Values] bool withEnvironments) => UniTask.ToCoroutine(async () =>
         {
-            var (origin, yesterday, _, news) = ReleaseTwice("named");
-            string catalog = news.Single(file => file.StartsWith("catalog")), downloads = Path.Combine(Root, "downloads_beside_a_named_catalog");
+            var (origin, yesterday, _, news) = ReleaseTwice("named" + withEnvironments);
+            string catalog = news.Single(file => file.StartsWith("catalog")), downloads = Path.Combine(Root, "downloads_beside_a_named_catalog" + withEnvironments);
             var server = ServerAt(origin, catalog);
+            var environments = new ContentEnvironments(
+                new Dictionary<string, string> { ["dev"] = server.OriginUrl, ["prod"] = "https://nobody.asks.this" }, active: "dev");
             using (PutContentOfTheGameAside())
             {
                 CopyFiles(yesterday, ContentPlatform.GetEmbeddedAssetBundlePath());
-                await AssertEverythingIsThere(await ContentDeliveryBootstrap.InitializeAsync(server.ResolveContentUrl(), server.GetCatalogUrl(), downloads));
+                await AssertEverythingIsThere(withEnvironments
+                    ? await ContentDeliveryBootstrap.InitializeAsync(environments, server.GetCatalogUrl(), downloads)
+                    : await ContentDeliveryBootstrap.InitializeAsync(server.ResolveContentUrl(), server.GetCatalogUrl(), downloads));
             }
             CollectionAssert.AreEquivalent(news.Where(file => file != catalog), NamesIn(downloads), "the boat is in the app");
         });

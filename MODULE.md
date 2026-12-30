@@ -505,7 +505,8 @@ Texture2D tex = await handle;
 handle.Release();
 ```
 
-An overload takes a `ContentEnvironments` for env-selected origins. For app-owned catalog control,
+An overload takes a `ContentEnvironments`: the origins by name, and which one is active. It makes the folder on the server
+out of the origin by itself. For app-owned catalog control,
 `ContentCatalogService.Initialize(name, catalog, options)` (you deserialize the `Catalog`), or
 `ContentCatalogService.AcquireCatalogAsync(remoteConfig, options)` (fail-soft, §2), then
 `DownloadCatalogContentAsync(...)` to provision the missing bundles up front.
