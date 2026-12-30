@@ -43,8 +43,8 @@ namespace PFound.ContentDelivery.Core
         public string CacheDirectory;
 
         // Asked before each attempt for a bundle that is not there yet, on the thread of the caller. The error it gives is the
-        // one of that attempt, and nobody is asked for the bundle. For what can change while a run goes on: a tablet leaves its
-        // Wi-Fi, and the rest would come over mobile data. Null = nothing is in the way.
+        // one of that attempt, and nobody is asked for the bundle; with null as the answer nothing is in the way. For what can
+        // change while a run goes on: a tablet leaves its Wi-Fi, and the rest would come over mobile data.
         public Func<Exception> FindObstacle = () => null;
 
         // Optional: fed the aggregate bytes/sec each time that a bundle is finished or has failed, so it can classify the

@@ -816,6 +816,25 @@ namespace PFound.ContentDelivery.Tests
         });
 
         [UnityTest]
+        public IEnumerator AnAppWithoutContentInside_GoesBackToTheLastOneThatWorked_InTheNextStart() => UniTask.ToCoroutine(async () =>
+        {
+            _options.AppFolder = Path.Combine(Root, "nothing_inside");
+            using var log = new HeardInTheLog(); // every start says that nothing is inside
+            Name(_first);
+            await StartAsync();
+            _session.Works();
+            Name(_second);
+            await StartAsync();
+            string before = Here();
+            Assert.IsFalse(await _session.UseContentOfTheAppAsync());
+            Assert.AreEqual(before, Here(), "this session has nothing else, so it still needs all of it");
+            Assert.AreEqual("forest1 lake2 sea1", await OnTheScreen());
+
+            AssertOutcome(UpdateResult.KnownAsBad, _second.Name, await StartAsync());
+            Assert.AreEqual("forest1 lake1 sea1", await OnTheScreen());
+        });
+
+        [UnityTest]
         public IEnumerator WithTheOpenProject_NothingIsAskedOrWrittenOrRegistered() => UniTask.ToCoroutine(async () =>
         {
             Name(_second);
