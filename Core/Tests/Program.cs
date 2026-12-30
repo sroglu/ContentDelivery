@@ -84,6 +84,8 @@ namespace PFound.ContentDelivery.Core.Tests
                 Run("Scheduler: a cancelled run ends when all its downloads have stopped", () => Scheduler_Cancelled(temp));
                 Run("Scheduler: a slow download is not a stalled one, and a stalled one has ended before the next attempt", () => Scheduler_StallIsSilence(temp));
                 Run("Scheduler: a bundle that somebody else downloads is no stalled one as long as its bytes come", () => Scheduler_HearsTheOtherDownload(temp));
+                Run("Scheduler: slowed down, it brings one bundle after the other, and what is on its way comes to its end", () => Scheduler_SlowsDown(temp));
+                Run("Scheduler asks before each attempt whether something is in the way", () => Scheduler_Obstacle(temp));
                 Run("The content of a catalog is downloaded, without what the app has inside, and the result names what failed", () => Content_OfACatalog(temp));
                 Run("SpeedMeter raises only on Good/Bad transitions (direct rate)", () => SpeedMeter_DirectTransitions());
                 Run("SpeedMeter cumulative sampling honours the check interval", () => SpeedMeter_IntervalGating());
@@ -1560,6 +1562,74 @@ namespace PFound.ContentDelivery.Core.Tests
                 Assert(File.Exists(await load), "and has it in the end");
                 return true;
             });
+        }
+
+        private static void Scheduler_SlowsDown(string root)
+        {
+            var server = new FakeTransport();
+            var bundles = PublishWithSizes(server, 30, 30, 30, 30, 30, 30);
+            var line = new BadLine(server);
+            var goOn = new[] { new TaskCompletionSource<bool>(), new TaskCompletionSource<bool>(), new TaskCompletionSource<bool>() };
+            foreach (var it in goOn) line.Trouble(10, _ => it.Task);
+            int mostAtOnce = 0;
+            Task Count(CancellationToken _)
+            {
+                mostAtOnce = Math.Max(mostAtOnce, line.Running);
+                return Task.Delay(5);
+            }
+            for (int i = goOn.Length; i < bundles.Count; i++) line.Trouble(10, Count);
+            var scheduler = new DownloadScheduler(new BundleProvisioner(line, Fresh(root), "https://cdn/"), new DownloadSchedulerOptions { MaxConcurrency = 3 });
+
+            var result = OneThread.Run(async () =>
+            {
+                var run = scheduler.ProvisionAsync(bundles);
+                await Until(() => line.Running == 3, "three at once");
+                scheduler.SlowDown();
+                goOn[1].SetResult(true);
+                goOn[2].SetResult(true);
+                await Until(() => line.Running == 1, "the end of two of them");
+                await Task.Delay(20);
+                AssertEqual(3, server.Calls, "nothing new comes in their places");
+                goOn[0].SetResult(true);
+                return await run;
+            });
+            AssertEqual("6 0", result.Succeeded + " " + result.Failed, "all of them come: " + string.Join(", ", result.Failures));
+            AssertEqual(1, mostAtOnce, "the rest one after the other");
+        }
+
+        private static void Scheduler_Obstacle(string root)
+        {
+            var dir = Fresh(root);
+            var server = new FakeTransport();
+            var bundles = PublishWithSizes(server, 30, 30, 30);
+            Wait(new BundleProvisioner(server, dir, "https://cdn/").EnsureBundleAsync(bundles[1]));
+
+            // A tablet leaves its Wi-Fi in the middle of the first one.
+            bool isOverWiFi = true;
+            var threads = new HashSet<int>();
+            var line = new BadLine(server).Trouble(10, stop => { isOverWiFi = false; return LineBreaks(stop); });
+            var options = new DownloadSchedulerOptions
+            {
+                Concurrency = SchedulerConcurrency.Sequential,
+                RetryBackoff = TimeSpan.FromMilliseconds(1),
+                FindObstacle = () =>
+                {
+                    threads.Add(Thread.CurrentThread.ManagedThreadId);
+                    return isOverWiFi ? null : new ContentDeliveryException("only over Wi-Fi");
+                },
+            };
+            var result = OneThread.Run(() =>
+                new DownloadScheduler(new BundleProvisioner(line, dir, "https://cdn/", maxAttempts: 1), options).ProvisionAsync(bundles));
+            AssertEqual("b0: only over Wi-Fi, b2: only over Wi-Fi", string.Join(", ", result.Failures), "no second attempt, and b1 is there already");
+            AssertEqual(2, server.Calls, "once for b1 and once for b0");
+            AssertEqual("1 " + Thread.CurrentThread.ManagedThreadId, threads.Count + " " + string.Join(", ", threads), "Unity answers its main thread only");
+
+            // An error that can pass is one attempt like others.
+            int asked = 0;
+            options.FindObstacle = () => ++asked == 1 ? new NetworkException("not yet") : null;
+            result = OneThread.Run(() =>
+                new DownloadScheduler(new BundleProvisioner(server, dir, "https://cdn/", maxAttempts: 1), options).ProvisionAsync(bundles));
+            AssertEqual("3 3", result.Succeeded + " " + asked, "two for b0 and one for b2: " + string.Join(", ", result.Failures));
         }
 
         private static void Ensure_ChecksBesideTheCaller(string root)
