@@ -21,9 +21,9 @@ namespace PFound.ContentDelivery
         /// <summary>Success — the asset resolved (terminal).</summary>
         Loaded,
         /// <summary>
-        /// Terminal non-success: an address that nobody knows (Error == null) or an error (Error != null). Both can be asked for
-        /// again. Also a load that was released before the asset was there, and one that asks for another type than the loaded
-        /// one, which the log says (both Error == null).
+        /// Terminal non-success: a clean miss (Error == null, retryable) or a pipeline error (Error != null). Also a load that
+        /// was released before the asset was there, and one that asks for another type than the loaded one, which the log
+        /// says (both Error == null).
         /// </summary>
         Failed,
     }
@@ -71,6 +71,9 @@ namespace PFound.ContentDelivery
         /// <summary>The resolved asset; null until <see cref="Loaded"/>, and null on a miss/failure.</summary>
         public T Result => _op != null ? _op.Asset : null;
 
+        /// <summary>What awaiting the handle throws. The log has it already.</summary>
+        internal Exception Error => _op != null ? _op.Error : null;
+
         /// <summary>Optional UniTask bridge — completes when the load is terminal. Frame-polls status.</summary>
         public UniTask Task
         {
@@ -84,7 +87,7 @@ namespace PFound.ContentDelivery
         }
 
         /// <summary>
-        /// Await the handle for the asset. Returns the asset on success, null for an address that nobody knows, and rethrows the
+        /// Await the handle for the asset. Returns the asset on success, null on a clean miss, and rethrows the
         /// captured exception when the load failed with an error.
         /// </summary>
         public UniTask<T>.Awaiter GetAwaiter() => AwaitValue().GetAwaiter();

@@ -54,7 +54,7 @@ namespace PFound.ContentDelivery
             s_enabled = false;
         }
 
-        private static void OnAtlasRequested(string tag, Action<SpriteAtlas> callback)
+        internal static void OnAtlasRequested(string tag, Action<SpriteAtlas> callback)
         {
             // The callback may be invoked asynchronously — Unity holds the sprite bind until it fires.
             BindAsync(tag, callback).Forget();
@@ -64,15 +64,16 @@ namespace PFound.ContentDelivery
         {
             AssetAddress address = s_resolveAddress(tag);
             var load = AssetManager.LoadAssetAsync<SpriteAtlas>(address, AtlasLoader);
-            await load.Task; // it has no error to catch: that is in the log already
-            if (load.Result == null)
+            await load.Task; // it does not throw. Nobody waits here, so UniTask would write the error into the log once more, with stacks
+            if (load.Result != null)
             {
-                // Not ours (unknown to the catalog / not downloaded): leave the request unbound so any other
-                // provider — or the built-in "master" atlas — can still serve it. Surface it for diagnosis.
-                Debug.LogWarning($"[ContentDelivery] SpriteAtlas '{tag}' could not be resolved to a bundle-packed atlas (address '{address}').");
+                callback(load.Result);
                 return;
             }
-            callback(load.Result);
+            // Without a callback the request stays open, so any other provider, or the built-in "master" atlas, can still serve it.
+            // Why a load has failed is in the log already, but not that nobody knows the address.
+            if (load.Error == null)
+                Debug.LogWarning($"[ContentDelivery] SpriteAtlas '{tag}' could not be resolved to a bundle-packed atlas (address '{address}').");
         }
     }
 }

@@ -151,8 +151,8 @@ void HandleLowMemory();                        // flush non-pinned residency + U
 event Action LowMemoryHandled;
 ```
 `AsyncAssetLoadHandle<T>` exposes `Status`, `IsDone` / `IsTerminal`, `Result`, `UniTask Task`,
-`Release()`, and is directly awaitable — the awaiter returns the asset, `null` for an address that nobody knows, and
-rethrows the captured exception when the load failed with an error. `Release()` gives back the reference of this one
+`Release()`, and is directly awaitable — the awaiter returns the asset, `null` when no source has it (why: §7), and
+rethrows the captured exception on a pipeline failure. `Release()` gives back the reference of this one
 request, once, and it may be called before the asset is there. `UnloadAsset` gives back one reference of the owner,
 and nobody knows which of his requests he means. All who ask without a loader are one owner. Use either `Release()`
 or `UnloadAsset` for a request, not both.
@@ -179,7 +179,7 @@ static ContentCatalogService Initialize(string catalogFileNameNoExt, Catalog, Co
 // without places the catalog has to be the one inside of the app
 static UniTask<CatalogLoadResult> AcquireCatalogAsync(RemoteContentConfig, ContentServiceOptions, CancellationToken); // fail-soft (routes through RemoteCatalogResolver)
 UniTask<CatalogContentResult>     DownloadCatalogContentAsync(RemoteContentConfig, IProgress<SchedulerProgress>, CancellationToken);
-T          LoadAsset<T>(AssetAddress, int count = 1) where T : Object;   // blocks; null for an address that nobody knows
+T          LoadAsset<T>(AssetAddress, int count = 1) where T : Object;   // blocks; null when there is no such asset, and the log says what a bundle lacks
 void       Unload(AssetAddress);
 GameObject Instantiate(AssetAddress[, Transform parent | Vector3, Quaternion, Transform]);
 T          Instantiate<T>(AssetAddress) where T : Component;
@@ -234,7 +234,9 @@ static UniTask<LoadedContentScene> ContentSceneLoader.LoadSceneAsync(
 static void Enable(Func<string, AssetAddress> resolveAddress = null);  // hook SpriteAtlasManager.atlasRequested
 static void Disable();                                                 // default resolver: address == atlas tag
 // On a late-bound atlas request it loads the atlas (Include-in-Build off, packed into a bundle) via AssetManager
-// under the SpriteAtlasBinder.AtlasLoader owner and hands it to the engine callback.
+// under the SpriteAtlasBinder.AtlasLoader owner and hands it to the engine callback. When it does not come, the request
+// stays open, and the log says it like for any other load (§7). An atlas that no source has is a warning, also when the
+// log has said already what its bundle lacks.
 ```
 
 **Download policy — `DownloadSchedulerOptions` / `DownloadSpeedMeter`:**
@@ -558,7 +560,8 @@ dependency closure** (`GetBundleClosure`, dependencies-first) via `BundleProvisi
 (in the app, or among the downloads, or download → hash-verify → LZMA-decompress), loads them ref-counted
 through `LoadedBundleRegistry`, and pulls the asset out by its in-bundle name (including `main[sub]`
 sub-asset selectors for sprite-in-atlas / mesh-in-fbx). An address unknown to the catalog returns
-`null` so the fallback can serve it. One that the catalog knows and its bundle does not hold is an error.
+`null` so the fallback can serve it. So does one whose bundle came without the asset, or with it as another
+type. When no other source has it either, `LoadFailed` and the log say what the bundle lacks (§7).
 
 **All who ask for a thing share it** (`SharedLoads`). That many ask at once is the normal case, not the exception:
 
@@ -569,13 +572,12 @@ sub-asset selectors for sprite-in-atlas / mesh-in-fbx). An address unknown to th
 | Somebody unloads while it still loads | His handle ends without an asset (`Failed`, no `Error`). When nobody else waits, the asset is released as soon as it is there |
 | An owner has asked twice and calls `UnloadAsset` once while it still loads | Both handles get the asset, and he holds one reference. `Release()` ends the handle that it is called on |
 | An address is asked for as another type than it is loaded as | `null`, no reference, and an error in the log that names both types. A base type is fine |
-| The bundle does not hold the asset, or holds it as another type | An error that names the bundle, the asset and the type. No other source is asked, and the bundle does not stay open. Who waits for the same address as another type is not touched by it: his type is looked for next |
 | A bundle fails after some of its dependencies were opened | They are given back |
 | A source cannot release an asset | An error in the log. The asset counts as released all the same, and the others are released too |
 | Unity cannot open the file of a bundle | An error with the name, the path and what became of the file. A download that is damaged or cannot be read is deleted, so the next request fetches it again. A file with the right bytes stays: Unity had another reason and says it in the log, for example that a bundle with this name is open already. Nothing inside of the app is ever deleted. When its file is damaged, the error says that the app itself is. In an Android app nobody can check that, there the error names both reasons |
 
 **Never ask for a component.** A bundle finds an asset by its main type only, so `LoadAssetAsync<Transform>`
-fails in a build, while the open project finds it. In the editor and in development builds this is an
+returns nothing in a build, while the open project finds it. In the editor and in development builds this is an
 assertion. Load the `GameObject` and take the component from the instance.
 
 ### 5. Editor fast-path (iteration)
@@ -621,9 +623,13 @@ AssetManager.LoadFailed += (address, reason) => ...;   // reason is null when no
 ```
 
 - It is raised once for each load, however many wait for it, and before they hear of it. They get what they always get:
-  nothing for an address that nobody knows, else the error.
+  nothing when no source has the asset, else the error.
+- There is a reason too when a source knows the address and does not have the asset: its bundle came without it, or has it
+  as another type. That is a mistake in the content or in the code, and a game that passes over an address that nobody
+  knows must not pass over this one. Those who wait get nothing, and no error. Only `Resources` cannot say that it has the
+  address as another type, so there this looks like an address that nobody knows.
 - It is not raised for a load that was cancelled, for one that everybody gave back before it had ended, and for a
-  request for something that is there as another type (that is an error in the log, §4).
+  request with another type than the one that is loaded already (that is an error in the log, §4).
 - When a listener throws, that is in the log. The other listeners and those who wait still get the reason of the load.
 - A listener that asks for the same address again at once can make a ring, because that load can fail at once too.
 
@@ -633,7 +639,8 @@ The log is written on the main thread, so it is kept short:
 | --- | --- |
 | A bundle that did not come | The whole story, once: its name, its place on the device, the address on the server, the last error |
 | Each address that needed it | One line: `Load failed for '<address>' as <type>: the bundle '<name>' did not come.` |
-| An address with another error, like one that its bundle does not hold | `Load failed for '<address>' as <type>:` and the error with its stack |
+| An address with another error | `Load failed for '<address>' as <type>:` and the error with its stack |
+| An asset that its bundle does not have, or has as another type | One line: `Load failed for '<address>' as <type>:` and `The bundle '<name>' came, but has no '<asset>' as <type>: there is no '<asset>' in it.` |
 | An address that nobody knows | Nothing, only `LoadFailed` tells it |
 | A load that has failed while the content was changed (§8) | A warning with the error and its stack, because `LoadFailed` does not tell it. Nothing when a bundle did not come |
 
@@ -729,7 +736,6 @@ ContentDelivery/
 │  ├─ AsyncAssetLoadHandle.cs · IAssetSource.cs (+ ResourcesAssetSource) · AssetSourcePlace.cs
 │  ├─ IClosableAssetSource.cs        # a source that keeps files open and can be closed for good
 │  ├─ RemoteBundleAssetSource.cs · LoadedBundleRegistry.cs · IBundleMemorySource.cs
-│  ├─ AssetNotInBundleException.cs   # Unity only gives a null, this one says what is not in which bundle
 │  ├─ FailureLog.cs                  # writes what has failed, ever more seldom when it is always the same
 │  ├─ ContentSceneLoader.cs          # scene-from-bundle load (SceneBundleTicket, LoadedContentScene)
 │  ├─ SpriteAtlasBinder.cs           # late-bind bundle-packed SpriteAtlases (atlasRequested)

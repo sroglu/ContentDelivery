@@ -87,6 +87,18 @@ namespace PFound.ContentDelivery.Tests
             await source.LoadAsync<Transform>("not/authored"); // not its business: Resources can serve a component
         });
 
+        // The same mistake as in a bundle, and here it is found first.
+        [UnityTest]
+        public IEnumerator Resolve_AsAnotherType_SaysWhereItLooked() => UniTask.ToCoroutine(async () =>
+        {
+            AssetManager.RegisterSource(new EditorAssetSource(EditorAddressMap.Build(new[] { _group })), AssetSourcePlace.Project);
+            var told = new HeardFailures();
+            string reason = $"The open project has no '{Address}' as Texture2D: it should be in '{_matPath}'.";
+            LogAssert.Expect(LogType.Error, new Regex(Regex.Escape($"Load failed for '{Address}' as Texture2D: ") + ".*" + Regex.Escape(reason)));
+            Assert.IsNull(await AssetManager.LoadAssetAsync<Texture2D>(Address));
+            CollectionAssert.AreEqual(new[] { $"{Address}: {reason}" }, told);
+        });
+
         [UnityTest]
         public IEnumerator Toggle_FastPathWins_DisabledFallsThroughToBundlePath() => UniTask.ToCoroutine(async () =>
         {

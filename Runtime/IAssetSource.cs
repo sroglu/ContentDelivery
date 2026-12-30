@@ -5,7 +5,7 @@ namespace PFound.ContentDelivery
 {
     /// <summary>
     /// Resolves an <see cref="AssetAddress"/> to an asset. Sources are tried in priority order;
-    /// returning null lets the next source try. An error ends the load, and all who wait for it get it.
+    /// returning null lets the next source try. Remote-bundle / CDN sources plug in here later.
     /// </summary>
     public interface IAssetSource
     {
@@ -18,6 +18,16 @@ namespace PFound.ContentDelivery
         /// the log, and the address counts as released all the same.
         /// </summary>
         void Release(AssetAddress address);
+    }
+
+    /// <summary>
+    /// A source that can say why it has nothing for an address that it knows: its bundle came without the asset, or has it as
+    /// another type. The sources behind it are asked all the same.
+    /// </summary>
+    internal interface IExplainingAssetSource : IAssetSource
+    {
+        /// <param name="missed">Is told why, before the load ends with null. Not called for an address that the source does not know.</param>
+        UniTask<T> LoadAsync<T>(AssetAddress address, System.Action<System.Exception> missed) where T : Object;
     }
 
     /// <summary>

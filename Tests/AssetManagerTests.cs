@@ -1,13 +1,11 @@
 using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
-using System.Reflection;
 using System.Text.RegularExpressions;
 using Cysharp.Threading.Tasks;
 using NUnit.Framework;
 using UnityEngine;
 using UnityEngine.TestTools;
-using UnityEngine.U2D;
 
 namespace PFound.ContentDelivery.Tests
 {
@@ -243,6 +241,39 @@ namespace PFound.ContentDelivery.Tests
         }
 
         [UnityTest]
+        public IEnumerator AMissWithAReason_IsToldWhenNobodyElseHasTheAsset() => UniTask.ToCoroutine(async () =>
+        {
+            var behind = Source("a");
+            foreach (var source in new[] { behind, new FakeKnowingSource("the second one"), new FakeKnowingSource("the first one") }) AssetManager.RegisterSource(source);
+            var told = new HeardFailures();
+            Assert.AreSame(behind.Map["a"], await Ask("a"), "those behind are still asked");
+            CollectionAssert.IsEmpty(told);
+
+            LogAssert.Expect(LogType.Error, new Regex("Load failed for 'b' as TestAsset: .*the first one has lost it"));
+            Assert.IsNull(await Ask("b"), "who waits gets nothing, and no error");
+            CollectionAssert.AreEqual(new[] { "b: the first one has lost it" }, told);
+        });
+
+        [UnityTest]
+        public IEnumerator AMissWithAReason_IsForgottenWhenTheContentChanges() => UniTask.ToCoroutine(async () =>
+        {
+            var isClosed = new UniTaskCompletionSource();
+            var old = new FakeClosableSource { Closing = isClosed.Task }; // the change takes its time
+            var gate = new UniTaskCompletionSource();
+            AssetManager.RegisterSource(old);
+            AssetManager.RegisterSource(new FakeKnowingSource("a tool") { Gate = gate.Task }, AssetSourcePlace.Override);
+            var told = new HeardFailures();
+            var waits = Ask("a");
+            var change = AssetManager.ReplaceSourceAsync(old, new FakeAssetSource());
+            AssetManager.UnregisterSource(AssetManager.Sources[0]);
+            gate.TrySetResult(); // it answers now, but its load does not count any more
+            isClosed.TrySetResult();
+            await change;
+            Assert.IsNull(await waits);
+            CollectionAssert.AreEqual(new[] { "a: nobody has it" }, told, "that is what the new load has found");
+        });
+
+        [UnityTest]
         public IEnumerator LoadFailed_AListenerThatThrows_DisturbsNobody() => UniTask.ToCoroutine(async () =>
         {
             var slow = SlowSource(out var gate);
@@ -381,35 +412,6 @@ namespace PFound.ContentDelivery.Tests
             Assert.IsNull(unloaded.Result, "who has let go does not start a new load");
             Assert.IsFalse(AssetManager.IsAssetLoaded("b"));
             Assert.AreEqual(3, slow.LoadCalls, "twice for a, once for b");
-        }
-
-        [Test]
-        public void AnErrorThatHasNothingToDoWithTheType_IsForAllWhoWait()
-        {
-            var slow = SlowSource(out var gate);
-            var first = AssetManager.LoadAssetAsync<Material>("a");
-            var waits = AssetManager.LoadAssetAsync<TestAsset>("a");
-
-            LogAssert.Expect(LogType.Error, new Regex("no network"));
-            gate.TrySetException(new System.InvalidOperationException("no network"));
-            Assert.AreEqual(AssetLoadingStatus.Failed, first.Status);
-            Assert.AreEqual(AssetLoadingStatus.Failed, waits.Status);
-            Assert.AreEqual(1, slow.LoadCalls, "a second try would take as long and bring the same");
-        }
-
-        [Test]
-        public void AnAtlasThatFails_IsLeftToOthers_AndItsErrorIsToldOnce()
-        {
-            AssetManager.RegisterSource(new ThrowingAssetSource());
-            SpriteAtlasBinder.Enable();
-            using var log = new HeardInTheLog();
-            // As Unity itself does it when a sprite needs an atlas that is not there.
-            typeof(SpriteAtlasManager).GetMethod("RequestAtlas", BindingFlags.NonPublic | BindingFlags.Static).Invoke(null, new object[] { "trees" });
-            SpriteAtlasBinder.Disable();
-
-            CollectionAssert.AreEqual(new[] { LogType.Error, LogType.Warning }, log.Types);
-            StringAssert.Contains("Load failed for 'trees' as SpriteAtlas", log.Texts[0]);
-            StringAssert.Contains("SpriteAtlas 'trees' could not be resolved", log.Texts[1]);
         }
 
         [Test]

@@ -53,11 +53,11 @@ namespace PFound.ContentDelivery
         public static event System.Action LowMemoryHandled;
 
         /// <summary>
-        /// A load has failed: its address and the reason, which is null when no source knows the address. That its bundle does
-        /// not hold the asset, or holds it as another type, is a reason. Raised once for each load, however many wait for it, and
-        /// before they hear of it. Not raised for a load that was cancelled, and not for one that everybody gave back before it
-        /// had ended. An error in a listener is in the log and changes nothing for the others. A listener that asks for the
-        /// address again at once can make a ring: that load can fail at once too.
+        /// A load has failed: its address and the reason, which is null when no source knows the address. There is one when a
+        /// source knows it and does not have the asset, or not as this type. Raised once for each load, however many wait for
+        /// it, and before they hear of it. Not raised for a load that was cancelled, and not for one that everybody gave back
+        /// before it had ended. An error in a listener is in the log and changes nothing for the others. A listener that asks
+        /// for the address again at once can make a ring: that load can fail at once too.
         /// </summary>
         public static event System.Action<AssetAddress, System.Exception> LoadFailed = (_, _) => { };
 
@@ -182,8 +182,8 @@ namespace PFound.ContentDelivery
         public static AsyncAssetLoadHandle<T> LoadAssetAsync<T>(UnmanagedAssetAddress address, AssetLoaderId loader) where T : Object =>
             LoadAssetAsync<T>(address.ToManaged(), loader);
 
-        // Drives one load to a terminal status. A resolve to null is an address that nobody knows (Failed, no Error); an
-        // exception in the pipeline is a Failed with the captured Error so the awaiter can rethrow it.
+        // Drives one load to a terminal status. A resolve to null is a clean miss (Failed, no Error); an exception
+        // in the pipeline is a Failed with the captured Error so the awaiter can rethrow it.
         private static async UniTaskVoid DriveLoad<T>(AssetLoadOperation<T> op) where T : Object
         {
             try
@@ -341,15 +341,12 @@ namespace PFound.ContentDelivery
             bool isLoadingAsOther = s_loadingAs.TryGetValue(op.Address, out var type) && type != typeof(T);
             // A re-load within the grace window revives the entry — cancel any pending deferred unload.
             s_deferredUnloads.Cancel(op.Address);
+            System.Exception miss = null;
             op.Reference = s_assets.Take(
-                op.Address, op.Owner, () => LoadFromSourcesAsync<T>(op.Address), reason => OnLoadFailed<T>(op.Address, reason));
+                op.Address, op.Owner, () => LoadFromSourcesAsync<T>(op.Address, why => miss = why),
+                reason => OnLoadFailed<T>(op.Address, reason ?? miss));
 
-            LoadedAsset loaded = null;
-            try
-            {
-                loaded = await op.Reference.GetAsync();
-            }
-            catch (AssetNotInBundleException) when (isLoadingAsOther) { }
+            var loaded = await op.Reference.GetAsync();
             if (loaded == null)
             {
                 // That another type found nothing says nothing about this one, so this one has to be asked for itself.
@@ -362,9 +359,10 @@ namespace PFound.ContentDelivery
             return null;
         }
 
-        // The one load behind all requests for an address. Null = no source knows it. Neither that nor an error is kept, so the
-        // next request tries again.
-        private static async Task<LoadedAsset> LoadFromSourcesAsync<T>(AssetAddress address) where T : Object
+        // The one load behind all requests for an address. Null = no source has it: a miss is not kept, so it stays retryable.
+        // missed is told why a source has nothing though it knows the address, or null when nobody knows it. That is no error
+        // for those who wait: one of them can ask for another type, and that one can be there.
+        private static async Task<LoadedAsset> LoadFromSourcesAsync<T>(AssetAddress address, System.Action<System.Exception> missed) where T : Object
         {
             // Marker spans the async resolve so the Profiler attributes the full time-to-resolve here.
             using var _ = s_resolveMarker.Auto();
@@ -374,15 +372,19 @@ namespace PFound.ContentDelivery
                 var change = s_change;
                 await change; // the files of the content before have to be closed first
                 var asked = new List<IAssetSource>();
+                var reasons = new List<System.Exception>();
                 // When the content changes meanwhile, SharedLoads begins again. next must not be asked before.
                 while (change == s_change && TryGetNextSource(asked, out var source))
                 {
                     asked.Add(source);
-                    var asset = await source.LoadAsync<T>(address);
+                    var asset = source is IExplainingAssetSource explains
+                        ? await explains.LoadAsync<T>(address, reasons.Add)
+                        : await source.LoadAsync<T>(address);
                     if (asset == null) continue;
                     s_failures.Forget(address);
                     return new LoadedAsset(asset, source);
                 }
+                missed(reasons.Count > 0 ? reasons[0] : null); // the source in front is the one that should have had it
                 return null;
             }
             finally

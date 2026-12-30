@@ -118,8 +118,8 @@ namespace PFound.ContentDelivery
         /// <summary>
         /// Loads <paramref name="address"/> and its dependencies synchronously, taking <paramref name="count"/>
         /// references. Resolves an alias/sub-asset (sprite-in-atlas) to its main asset + cached sub-name. Returns
-        /// null for an address that the catalog does not know. When its bundle does not hold the asset, or holds it as another
-        /// type, a <see cref="ContentDeliveryException"/> says so. Blocks the main thread.
+        /// null for an address that the catalog does not know, and when its bundle does not have the asset, or not as this type:
+        /// then the log says what the bundle lacks. Blocks the main thread.
         /// </summary>
         public T LoadAsset<T>(AssetAddress address, int count = 1) where T : UnityEngine.Object
         {
@@ -128,33 +128,30 @@ namespace PFound.ContentDelivery
 
             var closure = _index.Catalog.GetBundleClosure(resolved.Bundle);
             AssetBundle primary = _registry.AcquireClosure(closure, count);
-            try
+
+            T asset = resolved.HasSubAsset
+                ? ExtractSubAsset<T>(primary, resolved.MainAssetName, resolved.SubAssetName)
+                : primary.LoadAsset<T>(resolved.MainAssetName);
+
+            if (asset == null)
             {
-                T asset = LoadFromBundle<T>(primary, resolved);
-                RecordHeld(address.Value, closure, count);
-                return asset;
+                _index.Catalog.TryResolveAsset(address.Value, out var entry);
+                Debug.LogError($"[ContentDelivery] Load failed for '{address.Value}' as {typeof(T).Name}: " +
+                    RemoteBundleAssetSource.WhyMissed<T>(primary, entry).Message);
+                _registry.ReleaseClosure(closure, count); // don't pin a closure for a load that yielded nothing
+                return null;
             }
-            catch
-            {
-                _registry.ReleaseClosure(closure, count); // nobody holds anything out of it
-                throw;
-            }
+
+            RecordHeld(address.Value, closure, count);
+            return asset;
         }
 
         // Sprite-atlas / composite: load the main object's sub-assets and pick the one whose name was cached.
-        private static T LoadFromBundle<T>(AssetBundle bundle, in ResolvedAsset resolved) where T : UnityEngine.Object
+        private static T ExtractSubAsset<T>(AssetBundle bundle, string mainName, string subName) where T : UnityEngine.Object
         {
-            if (resolved.HasSubAsset)
-            {
-                foreach (var obj in bundle.LoadAssetWithSubAssets<T>(resolved.MainAssetName))
-                    if (obj != null && obj.name == resolved.SubAssetName) return obj;
-            }
-            else
-            {
-                T asset = bundle.LoadAsset<T>(resolved.MainAssetName);
-                if (asset != null) return asset;
-            }
-            throw new AssetNotInBundleException(bundle, resolved.Bundle, resolved.MainAssetName, resolved.SubAssetName, typeof(T));
+            foreach (var obj in bundle.LoadAssetWithSubAssets<T>(mainName))
+                if (obj != null && obj.name == subName) return obj;
+            return null;
         }
 
         /// <summary>Loads a GameObject address and instantiates it (the instance holds a reference until destroyed).</summary>

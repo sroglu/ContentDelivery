@@ -28,8 +28,6 @@ namespace PFound.ContentDelivery.Tests
         private const string PrefabAddress = "prefab/tent";
         private const string BallAddress = "prefab/ball"; // in a bundle of its own, its material lies in the other one
         private const string NamelessAddress = "nameless"; // a mistake in the catalog: Unity throws at an empty name
-        private const string GoneAddress = "mat/gone"; // one more: the bundle does not have it
-        private const string FlagAddress = "prefab/flag"; // and one: a part that the tent does not have
 
         private string _root;
         private string _origin;
@@ -101,8 +99,6 @@ namespace PFound.ContentDelivery.Tests
                 new CatalogAsset { Address = PrefabAddress, Bundle = "e2e_bundle", AssetName = PrefabAddress, Phase = 0 },
                 new CatalogAsset { Address = BallAddress, Bundle = "e2e_ball", AssetName = BallAddress, Phase = 0 },
                 new CatalogAsset { Address = NamelessAddress, Bundle = "e2e_bundle", AssetName = string.Empty, Phase = 0 },
-                new CatalogAsset { Address = GoneAddress, Bundle = "e2e_bundle", AssetName = GoneAddress, Phase = 0 },
-                new CatalogAsset { Address = FlagAddress, Bundle = "e2e_bundle", AssetName = PrefabAddress + "[Flag]", Phase = 0 },
             });
 
         // Bundle hash computed with the SHA-256 ContentHash helper above → pin the source to SHA-256.
@@ -173,15 +169,15 @@ namespace PFound.ContentDelivery.Tests
             var said = new Regex(Regex.Escape(PrefabAddress) + ".*Transform");
 
             LogAssert.Expect(LogType.Assert, said);
-            Assert.IsInstanceOf<AssetNotInBundleException>(
-                await ErrorOf(source.LoadAsync<Transform>(PrefabAddress)), "every GameObject has one, and the bundle does not find it");
+            Assert.IsNull(await source.LoadAsync<Transform>(PrefabAddress), "every GameObject has one, and the bundle does not find it");
             Assert.IsNotNull(await source.LoadAsync<GameObject>(PrefabAddress), "the prefab is there");
             source.Release(PrefabAddress);
 
             // The sync service reads the same bundle, from the cache that the source has filled.
             var service = ContentCatalogService.Initialize("e2e", _catalog, new ContentServiceOptions { CacheDirectory = _cache });
             LogAssert.Expect(LogType.Assert, said);
-            Assert.Throws<AssetNotInBundleException>(() => service.LoadAsset<Transform>(PrefabAddress));
+            LogAssert.Expect(LogType.Error, said);
+            Assert.IsNull(service.LoadAsset<Transform>(PrefabAddress));
         });
 
         [UnityTest]
@@ -305,24 +301,21 @@ namespace PFound.ContentDelivery.Tests
         });
 
         [UnityTest]
-        public IEnumerator WhatABundleDoesNotHold_IsAnErrorThatSaysSo_AndLeavesItClosed() => UniTask.ToCoroutine(async () =>
+        public IEnumerator NothingFoundInABundle_LeavesItClosed() => UniTask.ToCoroutine(async () =>
         {
             string cache = FreshCache();
             var source = OpenSource(_catalog, new UnityWebRequestTransport(), cache);
+
+            Assert.IsNull(await source.LoadAsync<Texture2D>(PrefabAddress), "a prefab is no picture");
+            AssertClosed(source, cache, _hash);
+            Assert.IsInstanceOf<ArgumentException>(await ErrorOf(source.LoadAsync<GameObject>(NamelessAddress)));
+            AssertClosed(source, cache, _hash);
+
+            // The blocking loader finds the same, and nobody but the log can say it.
             var service = ContentCatalogService.Initialize("e2e", _catalog, new ContentServiceOptions { CacheDirectory = cache });
-
-            await AssertError<Texture2D>(PrefabAddress, "The bundle 'e2e_bundle' has 'prefab/tent', but not as Texture2D.");
-            await AssertError<Material>(GoneAddress, "The bundle 'e2e_bundle' has no 'mat/gone', as Material or as anything else.");
-            await AssertError<GameObject>(FlagAddress, "The bundle 'e2e_bundle' has 'prefab/tent', but no GameObject 'Flag' in it.");
-            await AssertError<GameObject>(NamelessAddress, "The input asset name cannot be empty"); // by Unity itself
-
-            async UniTask AssertError<T>(string address, string expected) where T : UnityEngine.Object
-            {
-                StringAssert.StartsWith(expected, (await ErrorOf(source.LoadAsync<T>(address))).Message);
-                AssertClosed(source, cache, _hash);
-                StringAssert.StartsWith(expected, Assert.Catch(() => service.LoadAsset<T>(address)).Message, "the blocking one says the same");
-                AssertClosed(source, cache, _hash);
-            }
+            LogAssert.Expect(LogType.Error, new Regex("Load failed for 'prefab/tent' as Texture2D: The bundle 'e2e_bundle' came, .*of another type"));
+            Assert.IsNull(service.LoadAsset<Texture2D>(PrefabAddress));
+            AssertClosed(source, cache, _hash);
         });
 
         [UnityTest]
@@ -339,27 +332,44 @@ namespace PFound.ContentDelivery.Tests
             AssertClosed(source, cache, _hash, _ballHash);
         });
 
+        // The bundle comes and opens, but the catalog says something else than what is in it, or somebody asks for the wrong type.
         [UnityTest]
-        public IEnumerator AWrongType_IsNoAddressThatNobodyKnows_AndNoTroubleForTheRightOne() => UniTask.ToCoroutine(async () =>
+        public IEnumerator WhatItsBundleDoesNotHave_IsToldWithBundleAssetAndType() => UniTask.ToCoroutine(async () =>
         {
-            const string Why = "The bundle 'e2e_bundle' has 'prefab/tent', but not as Texture2D.";
+            string cache = FreshCache();
+            var catalog = new Catalog(_catalog.AllBundles, new[]
+            {
+                new CatalogAsset { Address = "house", Bundle = "e2e_ball", AssetName = "house" },
+                new CatalogAsset { Address = "tent", Bundle = "e2e_bundle", AssetName = PrefabAddress },
+                new CatalogAsset { Address = "door", Bundle = "e2e_bundle", AssetName = PrefabAddress + "[door]" },
+            });
+            var source = OpenSource(catalog, new UnityWebRequestTransport(), cache);
             AssetManager.ResetForTests();
-            AssetManager.RegisterSource(OpenSource(_catalog, new UnityWebRequestTransport(), FreshCache()));
-            var failures = new HeardFailures();
-            var said = new Regex("Load failed for 'prefab/tent' as Texture2D: .*" + Regex.Escape(Why));
+            AssetManager.RegisterSource(source);
+            var told = new HeardFailures();
+            using var log = new HeardInTheLog();
 
-            LogAssert.Expect(LogType.Error, said);
-            var wrong = AssetManager.LoadAssetAsync<Texture2D>(PrefabAddress);
-            var right = AssetManager.LoadAssetAsync<GameObject>(PrefabAddress); // waits for the same load
-            await UniTask.WhenAll(wrong.Task, right.Task);
-            CollectionAssert.AreEqual(new[] { "prefab/tent: " + Why }, failures);
-            Assert.AreEqual(AssetLoadingStatus.Failed, wrong.Status);
-            Assert.IsNotNull(right.Result, "that it is no picture says nothing about the prefab");
+            Assert.IsNull(await AssetManager.LoadAssetAsync<GameObject>("house"));
+            var wrong = AssetManager.LoadAssetAsync<Material>("tent");
+            var right = AssetManager.LoadAssetAsync<GameObject>("tent"); // waits for the same load
+            Assert.IsNull(await wrong);
+            Assert.IsNotNull(await right, "that it is no Material is no trouble of this one");
+            Assert.IsNull(await AssetManager.LoadAssetAsync<Mesh>("door"));
 
+            var reasons = new[]
+            {
+                "house: The bundle 'e2e_ball' came, but has no 'house' as GameObject: there is no 'house' in it.",
+                "tent: The bundle 'e2e_bundle' came, but has no 'prefab/tent' as Material: it is there, but of another type.",
+                "door: The bundle 'e2e_bundle' came, but has no 'prefab/tent[door]' as Mesh: 'prefab/tent' is there, but not this part of it.",
+            };
+            CollectionAssert.AreEqual(reasons, told);
+            for (int i = 0; i < reasons.Length; i++) StringAssert.EndsWith(reasons[i].Substring(reasons[i].IndexOf(' ')), log.Texts[i], "one line in the log");
+            Assert.AreEqual(3, log.Texts.Count);
+
+            Assert.IsNull(await AssetManager.LoadAssetAsync<GameObject>("house"), "it is looked for again");
+            Assert.AreEqual((4, 3), (told.Count, log.Texts.Count), "and told again, but not so soon in the log");
             right.Release();
-
-            LogAssert.Expect(LogType.Error, said);
-            Assert.AreEqual(Why, (await ErrorOf(AssetManager.InstantiateAsync<Texture2D>(PrefabAddress))).Message, "who asks again gets the reason again");
+            AssertClosed(source, cache, _hash, _ballHash);
             AssetManager.ResetForTests();
         });
 
