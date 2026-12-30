@@ -88,6 +88,7 @@ namespace PFound.ContentDelivery.Core.Tests
                 Run("Scheduler: a slow download is not a stalled one, and a stalled one has ended before the next attempt", () => Scheduler_StallIsSilence(temp));
                 Run("Scheduler: a bundle that somebody else downloads is no stalled one as long as its bytes come", () => Scheduler_HearsTheOtherDownload(temp));
                 Run("The content of a catalog is downloaded, without what the app has inside, and the result names what failed", () => Content_OfACatalog(temp));
+                Run("The content of a catalog comes pack by pack, each missing bundle once and after those that it needs", () => Content_InThisOrder(temp));
                 Run("SpeedMeter raises only on Good/Bad transitions (direct rate)", () => SpeedMeter_DirectTransitions());
                 Run("SpeedMeter cumulative sampling honours the check interval", () => SpeedMeter_IntervalGating());
                 Run("DeferredUnloadQueue releases after the frame window", () => DeferredQueue_ReleasesAfterFrames());
@@ -1359,6 +1360,30 @@ namespace PFound.ContentDelivery.Core.Tests
 
             var nothingInside = new CatalogContentDownloader(server, Fresh(root), remote, new Sha256ContentHasher());
             AssertEqual(3, Wait(nothingInside.DownloadCatalogContentAsync(catalog)).Succeeded, "an app that has nothing inside needs them all");
+        }
+
+        private static void Content_InThisOrder(string root)
+        {
+            CatalogBundle Bundle(string name, params string[] needs) => new CatalogBundle { Name = name, Hash = "hash-of-" + name, Dependencies = needs };
+            CatalogPack Pack(string name, params string[] bundles) => new CatalogPack { Name = name, Bundles = bundles };
+
+            var menu = Bundle("menu");
+            var sky = Bundle("sky", "rain");
+            menu.Local = true;
+            var places = new BundlePlaces(CatalogOf(menu), Package, Fresh(root));
+            File.WriteAllText(places.PathOfDownload(sky), "it is there, but not what it needs");
+            var catalog = new Catalog(
+                new[]
+                {
+                    Bundle("hut", "wood"), sky, Bundle("tree", "leaves"), Bundle("bush", "leaves", "menu"), menu,
+                    Bundle("rope"), Bundle("rain"), Bundle("leaves"), Bundle("wood"),
+                },
+                Array.Empty<CatalogAsset>(), packs: new[] { Pack("forest", "tree", "bush"), Pack("garden", "bush", "menu") });
+
+            var queue = new CatalogContentDownloader(new FakeTransport(), places, new RemoteContentConfig("https://cdn", "Android", null), new Sha256ContentHasher())
+                .BuildDownloadQueue(catalog);
+            AssertEqual("leaves tree bush, wood hut rope rain", string.Join(" ", queue.Take(3).Select(b => b.Name)) + ", " + string.Join(" ", queue.Skip(3).Select(b => b.Name)),
+                "the packs, then the others in the order of the catalog, and nothing that is there");
         }
 
         private static void Scheduler_NoRoom(string root)

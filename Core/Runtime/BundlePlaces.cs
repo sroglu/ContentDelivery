@@ -87,5 +87,18 @@ namespace PFound.ContentDelivery.Core
 
         /// <summary>Whether the bundle has to be downloaded before it can be opened.</summary>
         public bool IsMissing(CatalogBundle bundle) => Find(bundle, out _) == BundlePlace.Missing;
+
+        /// <summary>
+        /// Those of the bundles that have to be downloaded, in the same order and each of them once. Many assets need the same
+        /// bundles, so a list of what they need names one many times.
+        /// </summary>
+        public List<CatalogBundle> MissingOf(IEnumerable<CatalogBundle> bundles)
+        {
+            var missing = new List<CatalogBundle>();
+            var asked = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var bundle in bundles)
+                if (asked.Add(bundle.Name) && IsMissing(bundle)) missing.Add(bundle);
+            return missing;
+        }
     }
 }

@@ -168,25 +168,11 @@ namespace PFound.ContentDelivery
         /// <summary>Convenience overload taking the <see cref="AssetPhase"/> band directly.</summary>
         public UniTask<SchedulerResult> PreloadAsync(AssetPhase maxPhaseInclusive) => PreloadAsync((int)maxPhaseInclusive);
 
-        // The deduplicated download queue for a phase band: for every asset up to the band, each missing bundle in its
-        // closure, deduped by bundle name (mirrors CatalogContentDownloader's BuildDownloadQueue/TryEnqueue
-        // semantics — missing + first-seen).
         private List<CatalogBundle> BuildPreloadQueue(int maxPhaseInclusive)
         {
-            var queue = new List<CatalogBundle>();
-            var enqueued = new HashSet<string>(System.StringComparer.Ordinal);
-            foreach (var asset in _catalog.AssetsUpToPhase(maxPhaseInclusive))
-            {
-                var closure = _catalog.GetBundleClosure(asset.Bundle);
-                for (int i = 0; i < closure.Count; i++)
-                {
-                    var bundle = closure[i];
-                    if (!_provisioner.Places.IsMissing(bundle)) continue;
-                    if (!enqueued.Add(bundle.Name)) continue;
-                    queue.Add(bundle);
-                }
-            }
-            return queue;
+            var needed = new List<CatalogBundle>();
+            foreach (var asset in _catalog.AssetsUpToPhase(maxPhaseInclusive)) needed.AddRange(_catalog.GetBundleClosure(asset.Bundle));
+            return _provisioner.Places.MissingOf(needed);
         }
 
         /// <summary>
