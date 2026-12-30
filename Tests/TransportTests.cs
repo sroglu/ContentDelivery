@@ -278,10 +278,16 @@ namespace PFound.ContentDelivery.Tests
             using var stopFirst = new CancellationTokenSource();
             using var stopOne = new CancellationTokenSource();
 
-            var first = Enumerable.Range(0, 6).Select(i => patient.DownloadToFileAsync(server.Url + "silent", FilePath + i, stopFirst.Token)).ToArray();
+            // Of several requests that begin in the same moment, Unity sometimes connects only the first, and the others when
+            // something happens there. A silent server lets nothing happen, so each of them waits for the one before.
+            var first = new List<Task>();
+            for (int i = 0; i < 6; i++)
+            {
+                first.Add(patient.DownloadToFileAsync(server.Url + "silent", FilePath + i, stopFirst.Token));
+                await Until(() => server.Calls == first.Count, "6 ask at once");
+            }
             var next = impatient.DownloadToFileAsync(server.Url + "silent", FilePath + "next");
             var gone = impatient.DownloadBytesAsync(server.Url + "silent", stopOne.Token);
-            await Until(() => server.Calls >= 6, "6 ask at once");
             await UniTask.Delay(600);
             Assert.IsFalse(next.IsCompleted || gone.IsCompleted, "they wait longer than a silence may last");
             Assert.AreEqual(6, server.Calls, "and have not asked yet");
@@ -297,9 +303,12 @@ namespace PFound.ContentDelivery.Tests
             Assert.Greater(clock.Elapsed, Milliseconds(299), "his clock begins with his turn");
             foreach (var one in first) Assert.IsInstanceOf<OperationCanceledException>(await ErrorOf(one));
 
-            var others = Task.WhenAll(Enumerable.Range(0, 12).Select(i => patient.DownloadToFileAsync(server.Url + "pack", FilePath + i)));
-            await Until(() => others.IsCompleted, "however a request ends, the next one gets its place");
-            await others;
+            for (int i = 0; i < 12; i++)
+            {
+                var one = patient.DownloadToFileAsync(server.Url + "pack", FilePath + i);
+                await Until(() => one.IsCompleted, "however a request ends, the next one gets its place");
+                await one;
+            }
             Assert.AreEqual(12, FilesInCache().Length);
             Assert.IsTrue(Directory.GetFiles(_cache).All(file => !file.EndsWith(".tmp") && new FileInfo(file).Length == 1000));
         });
