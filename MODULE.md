@@ -417,10 +417,11 @@ and the config shows it in red. `file://{persistentDataPath}/server` is one.
 
 **What an app in the store gets.** With a new catalog it downloads each bundle whose hash it does not have, a Local one
 like a Remote one. The list says how much that is: compare it with the one of the app. A bundle can have a new hash
-though nobody has touched its group:
+though nobody has changed the assets of its group:
 - a file that it shares with others has changed
 - a group begins to use a file that only one bundle had, or stops: the file moves to a shared bundle, or back
 - a group uses a shader of a shared bundle in a new way: Unity packs it with the variants of all its users
+- a group goes from Local to Remote, or back: only a Remote bundle is packed with LZMA, so the two are different files
 
 Three things to know before a publish:
 - **The number.** An app tells by the app version and the build number in the name of a catalog which one is newer, and
