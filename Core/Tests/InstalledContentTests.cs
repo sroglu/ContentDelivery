@@ -908,6 +908,16 @@ namespace PFound.ContentDelivery.Core.Tests
                 AssertEqual(hasWorked ? 4 : 2, starts, what + ": not for ever");
             }
 
+            // Two contents need the sea, and the disk damages it in the second start of the new one. That one is given up, but the
+            // good one must not be taken with the same damaged file.
+            var both = new Tablet();
+            both.StartThatWorks(both.Make(4, "sea", "lake4"));
+            Content trial = both.Make(5, "sea", "lake5");
+            both.Start(trial);
+            both.Start(trial);
+            both.Disk.Stored[HashOf("sea")] = BytesOf("s?a");
+            Assert(both.Open().IsContentOfTheApp, "both have lost the sea");
+
             // The owner has taken it back after such a start. When he names it again its files still lie there, and since then nobody
             // has looked at them.
             var late = new Tablet();
@@ -1858,6 +1868,9 @@ namespace PFound.ContentDelivery.Core.Tests
             Tablet tablet = WithNothingInside(out Content first, out Content second);
             AssertEqual(first.Name, tablet.Start(first).Chosen, "loaded in the first start");
             AssertStarts(first, "the first one");
+            tablet.Disk.Writes = 0;
+            AssertStarts(first, "once more");
+            AssertEqual(0, tablet.Disk.Writes, "after some starts nothing changes any more, so nothing is written");
             AssertEqual(ContentVerdict.NothingNew, tablet.Open().Judge(first.Name), "it is not loaded again either");
 
             // The app itself says that it does not work. This session has nothing else, but the next one can try it once more.
@@ -1882,6 +1895,20 @@ namespace PFound.ContentDelivery.Core.Tests
             AssertEqual(ContentVerdict.Load, session.Judge(second.Name), "it comes again");
             session.Keep(second.Name, second.File);
             AssertEqual("lake5", Missing(session, second), "and only that file");
+
+            // The last start has taken the good one, and a file of it is damaged. The one on trial is only given up for a whole one.
+            tablet = WithNothingInside(out first, out second);
+            Content good = first, trial = second;
+            tablet.Write(note =>
+            {
+                note.Good = tablet.Bring(good);
+                note.Trial = tablet.Bring(trial);
+                note.SetDoubt(trial.Name, 2 * AStart);
+                note.SetDoubt(good.Name, AStartOfGood);
+            });
+            AssertEqual(good.Name, tablet.Open().Chosen, "the good one is whole");
+            tablet.Disk.Stored[HashOf("lake4")] = BytesOf("l?ke4");
+            AssertEqual(trial.Name, tablet.Open().Chosen, "the good one is damaged");
 
             // What was given up for another one is taken again when that one is lost.
             tablet = WithNothingInside(out first, out second);
