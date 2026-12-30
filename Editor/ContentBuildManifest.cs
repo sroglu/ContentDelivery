@@ -87,9 +87,10 @@ namespace PFound.ContentDelivery.Editor
 
         /// <summary>
         /// Inspector self-validation: (0) deleted groups; (1) buildability — every entry in the resolved scope has an
-        /// Asset and a unique, non-empty Address, and every bundle a name of its own; (2) orphan — a project AssetGroup covered by no set and not
-        /// AlwaysIncluded never builds; (3) the last build — there is a catalog inside of the app for this platform, and it
-        /// holds the resolved scope. An inspector calls this several times in every repaint, so nothing in here logs.
+        /// Asset and a unique, non-empty Address, and every bundle a name of its own; (2) orphan — a project AssetGroup
+        /// covered by no set and not AlwaysIncluded never builds; (3) the last build — there is a catalog inside of the app
+        /// for this platform, and it holds the resolved scope. An inspector calls this several times in every repaint, so
+        /// nothing in here logs.
         /// </summary>
         public IEnumerable<AuthoringIssue> Validate()
         {

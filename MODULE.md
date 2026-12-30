@@ -270,7 +270,8 @@ anywhere under `Assets` — the pipeline finds them via `AssetDatabase`):
 - **`AssetGroup`** — one per logical bundle. Set `BundleName` (defaults to the asset file name),
   `Distribution` (`Local`/`Remote`), `Packing` (`PackTogether`/`PackSeparately`), `Phase`, an optional
   content-`Pack` id, `ExcludeInProduction`, and the `Entries` (each an asset + stable `Address` +
-  free-form `Labels`). Two groups with one bundle name stop a build that has both.
+  free-form `Labels`). A build stops when two of its bundles would have the same name, and capitals make no
+  difference. With `PackSeparately` the name of a bundle is `<BundleName>/<Address>`.
 - **`CatalogEditorConfig`** — the "how" of a build, centered on the `OfflineBuild` switch (force every
   group into StreamingAssets and strip remote entries). Carries `BuildPlatform`, `Mode`
   (`Development`/`Production` — Production drops `ExcludeInProduction` groups), `GameId`, the shared
@@ -364,7 +365,7 @@ kept. The copy in the cache only saves a download, and it gets its name when all
 fetched again in the same start, and when the new one cannot be written (a full disk), the catalog opens all the
 same. Both are a warning. A damaged catalog inside of the app counts as "not there". Every miss inside of the app is
 a warning with the path. The build opens its own catalog like that too, before it replaces the last one: a catalog that
-no app would take stops the build.
+no app would take stops the build. So does a build whose groups are all empty.
 
 Cache path lives in `ContentDeliveryPaths` (`DefaultCacheDirectory` =
 `persistentDataPath/PFoundContent/cache`). (The old `CatalogFileName = "catalog.json"` const was removed

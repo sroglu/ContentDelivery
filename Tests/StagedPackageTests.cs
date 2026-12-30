@@ -148,6 +148,23 @@ namespace PFound.ContentDelivery.Tests
             CollectionAssert.AreEqual(new[] { "remote" }, FilesIn(_publish), "and no pointer names this one for the apps");
         }
 
+        // All groups of the build are still without an entry, or their files are gone.
+        [TestCase(false)]
+        [TestCase(true)]
+        public void BuildWithoutABundle_StopsBeforeItReplacesTheLastOne(bool offline)
+        {
+            var empty = ScriptableObject.CreateInstance<AssetGroup>();
+            var report = BundleBuildPipeline.Build(new[] { empty }, Path.Combine(_root, "build"));
+            Object.DestroyImmediate(empty);
+            report.StreamingAssetsDirectory = _inside;
+            _config.OfflineBuild = offline;
+
+            var stop = Assert.Throws<ContentDeliveryException>(() => CatalogEditorBuildRunner.StagePackage(
+                report, CatalogJson.Parse(report.CatalogJson), _config));
+            StringAssert.Contains("no bundle", stop.Message);
+            CollectionAssert.IsSubsetOf(new[] { "bundle_of_before", "catalog_of_before.lzma", Pointer }, FilesIn(_inside), "the last build still opens");
+        }
+
         [Test]
         public void ABuild_GoesWhereTheAppReads_AndSaysHowLargeAndHowGenuineItIs()
         {
