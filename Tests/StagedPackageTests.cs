@@ -188,7 +188,9 @@ namespace PFound.ContentDelivery.Tests
                 Encoding.UTF8.GetBytes(AssetBundleLayout.CatalogFileNameKey + "=catalog_for_this_app.lzma"));
             _config.Environments.Add(new ContentEnvironmentEntry { Name = "test", BaseUrl = server.Url });
 
-            var status = await _config.CheckRemoteAsync();
+            var asking = _config.CheckRemoteAsync();
+            _config.Environments.Clear(); // the inspector is still in use
+            var status = await asking;
             StringAssert.Contains("catalog_for_this_app.lzma", status["test / iOS"]);
             StringAssert.Contains("missing", status["test / Android"]);
         });
