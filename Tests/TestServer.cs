@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Net;
 using System.Net.Sockets;
@@ -17,6 +18,7 @@ namespace PFound.ContentDelivery.Tests
         private readonly HttpListener _listener;
         private readonly CancellationTokenSource _closed = new CancellationTokenSource();
         private readonly Dictionary<string, File> _files = new Dictionary<string, File>();
+        private readonly ConcurrentQueue<string> _asked = new ConcurrentQueue<string>();
         private int _calls, _running;
 
         private sealed class File
@@ -34,6 +36,14 @@ namespace PFound.ContentDelivery.Tests
 
         public int Calls => Volatile.Read(ref _calls);
         public int Running => Volatile.Read(ref _running);
+
+        /// <summary>The paths that somebody has asked for since the last time, in the order in which they came.</summary>
+        public List<string> TakeAsked()
+        {
+            var asked = new List<string>();
+            while (_asked.TryDequeue(out string path)) asked.Add(path);
+            return asked;
+        }
 
         public TestServer()
         {
@@ -87,8 +97,10 @@ namespace PFound.ContentDelivery.Tests
             try
             {
                 var response = context.Response;
+                string path = context.Request.Url.AbsolutePath.Substring(1);
+                _asked.Enqueue(path);
                 File file;
-                lock (_files) _files.TryGetValue(context.Request.Url.AbsolutePath.Substring(1), out file);
+                lock (_files) _files.TryGetValue(path, out file);
                 if (file == null)
                 {
                     response.StatusCode = 404;
@@ -98,6 +110,7 @@ namespace PFound.ContentDelivery.Tests
 
                 if (SaysLength) response.ContentLength64 = file.Content.Length;
                 else response.SendChunked = true;
+                int end = Math.Min(file.Content.Length, Math.Min(file.SilentAfter, file.BreaksAfter));
                 for (int sent = 0; ;)
                 {
                     if (sent >= file.SilentAfter) await Task.Delay(Timeout.Infinite, _closed.Token);
@@ -109,7 +122,7 @@ namespace PFound.ContentDelivery.Tests
                     if (sent == file.Content.Length) break;
 
                     await Task.Delay(Pause, _closed.Token);
-                    int count = Math.Min(BytesAtOnce, file.Content.Length - sent);
+                    int count = Math.Min(BytesAtOnce, end - sent);
                     await response.OutputStream.WriteAsync(file.Content, sent, count);
                     await response.OutputStream.FlushAsync();
                     sent += count;
