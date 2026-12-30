@@ -555,7 +555,24 @@ namespace PFound.ContentDelivery.Tests
             Assert.IsTrue(_session.Use());
             Assert.AreEqual("forest1 lake1 sea1", await OnTheScreen());
 
+            await EndAsync();
             Assert.IsTrue(await ContentSession.OpenAsync(_options, stop.Token).SuppressCancellationThrow() is (true, _));
+            await StartAsync(); // the one that was cancelled is not open
+        });
+
+        /// <summary>A loading page whose bar was destroyed.</summary>
+        private sealed class BrokenPage : IProgress<float>
+        {
+            public void Report(float fraction) => throw new MissingReferenceException("the bar is gone");
+        }
+
+        [UnityTest]
+        public IEnumerator APageThatThrows_IsHeardOnce_AndNothingComesTwice() => UniTask.ToCoroutine(async () =>
+        {
+            Name(_third);
+            LogAssert.Expect(LogType.Exception, new Regex("the bar is gone")); // a second one would fail this test
+            AssertOutcome(UpdateResult.Loaded, _third.Name, await StartAsync(new BrokenPage()));
+            Assert.AreEqual("b3 lake2 pointer sea3", string.Join(" ", Asked().Split(' ').OrderBy(name => name, StringComparer.Ordinal)));
         });
 
         // ----- content that does not work -----
@@ -653,9 +670,13 @@ namespace PFound.ContentDelivery.Tests
                     Assert.AreEqual("nothing", await WordAsync("lake"));
                     Assert.IsTrue(log.Texts.Any(text => text.Contains("has wrong bytes and is deleted")), string.Join("\n", log.Texts));
                 }
-                _line = NetworkReachability.ReachableViaCarrierDataNetwork; // the switch for mobile data is only about new content
-                if (damage == Damage.Repaired) Assert.AreEqual("lake2 lake2", await WordAsync("lake") + " " + Asked(), "the next one who needs it has fetched it");
-                _line = NetworkReachability.ReachableViaLocalAreaNetwork;
+                if (damage == Damage.Repaired)
+                {
+                    _line = NetworkReachability.ReachableViaCarrierDataNetwork;
+                    Assert.AreEqual("nothing ", await WordAsync("lake") + " " + Asked(), "the switch for mobile data counts while the app runs too");
+                    _line = NetworkReachability.ReachableViaLocalAreaNetwork;
+                    Assert.AreEqual("lake2 lake2", await WordAsync("lake") + " " + Asked(), "the next one who needs it has fetched it");
+                }
                 Assert.IsTrue(await _session.UseContentOfTheAppAsync());
                 StringAssert.Contains("A file on this device was to blame.", log.Texts.Last());
             }
@@ -665,6 +686,47 @@ namespace PFound.ContentDelivery.Tests
             await StartAsync();
             Assert.AreEqual(damage == Damage.Repaired ? "pointer" : "pointer b2 lake2", Asked(), "only this file");
             Assert.AreEqual("forest1 lake2 sea1", await OnTheScreen(), "it gets another start");
+        });
+
+        /// <summary>Says no when somebody makes the hash of a large file on the main thread.</summary>
+        private sealed class HasherBesideTheMainThread : IContentHasher
+        {
+            private readonly IContentHasher _inner = new XxHash3ContentHasher();
+            private readonly int _main = Thread.CurrentThread.ManagedThreadId;
+            private int _files;
+
+            public int TakeFiles() => Interlocked.Exchange(ref _files, 0);
+
+            public string ComputeFile(string path)
+            {
+                if (Thread.CurrentThread.ManagedThreadId == _main) throw new InvalidOperationException("The picture stands still while this is read: " + path);
+                Interlocked.Increment(ref _files);
+                return _inner.ComputeFile(path);
+            }
+
+            public string Compute(byte[] data) => _inner.Compute(data);
+            public bool Verify(byte[] data, string expectedHash) => _inner.Verify(data, expectedHash);
+        }
+
+        [UnityTest]
+        public IEnumerator TheStartThatRepairsADamagedDownload_ComparesNothingOnTheMainThread() => UniTask.ToCoroutine(async () =>
+        {
+            var hasher = new HasherBesideTheMainThread();
+            _options.Hasher = hasher;
+            Name(_third);
+            await StartAsync();
+            _session.Works();
+            string lake = Path.Combine(_options.DownloadsFolder, FileOf("lake2"));
+            File.WriteAllBytes(lake, new byte[new FileInfo(lake).Length]);
+            await StartAsync();
+            LogAssert.Expect(LogType.Warning, new Regex("A file on this device was to blame."));
+            Assert.IsTrue(await _session.UseContentOfTheAppAsync());
+
+            hasher.TakeFiles();
+            Asked();
+            AssertOutcome(UpdateResult.Loaded, "1 new bundle(s)", await StartAsync());
+            Assert.AreEqual("pointer b3 lake2", Asked());
+            Assert.Greater(hasher.TakeFiles(), 1, "the sea was compared, and the new lake");
         });
 
         [UnityTest]
@@ -781,6 +843,26 @@ namespace PFound.ContentDelivery.Tests
             Assert.AreEqual("b2 lake2 note", Here());
         });
 
+        [UnityTest]
+        public IEnumerator AnUpdateFromTheStore_ForWhichNobodyHasPublished_TakesTheDownloadsAwayToo() => UniTask.ToCoroutine(async () =>
+        {
+            Name(_second);
+            await StartAsync();
+            _session.Works();
+            await EndAsync();
+
+            (_options.AppFolder, _options.AppVersion) = (_third.App, "9.9");
+            AssertOutcome(UpdateResult.NoAnswer, "404", await StartAsync());
+            Assert.AreEqual("forest1 lake2 sea3", await OnTheScreen());
+            Assert.AreEqual("note", Here(), "they were for the version before");
+
+            // From now on a file can be a part of what an earlier start of this version has loaded.
+            string left = Path.Combine(_options.DownloadsFolder, FileOf("sea3"));
+            File.WriteAllText(left, "sea3");
+            await StartAsync();
+            Assert.IsTrue(File.Exists(left), "perhaps the server still wants it");
+        });
+
         // ----- other apps -----
 
         [UnityTest]
@@ -831,9 +913,13 @@ namespace PFound.ContentDelivery.Tests
             string before = Here();
             Assert.IsFalse(await _session.UseContentOfTheAppAsync());
             Assert.AreEqual(before, Here(), "this session has nothing else, so it still needs all of it");
-            Assert.AreEqual("forest1 lake2 sea1", await OnTheScreen());
+            _session.Works(); // the first screen has come after all
+            Assert.AreEqual(before, Here(), "that takes nothing away either");
+            _server.Dispose();
+            Assert.AreEqual("forest1 lake2 sea1", await OnTheScreen(), "and nothing has to be loaded again");
 
-            AssertOutcome(UpdateResult.KnownAsBad, _second.Name, await StartAsync());
+            await StartAsync();
+            Assert.AreEqual(_first.Name, _session.CatalogFileName);
             Assert.AreEqual("forest1 lake1 sea1", await OnTheScreen());
         });
 
@@ -884,6 +970,75 @@ namespace PFound.ContentDelivery.Tests
             await StartAsync();
             Assert.AreEqual("forest1 lake2 sea1", await OnTheScreen(), "another one can begin");
         });
+
+        [UnityTest]
+        public IEnumerator ASecondSession_IsRefused_UntilTheFirstIsClosed() => UniTask.ToCoroutine(async () =>
+        {
+            Name(_second);
+            var opening = ContentSession.OpenAsync(_options);
+            await AssertRefused("is open already", async () => await ContentSession.OpenAsync(_options)); // it is just being opened
+            _session = await opening;
+            _isRunning = true;
+            await _session.UpdateAsync();
+            _session.Use();
+            await AssertRefused("is open already", async () => await ContentSession.OpenAsync(_options));
+            Assert.AreEqual("forest1 lake2 sea1", await OnTheScreen(), "the first one goes on");
+
+            var first = _session;
+            await StartAsync(); // closes it
+            await first.CloseAsync(); // once more, and that does not close the second one
+            await AssertRefused("is open already", async () => await ContentSession.OpenAsync(_options));
+            await EndAsync();
+
+            AssetManager.RegisterSource(new FakeAssetSource(), AssetSourcePlace.Project);
+            await StartAsync();
+            await AssertRefused("is open already", async () => await ContentSession.OpenAsync(_options)); // so the editor shows the mistake too
+        });
+
+        [UnityTest]
+        public IEnumerator WhenPlayIsStopped_TheQuietLoadingStops_AndTheNextPlayCanOpenASession()
+        {
+            yield return PressPlay();
+            AssetManager.ResetForTests(); // the fast path of the editor can be on
+            Name(_second);
+            string lake = _second.PathOf(FileOf("lake2"));
+            Put(lake, breaksAfter: 1000);
+            _options.TotalLimit = TimeSpan.FromMilliseconds(300);
+            using var call = new CancellationTokenSource();
+            var starting = OpenAndUpdateAsync(call.Token).AsTask();
+            while (!starting.IsCompleted) yield return null;
+            AssertOutcome(UpdateResult.NotInTime, "the loading goes on", starting.Result);
+            call.Cancel();
+            int asked = 0;
+            while (asked < 6) // the pointer, the catalog and the lake four times. Before the fifth it waits longer than a second
+            {
+                asked += _server.TakeAsked().Count;
+                yield return null;
+            }
+            for (var clock = Stopwatch.StartNew(); clock.Elapsed.TotalSeconds < 0.3;) yield return null; // the fourth has failed by now
+            var left = _session;
+            Assert.IsFalse(left.Loading.IsCompleted, "the token was only for the call");
+
+            yield return new ExitPlayMode(); // and nobody has closed the session
+            Put(lake); // the line is good again
+            for (var clock = Stopwatch.StartNew(); clock.Elapsed.TotalSeconds < 3;) yield return null;
+            Assert.AreEqual("b2", Here(), "nothing comes any more, and there is no note");
+            Assert.IsTrue(left.Loading.IsCompleted);
+            AssertOutcome(UpdateResult.Failed, "stopped", left.Loading.Result);
+
+            yield return PressPlay();
+            AssetManager.ResetForTests();
+            starting = OpenAndUpdateAsync(default).AsTask();
+            while (!starting.IsCompleted) yield return null;
+            Assert.AreNotSame(left, _session, "the one of the last play mode is not in the way");
+        }
+
+        private async UniTask<UpdateOutcome> OpenAndUpdateAsync(CancellationToken stop)
+        {
+            _session = await ContentSession.OpenAsync(_options);
+            _isRunning = true;
+            return await _session.UpdateAsync(null, stop);
+        }
 
         [UnityTest]
         public IEnumerator TheEndOfASession_StopsWhatStillLoads() => UniTask.ToCoroutine(async () =>

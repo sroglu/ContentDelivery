@@ -51,6 +51,7 @@ namespace PFound.ContentDelivery
             }
             session.OnPaused(isInBackground);
             ContentDeliveryRuntime.Paused += session.OnPaused;
+            Application.quitting += session.OnQuitting;
             return session;
         }
 
@@ -77,6 +78,7 @@ namespace PFound.ContentDelivery
                 MayUseMobileData = options.MayUseMobileData,
                 AnswerLimit = options.AnswerLimit,
                 TotalLimit = options.TotalLimit,
+                PageHasFailed = Debug.LogException,
             };
 
             string appFolder = options.AppFolder ?? ContentPlatform.GetEmbeddedAssetBundlePath(defaults.PlatformFolder);
@@ -102,6 +104,9 @@ namespace PFound.ContentDelivery
             if (isPaused) _installed.GoesToBackground();
             else _installed.ComesToFront();
         }
+
+        // The editor goes on after Play was stopped, and the quiet loading would write its note under the next session.
+        private void OnQuitting() => _ = _update.StopAsync();
 
         public override bool HasContent => CatalogFileName.Length > 0;
 
@@ -138,13 +143,14 @@ namespace PFound.ContentDelivery
 
         private RemoteBundleAssetSource SourceOf(Catalog catalog) => new RemoteBundleAssetSource(
             catalog, _options.Transport, _places, new RemoteContentConfig(_options.Origin, _options.PlatformFolder, null).ResolveContentUrl(),
-            _options.Hasher, _options.DiskSpace);
+            _options.Hasher, _options.DiskSpace, _update.FindObstacle);
 
         public override void Works()
         {
             _installed.Works();
-            // Until the server has answered, a part that an earlier session has loaded may still be wanted.
-            if (_update.HasServerAnswered) _installed.Sweep();
+            // Until the server has answered, a part that an earlier session has loaded may still be wanted. After an update from
+            // the store there was no such session yet, and for the new version the server may have nothing to say for a long time.
+            if (_update.HasServerAnswered || _installed.IsFirstStartOfThisVersion) _installed.Sweep();
         }
 
         public override async UniTask<bool> UseContentOfTheAppAsync()
@@ -175,7 +181,7 @@ namespace PFound.ContentDelivery
             }
         }
 
-        public override async UniTask CloseAsync()
+        protected override async UniTask EndAsync()
         {
             if (_isInUse)
             {
@@ -186,6 +192,7 @@ namespace PFound.ContentDelivery
                 _isInUse = false;
             }
             ContentDeliveryRuntime.Paused -= OnPaused;
+            Application.quitting -= OnQuitting;
             await _update.StopAsync();
         }
 

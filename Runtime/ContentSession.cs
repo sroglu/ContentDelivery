@@ -29,8 +29,8 @@ namespace PFound.ContentDelivery
         public TimeSpan TotalLimit = ContentUpdateOptions.DefaultTotalLimit;
 
         /// <summary>
-        /// New content may come over mobile data, where every byte can cost money. Otherwise it only comes over Wi-Fi. This is
-        /// not about a bundle of the content in use: when one of them is damaged, it comes again over any line.
+        /// Content may come over mobile data, where every byte can cost money. Otherwise it only comes over Wi-Fi, also a bundle
+        /// of the content in use that was damaged: without Wi-Fi its load fails.
         /// </summary>
         public bool MayUseMobileData;
 
@@ -76,6 +76,13 @@ namespace PFound.ContentDelivery
     /// </summary>
     public abstract class ContentSession
     {
+        private static bool s_isOneOpen; // or is just being opened
+        private bool _isClosed;
+
+        // Without a reload of the domain, the session of the last play mode would still count.
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+        private static void ForgetLastPlayMode() => s_isOneOpen = false;
+
         /// <summary>
         /// Looks what this device has: the content inside of the app, and what has come from the server before. Nobody is asked
         /// on the network. That takes some milliseconds. Only after a start that has not said <see cref="Works"/>, all files of
@@ -85,12 +92,29 @@ namespace PFound.ContentDelivery
         /// and nothing has to be registered.
         /// </para>
         /// </summary>
-        /// <exception cref="OperationCanceledException">The only error that can come.</exception>
+        /// <exception cref="OperationCanceledException">The only error that comes from outside.</exception>
+        /// <exception cref="InvalidOperationException">
+        /// Another session is open, or is just being opened. Both would write what they know about the content into one file, and
+        /// the older one would take back what the newer one has learned. First <see cref="CloseAsync"/>.
+        /// </exception>
         public static async UniTask<ContentSession> OpenAsync(ContentSessionOptions options, CancellationToken cancellationToken = default)
         {
             if (options == null) throw new ArgumentNullException(nameof(options));
-            if (AssetManager.HasSourceAt(AssetSourcePlace.Project)) return new OpenProjectSession();
-            return await InstalledContentSession.OpenInstalledAsync(options, cancellationToken);
+            if (s_isOneOpen) throw new InvalidOperationException("A session of the content is open already. Close it before another one is opened.");
+            s_isOneOpen = true;
+            bool isOpened = false;
+            try
+            {
+                ContentSession session = AssetManager.HasSourceAt(AssetSourcePlace.Project)
+                    ? new OpenProjectSession()
+                    : await InstalledContentSession.OpenInstalledAsync(options, cancellationToken);
+                isOpened = true;
+                return session;
+            }
+            finally
+            {
+                s_isOneOpen = isOpened; // not when it was cancelled
+            }
         }
 
         /// <summary>
@@ -120,7 +144,14 @@ namespace PFound.ContentDelivery
         /// For the loading page: from 0 to 1 over the bytes that have to come, never back. It does not move while only the server
         /// is asked.
         /// </param>
-        /// <returns>What has come of it, for the log and the statistics of the app. An error is an outcome too.</returns>
+        /// <param name="cancellationToken">
+        /// Of this call. After its end it means nothing any more: what still comes quietly ends with <see cref="CloseAsync"/> and
+        /// with the app, in the editor when Play is stopped.
+        /// </param>
+        /// <returns>
+        /// What has come of it, for the log and the statistics of the app. An error is an outcome too. One that
+        /// <paramref name="progress"/> throws is in the log, and the loading goes on without the bar.
+        /// </returns>
         /// <exception cref="OperationCanceledException">The only error that can come. Then the loading has stopped too.</exception>
         public abstract UniTask<UpdateOutcome> UpdateAsync(IProgress<float> progress = null, CancellationToken cancellationToken = default);
 
@@ -145,7 +176,7 @@ namespace PFound.ContentDelivery
         /// it. For the content of the app nobody has to.
         /// <para>
         /// Then everything that no start needs any more is deleted, if the server has said in this session what it wants: a part
-        /// of that can have come in an earlier one.
+        /// of that can have come in an earlier one. The first start after an update of the app does not wait for the server.
         /// </para>
         /// </summary>
         public abstract void Works();
@@ -174,6 +205,15 @@ namespace PFound.ContentDelivery
         /// keeps it until he gives it back.
         /// </summary>
         /// <exception cref="InvalidOperationException">A scene of the content is still in use. Nothing has changed.</exception>
-        public abstract UniTask CloseAsync();
+        public async UniTask CloseAsync()
+        {
+            await EndAsync();
+            if (_isClosed) return; // perhaps another one is open by now
+            _isClosed = true;
+            s_isOneOpen = false;
+        }
+
+        /// <summary>Can be called again, and does nothing then.</summary>
+        protected abstract UniTask EndAsync();
     }
 }
