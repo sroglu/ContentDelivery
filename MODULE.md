@@ -100,6 +100,7 @@ All shipped assemblies are `autoReferenced: false` — a consumer references the
 - `DeferredUnloadQueue<TKey>` — frame-delayed release queue (grace window before unload; `Enqueue` / `Cancel` / `Pump` / `Flush`); backs `AssetManager.DeferredUnloadFrames`.
 - `CatalogContentDownloader` (`CatalogContentResult`) — downloads every missing bundle of the active catalog.
 - `IDownloadTransport` — the thin HTTP fetch boundary; `IDownloadProgressTransport` also tells how many bytes have arrived while a download runs. `ContentDeliveryException` (`Retryable`) + typed subclasses.
+- `TransportFile` — writes the file of a transport under another name until all of it is there. A transport of your own calls it too, so that it leaves no half file.
 - `IDiskSpace` — how much room is free: `DriveDiskSpace` asks .NET (a computer), `DeviceDiskSpace` of the Unity layer asks the device. `DiskFull` — the one definition of the error of a full disk.
 - `RemoteContentConfig` — (origin, platform folder, catalog file name) coordinates; `IsOffline`, `IsUsable`, URL resolvers.
 - `ContentEnvironments` — dev/staging/prod → CDN origin selection.
@@ -713,11 +714,13 @@ ContentDelivery/
 │  │  ├─ BundlePlaces.cs             # where a bundle is: in the app, among the downloads, missing
 │  │  ├─ BundleProvisioner.cs        # the file of a bundle; a missing one: download → verify → decompress
 │  │  ├─ UnfinishedFile.cs           # the other name of a file that is not whole and checked yet
+│  │  ├─ TransportFile.cs            # the same for a file that a transport writes
 │  │  ├─ DiskSpace.cs                # how much room is free (IDiskSpace), the error of a full disk (DiskFull)
 │  │  ├─ DownloadScheduler.cs        # concurrent provisioning + split retry (network/integrity) + stall watchdog
 │  │  ├─ DownloadSpeedMeter.cs       # Good/Bad throughput classification + transition events
 │  │  ├─ SharedLoads.cs              # one load and one release for all who ask (assets, open bundles)
 │  │  ├─ ClosableWork.cs             # work on something that can be closed: stop it, wait for the last of it
+│  │  ├─ BesideCaller.cs             # work on another thread, where there is one
 │  │  ├─ GrowingPause.cs             # how often the same trouble is told again
 │  │  ├─ DeferredUnloadQueue.cs      # frame-delayed release queue (grace window before unload)
 │  │  ├─ CatalogContentDownloader.cs # download all missing bundles of a catalog
@@ -829,4 +832,8 @@ EditMode/PlayMode suites under `Tests/`. `BundlePlannerTests` checks the rules o
 `SharedPackTests`, `SharedPackAppTests` and `AppFirstTests` make small prefabs, pictures, sounds and scenes, build them
 and open the finished bundles as an app does (`SmallContent`). The last one also lets an app in the store take newer
 content. `ContentChangeTests` builds two contents with the same names, one with red pictures and one with blue ones, and
-changes from one to the other. `MissingBundleTests` counts what is in the log.
+changes from one to the other. `MissingBundleTests` counts what is in the log. `ContentDeliveryRuntimeTests` goes into play
+mode, because the host that it is about is only there while a game plays.
+
+What a test starts, its `TearDown` ends, also when the test fails in the middle: `TestTools.ForgetTheApp()` for everything that
+the start of an app has registered.
