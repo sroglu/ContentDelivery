@@ -1,10 +1,12 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using UnityEngine;
 
 namespace PFound.ContentDelivery.Tests
 {
@@ -75,7 +77,11 @@ namespace PFound.ContentDelivery.Tests
             {
                 HttpListenerContext context;
                 try { context = await _listener.GetContextAsync(); }
-                catch (Exception) { return; } // closed
+                catch (Exception error)
+                {
+                    if (IsMistake(error)) Debug.LogException(error);
+                    return;
+                }
                 _ = Task.Run(() => AnswerAsync(context));
             }
         }
@@ -116,12 +122,22 @@ namespace PFound.ContentDelivery.Tests
                 }
                 response.Close();
             }
-            catch (Exception) { } // the one who asked has gone, or the test is over
+            catch (Exception error)
+            {
+                if (!IsMistake(error)) return;
+                Debug.LogException(error);
+                context.Response.Abort(); // or whoever asked waits for the rest
+            }
             finally
             {
                 Interlocked.Decrement(ref _running);
             }
         }
+
+        // Nobody waits for the server, so a mistake in it has to be in the log, where it fails the test. It is none when the test
+        // is over, or when the one who asked has gone.
+        private bool IsMistake(Exception error) => !_closed.IsCancellationRequested &&
+            !(error is IOException || error is HttpListenerException || error is ObjectDisposedException);
 
         public void Dispose()
         {

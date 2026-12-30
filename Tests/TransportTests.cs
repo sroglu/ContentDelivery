@@ -5,6 +5,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using Cysharp.Threading.Tasks;
@@ -232,6 +233,16 @@ namespace PFound.ContentDelivery.Tests
                 StringAssert.Contains(reason, error.Message);
                 CollectionAssert.IsEmpty(FilesInCache(), "not even the page that says so");
             }
+        });
+
+        // The server is a tool of these tests, and a mistake in it must not look like trouble on the line.
+        [UnityTest]
+        public IEnumerator AMistakeInTheTestServer_IsInTheLog_AndNobodyWaitsForIt() => UniTask.ToCoroutine(async () =>
+        {
+            using var server = new TestServer();
+            server.Put("pack", null);
+            LogAssert.Expect(LogType.Exception, new Regex("NullReferenceException"));
+            await Download(new UnityWebRequestTransport(), server.Url + "pack", toFile: false); // an answer that does not end is an error
         });
 
         [UnityTest]
