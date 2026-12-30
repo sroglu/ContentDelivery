@@ -445,7 +445,13 @@ namespace PFound.ContentDelivery.Tests
         // Garbage of a game that keeps the finalizers busy. Those of Unity's loads can come after it.
         private sealed class SlowToGo
         {
-            ~SlowToGo() => Thread.Sleep(100);
+            public static int Gone;
+
+            ~SlowToGo()
+            {
+                Thread.Sleep(100);
+                Interlocked.Increment(ref Gone);
+            }
         }
 
         [UnityTest]
@@ -464,9 +470,11 @@ namespace PFound.ContentDelivery.Tests
             Ask("sun").Release();
             var star = Ask("star"); // is just being taken out of the bundle
             Assert.AreEqual(AssetLoadingStatus.LoadingAsset, star.Status);
+            SlowToGo.Gone = 0;
             for (int i = 0; i < 5; i++) new SlowToGo();
 
             await AssetManager.ReplaceSourceAsync(red, Open(_blue));
+            Assert.GreaterOrEqual(SlowToGo.Gone, 4, "the call waits for the finalizers");
             Assert.AreEqual("hero, moon", Alive(), "one is on the screen, one was not given back");
             Assert.AreEqual(Color.red, ColorOf(screen.sprite));
 

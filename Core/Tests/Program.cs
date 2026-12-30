@@ -2764,6 +2764,22 @@ namespace PFound.ContentDelivery.Core.Tests
             Assert(things.Loads.GiveBack("a", "ann"), "she has one, though the old one of this key is his, and her old one has another key");
             AssertEqual("a1, a2, a4, a3, a6, a8", things.ClosedOnes, "that one");
             AssertEqual("a/a5 of ben, b/b7 of ann", things.HeldOnes, "the old ones are still held");
+
+            var twice = new Numbered();
+            twice.Take("a", "ann");
+            twice.Take("a", "ann");
+            twice.Loads.SetAside(_ => true);
+            twice.Loads.GiveBack("a", "ann");
+            AssertEqual("", twice.ClosedOnes, "she has asked twice, so she has it still");
+            twice.Loads.GiveBack("a", "ann");
+            AssertEqual("a1", twice.ClosedOnes, "now nobody has it");
+            for (int i = 0; i < 2; i++)
+            {
+                twice.Take("a", "ann");
+                twice.Loads.SetAside(_ => true);
+            }
+            twice.Loads.GiveBack("a", "ann");
+            AssertEqual("a1, a2", twice.ClosedOnes, "of two that were set aside the older one");
         }
 
         private static void GrowingPause_EveryFrame()
