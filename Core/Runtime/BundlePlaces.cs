@@ -28,9 +28,12 @@ namespace PFound.ContentDelivery.Core
     /// </summary>
     public sealed class BundlePlaces
     {
-        private readonly HashSet<string> _inTheApp = new HashSet<string>(StringComparer.Ordinal);
+        // The files inside of the app and how large they are, in bytes.
+        private readonly Dictionary<string, long> _inTheApp = new Dictionary<string, long>(StringComparer.Ordinal);
         private readonly string _appFolder;
-        private readonly string _downloadsFolder;
+
+        /// <summary>Where the downloads lie.</summary>
+        public string DownloadsFolder { get; }
 
         /// <param name="catalogOfTheApp">
         /// The catalog that lies inside of the app, never one from the server. Null when there is none: then every bundle has to
@@ -43,12 +46,12 @@ namespace PFound.ContentDelivery.Core
         /// <param name="downloadsFolder">Where the downloads lie. The folder does not have to be there yet.</param>
         public BundlePlaces(Catalog catalogOfTheApp, string appFolder, string downloadsFolder)
         {
-            _downloadsFolder = downloadsFolder ?? throw new ArgumentNullException(nameof(downloadsFolder));
+            DownloadsFolder = downloadsFolder ?? throw new ArgumentNullException(nameof(downloadsFolder));
             if (catalogOfTheApp == null) return;
 
             _appFolder = appFolder ?? throw new ArgumentNullException(nameof(appFolder));
             foreach (var bundle in catalogOfTheApp.AllBundles)
-                if (bundle.Local) _inTheApp.Add(AssetBundleLayout.NameInTheApp(bundle));
+                if (bundle.Local) _inTheApp[AssetBundleLayout.NameInTheApp(bundle)] = bundle.SizeBytes;
         }
 
         /// <summary>For an app without content inside.</summary>
@@ -64,12 +67,23 @@ namespace PFound.ContentDelivery.Core
                 return BundlePlace.InTheApp;
             }
 
-            path = Path.Combine(_downloadsFolder, AssetBundleLayout.NameOfDownload(bundle));
+            path = PathOfDownload(bundle);
             return File.Exists(path) ? BundlePlace.Downloaded : BundlePlace.Missing;
         }
 
+        /// <summary>The file that a download of the bundle makes, whether it is there or not.</summary>
+        internal string PathOfDownload(CatalogBundle bundle) =>
+            Path.Combine(DownloadsFolder, AssetBundleLayout.NameOfDownload(bundle));
+
         /// <summary>Whether the app has the bundle inside, whichever catalog names it.</summary>
-        public bool IsInTheApp(CatalogBundle bundle) => _inTheApp.Contains(AssetBundleLayout.NameInTheApp(bundle));
+        public bool IsInTheApp(CatalogBundle bundle) => TryGetSizeInTheApp(bundle, out _);
+
+        /// <summary>
+        /// The same, and how large its file there is. The catalog of the app says it, because .NET finds no file in the package of
+        /// an Android app.
+        /// </summary>
+        public bool TryGetSizeInTheApp(CatalogBundle bundle, out long bytes) =>
+            _inTheApp.TryGetValue(AssetBundleLayout.NameInTheApp(bundle), out bytes);
 
         /// <summary>Whether the bundle has to be downloaded before it can be opened.</summary>
         public bool IsMissing(CatalogBundle bundle) => Find(bundle, out _) == BundlePlace.Missing;

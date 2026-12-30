@@ -15,7 +15,7 @@ namespace PFound.ContentDelivery.Editor
         public string Name;
         public string Hash;          // stored (transferred/cached) content hash
         public long StoredSize;      // bytes of the stored object (after our-LZMA, if any)
-        public bool Local;           // shipped in StreamingAssets vs uploaded to the CDN
+        public bool Local;           // ships inside of the app
         public string Compression;   // transfer compression of the stored object
     }
 
@@ -26,9 +26,9 @@ namespace PFound.ContentDelivery.Editor
         public string CatalogJson;        // the catalog document IN-MEMORY (no catalog file is written here — the
                                           // config-aware CatalogEditorBuildRunner is the single catalog-file producer)
         public int BundleCount;
-        public int LocalBundleCount;      // bundles routed to StreamingAssets (ship in the build)
-        public int RemoteBundleCount;     // bundles routed to publish/ (uploaded to the CDN)
-        public string StreamingAssetsDirectory; // the folder inside of the app, where Local bundles were written
+        public int LocalBundleCount;      // bundles that ship inside of the app
+        public int RemoteBundleCount;     // bundles that are only on the server
+        public string AppDirectory;       // folder of the LOCAL bundle files, named as the app opens them, ready to stage
         public string CatalogVersion;     // content-derived hash stamped into the catalog (its ContentHash)
         public BundleReportEntry[] Bundles; // per-bundle summary (name, hash, stored size, routing)
         public ContentLayout Layout;      // where every file lies and which bundle needs which
@@ -80,8 +80,7 @@ namespace PFound.ContentDelivery.Editor
         /// Transfer compression for the stored objects of Remote bundles. <c>Lzma</c> (default) builds bundles
         /// uncompressed (so our LZMA is effective) then LZMA-compresses each — smaller downloads than Unity's LZ4; the
         /// runtime decompresses. <c>None</c> keeps Unity's LZ4 chunk compression and stores the bundle as-is. Local
-        /// bundles are always <c>None</c>: nobody downloads them, and <see cref="ContentCatalogService"/> opens them
-        /// where they lie.
+        /// bundles are always <c>None</c>, because the app opens them where they lie.
         /// </param>
         /// <param name="isOffline">
         /// For an app without a server: every bundle is Local, whatever its group says. Each file lies in the same bundle as in
@@ -103,10 +102,7 @@ namespace PFound.ContentDelivery.Editor
             BundlePlan plan = BundlePlanner.Make(planGroups, files);
             if (isOffline) foreach (var bundle in plan.Bundles) bundle.Local = true;
 
-            // Empty, because a file of an earlier build can have the name of a folder in this one.
-            string staging = Path.Combine(outputDirectory, "staging");
-            if (Directory.Exists(staging)) Directory.Delete(staging, true);
-            Directory.CreateDirectory(staging);
+            string staging = MakeEmptyFolder(outputDirectory, "staging");
 
             // For our-LZMA we want raw (Uncompressed) bundles so the LZMA pass has uncompressed bytes to work on;
             // for None we keep SBP's LZ4 archive and store the bundle as-is.
@@ -159,38 +155,32 @@ namespace PFound.ContentDelivery.Editor
 
             string catalogJson = CatalogBuilder.ToJson(addresses, built, packs, version);
 
-            // Publish (remote origin / CDN): only Remote bundles need uploading. Local bundles ship in the build, so they
-            // go straight into the folder the app reads them from; written anywhere else first, they would ship twice.
-            string publish = Path.Combine(outputDirectory, "publish");
-            if (Directory.Exists(publish)) Directory.Delete(publish, true);
-            Directory.CreateDirectory(publish);
+            // Publish (remote origin / CDN): only Remote bundles need uploading. Local bundles ship in the build. They wait
+            // beside the project until the package is staged (CatalogEditorBuildRunner): a place in Assets would ship them too.
+            string publish = MakeEmptyFolder(outputDirectory, "publish");
+            string app = MakeEmptyFolder(outputDirectory, "app");
 
-            string insideApp = ContentPlatform.GetEmbeddedAssetBundlePath(ContentPlatform.EditorPlatformFolder(target));
-
-            int localCount = 0, remoteCount = 0;
-            var entries = new BundleReportEntry[built.Count];
-            for (int i = 0; i < built.Count; i++)
+            var entries = new List<BundleReportEntry>(built.Count);
+            foreach (var bundle in CatalogJson.Parse(catalogJson).AllBundles)
             {
-                byte[] stored = storedBytes[built[i].Name];
-                string dest = built[i].Local ? insideApp : publish;
-                Directory.CreateDirectory(dest);
-                File.WriteAllBytes(Path.Combine(dest, built[i].Hash), stored);
-                if (built[i].Local) localCount++; else remoteCount++;
-                entries[i] = new BundleReportEntry
+                byte[] stored = storedBytes[bundle.Name];
+                File.WriteAllBytes(
+                    bundle.Local ? Path.Combine(app, AssetBundleLayout.NameInTheApp(bundle)) : Path.Combine(publish, AssetBundleLayout.NameOnServer(bundle)),
+                    stored);
+                entries.Add(new BundleReportEntry
                 {
-                    Name = built[i].Name,
-                    Hash = built[i].Hash,
+                    Name = bundle.Name,
+                    Hash = bundle.Hash,
                     StoredSize = stored.Length,
-                    Local = built[i].Local,
-                    Compression = built[i].Compression.ToString(),
-                };
+                    Local = bundle.Local,
+                    Compression = bundle.Compression.ToString(),
+                });
             }
 
             // The catalog FILE is deliberately NOT written here. The config-aware CatalogEditorBuildRunner is the SINGLE
             // producer of the shipped catalog — one binary .lzma with a config-derived name — for both the embedded
             // package and the publish/CDN dir. This pipeline hands back the catalog DATA (catalogJson) in-memory only,
             // so there is never a stray catalog.json on disk (embedded OR remote).
-            AssetDatabase.Refresh();
 
             layout.SetStored(entries);
             string layoutText = Path.Combine(outputDirectory, "content-" + ContentPlatform.EditorPlatformFolder(target) + ".txt");
@@ -200,15 +190,24 @@ namespace PFound.ContentDelivery.Editor
             {
                 PublishDirectory = publish,
                 CatalogJson = catalogJson,
-                BundleCount = built.Count,
-                LocalBundleCount = localCount,
-                RemoteBundleCount = remoteCount,
-                StreamingAssetsDirectory = insideApp,
+                BundleCount = entries.Count,
+                LocalBundleCount = entries.Count(bundle => bundle.Local),
+                RemoteBundleCount = entries.Count(bundle => !bundle.Local),
+                AppDirectory = app,
                 CatalogVersion = version,
-                Bundles = entries,
+                Bundles = entries.ToArray(),
                 Layout = layout,
                 LayoutTextFile = layoutText,
             };
+        }
+
+        // Empty, because an earlier build has left its files there. One of them can even have the name of a folder in this one.
+        private static string MakeEmptyFolder(string parent, string name)
+        {
+            string folder = Path.Combine(parent, name);
+            if (Directory.Exists(folder)) Directory.Delete(folder, true);
+            Directory.CreateDirectory(folder);
+            return folder;
         }
 
         // The lines of the catalog: by group, and in a group in the order of its author. Their bundle comes from the plan.

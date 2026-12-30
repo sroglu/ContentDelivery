@@ -90,7 +90,7 @@ namespace PFound.ContentDelivery
                 path = await _provisioner.EnsureBundleAsync(bundle);
 
             // On-disk size of the loadable file we are about to load (the cheap, always-available size figure).
-            long sizeOnDisk = new FileInfo(path).Length;
+            if (!_provisioner.Places.TryGetSizeInTheApp(bundle, out long sizeOnDisk)) sizeOnDisk = new FileInfo(path).Length;
 
             AssetBundle opened;
             using (s_loadFileMarker.Auto())

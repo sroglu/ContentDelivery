@@ -1,5 +1,4 @@
 using System.Collections.Generic;
-using System.IO;
 using System.Threading;
 using Cysharp.Threading.Tasks;
 using Unity.Profiling;
@@ -9,9 +8,9 @@ using PFound.ContentDelivery.Core;
 namespace PFound.ContentDelivery
 {
     /// <summary>
-    /// Primary <see cref="IAssetSource"/>: resolves an address through the remote <see cref="Catalog"/>,
-    /// provisions the owning bundle and its dependency closure (download → hash-verify → disk-cache via
-    /// <see cref="BundleProvisioner"/>), loads the bundles ref-counted, and pulls the asset out by its
+    /// Primary <see cref="IAssetSource"/>: resolves an address through the <see cref="Catalog"/>,
+    /// provisions the owning bundle and its dependency closure (what the app has inside is opened there, the rest goes
+    /// download → hash-verify → disk-cache via <see cref="BundleProvisioner"/>), loads the bundles ref-counted, and pulls the asset out by its
     /// in-bundle name. An address unknown to the catalog returns null so a lower-priority source (e.g.
     /// <see cref="ResourcesAssetSource"/>) can still serve it. A bundle present but missing the asset is
     /// treated as a miss — the closure is released and not pinned. Main-thread only.
@@ -32,24 +31,27 @@ namespace PFound.ContentDelivery
             new Dictionary<int, LoadedBundleRegistry.OpenClosure>();
         private int _nextSceneTicket;
 
-        /// <param name="baseUrl">CDN origin for Remote (post-launch-updatable) bundles.</param>
-        /// <param name="localBaseUrl">
-        /// Origin for Local (build-shipped) bundles; null defaults to the folder inside of the app
-        /// (<see cref="ContentPlatform.GetEmbeddedAssetBundleUrl"/>), where the build puts them. Remote-only catalogs can
-        /// ignore it.
-        /// </param>
+        /// <param name="catalog">The catalog to open, of the app or of the server.</param>
+        /// <param name="places">Where its bundles are: inside of the app or among the downloads.</param>
+        /// <param name="baseUrl">The folder of the bundles on the server; empty = there is no server.</param>
         /// <param name="hasher">Content hasher; null = xxHash3. MUST match the hasher the catalog was built with.</param>
         /// <param name="diskSpace">Says how much room there is for downloads; null = the device is asked.</param>
         public RemoteBundleAssetSource(
-            Catalog catalog, IDownloadTransport transport, string cacheDirectory, string baseUrl,
-            string localBaseUrl = null, IContentHasher hasher = null, IDiskSpace diskSpace = null)
+            Catalog catalog, IDownloadTransport transport, BundlePlaces places, string baseUrl,
+            IContentHasher hasher = null, IDiskSpace diskSpace = null)
         {
             _catalog = catalog;
             _provisioner = new BundleProvisioner(
-                transport, cacheDirectory, baseUrl, localBaseUrl ?? ContentPlatform.GetEmbeddedAssetBundleUrl(),
+                transport, places, baseUrl,
                 hasher: hasher ?? new XxHash3ContentHasher(), diskSpace: diskSpace ?? new DeviceDiskSpace());
             _registry = new LoadedBundleRegistry(_provisioner);
         }
+
+        /// <summary>For an app without content inside: every bundle is a download and goes into <paramref name="cacheDirectory"/>.</summary>
+        public RemoteBundleAssetSource(
+            Catalog catalog, IDownloadTransport transport, string cacheDirectory, string baseUrl,
+            IContentHasher hasher = null, IDiskSpace diskSpace = null)
+            : this(catalog, transport, new BundlePlaces(cacheDirectory), baseUrl, hasher, diskSpace) { }
 
         public async UniTask<T> LoadAsync<T>(AssetAddress address) where T : Object
         {
@@ -134,7 +136,7 @@ namespace PFound.ContentDelivery
         /// through the <see cref="DownloadScheduler"/> (parallel fetch + retry) and reporting byte-level aggregate
         /// progress. This is the phased-delivery primitive: <c>PreloadAsync((int)AssetPhase.Essential, ...)</c> brings
         /// boot content onto disk before the rest, so a later <see cref="LoadAsync{T}"/> is a cache hit with no
-        /// network wait. Only remote, not-yet-cached bundles are fetched (deduplicated); a fully-cached set is a no-op.
+        /// network wait. Only missing bundles are fetched (deduplicated), and what the app has inside is not missing.
         /// </summary>
         /// <returns>
         /// How it ended. A bundle that failed is no exception, because the others are there and can be used: it is in
@@ -162,9 +164,9 @@ namespace PFound.ContentDelivery
         /// <summary>Convenience overload taking the <see cref="AssetPhase"/> band directly.</summary>
         public UniTask<SchedulerResult> PreloadAsync(AssetPhase maxPhaseInclusive) => PreloadAsync((int)maxPhaseInclusive);
 
-        // The deduplicated download queue for a phase band: for every asset up to the band, each bundle in its
-        // closure that is remote AND not yet cached, deduped by bundle name (mirrors CatalogContentDownloader's
-        // BuildDownloadQueue/TryEnqueue semantics — remote + missing + first-seen).
+        // The deduplicated download queue for a phase band: for every asset up to the band, each missing bundle in its
+        // closure, deduped by bundle name (mirrors CatalogContentDownloader's BuildDownloadQueue/TryEnqueue
+        // semantics — missing + first-seen).
         private List<CatalogBundle> BuildPreloadQueue(int maxPhaseInclusive)
         {
             var queue = new List<CatalogBundle>();
@@ -175,7 +177,7 @@ namespace PFound.ContentDelivery
                 for (int i = 0; i < closure.Count; i++)
                 {
                     var bundle = closure[i];
-                    if (bundle.Local || File.Exists(_provisioner.GetCachePath(bundle))) continue;
+                    if (!_provisioner.Places.IsMissing(bundle)) continue;
                     if (!enqueued.Add(bundle.Name)) continue;
                     queue.Add(bundle);
                 }

@@ -185,10 +185,10 @@ namespace PFound.ContentDelivery.Tests
         private const string ServerFolder = "AssetBundles/Android/";
 
         /// <summary>Puts a catalog and its pointer on the server, as the build does. Returns the name of the catalog.</summary>
-        private static string Publish(TestServer server, int build)
+        private static string Publish(TestServer server, int build, bool isLocal = false)
         {
             var hasher = new XxHash3ContentHasher();
-            var bundle = new CatalogBundle { Name = "forest", Hash = "0011" };
+            var bundle = new CatalogBundle { Name = "forest", Hash = "0011", Local = isLocal };
             byte[] file = CatalogBinary.Write(new Catalog(
                 new[] { bundle }, Array.Empty<CatalogAsset>(), Catalog.ComputeContentHash(new[] { bundle.Hash }, hasher)));
             string name = CatalogNameVersion.Compose("test", "1.0", build, "dev", hasher.Compute(file));
@@ -219,6 +219,25 @@ namespace PFound.ContentDelivery.Tests
             LogAssert.Expect(LogType.Warning, new Regex(Regex.Escape(CatalogName) + ".*" + Regex.Escape(other) + ".*other bytes than its name says"));
             Assert.AreEqual(CatalogSource.Embedded, (await Resolve(server.Url, null)).Source);
             CollectionAssert.AreEqual(new[] { newest }, Array.ConvertAll(Directory.GetFiles(Cache), Path.GetFileName), "it is not kept");
+        });
+
+        [UnityTest]
+        public IEnumerator Resolver_KnowsFromTheCatalogInside_WhatTheAppHas() => UniTask.ToCoroutine(async () =>
+        {
+            var start = new CatalogBundle { Name = "start", Hash = "00aa", Local = true };
+            Put(Pointer, CatalogName);
+            Put(CatalogName, CatalogBinary.Write(new Catalog(new[] { start }, Array.Empty<CatalogAsset>())));
+            using var server = new TestServer();
+            Publish(server, build: 2, isLocal: true);
+
+            var result = await Resolve(server.Url, null);
+            Assert.AreEqual(CatalogSource.Download, result.Source, result.Error);
+            Assert.AreEqual(BundlePlace.InTheApp, result.Places.Find(start, out string path), "its catalog is not the one in use, but the file is there");
+            Assert.AreEqual(Path.Combine(_folder, "00aa.bundle"), path);
+
+            result.Catalog.TryGetBundle("forest", out var forest);
+            Assert.AreEqual(BundlePlace.Missing, result.Places.Find(forest, out path), "only the next app has it inside");
+            Assert.AreEqual(Path.Combine(Cache, "0011"), path);
         });
 
         // The Wi-Fi of a hotel answers every question with a page of its own. Unity's JSON reads it like a catalog in which

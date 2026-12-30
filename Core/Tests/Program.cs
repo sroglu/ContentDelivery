@@ -39,6 +39,10 @@ namespace PFound.ContentDelivery.Core.Tests
                 Run("A bundle is looked for in the app, then among the downloads, and is missing otherwise", () => Places_InThisOrder(temp));
                 Run("What lies in the app is known from its own catalog, whatever a catalog of the server says", () => Places_OnlyTheAppKnowsWhatItHas(temp));
                 Run("An app without content inside has only downloads", () => Places_NothingInTheApp(temp));
+                Run("The catalog of the app says how large the files in it are, not the one of the server", () => Places_SizeInTheApp(temp));
+                Run("EnsureBundle opens what the app has inside where it lies: nobody is asked and nothing is written", () => Ensure_OpensInTheApp(temp));
+                Run("EnsureBundle fetches a Local bundle that this app does not have from the server", () => Ensure_LocalButNotInThisApp(temp));
+                Run("EnsureBundle without a server says at once that the bundle is nowhere", () => Ensure_WithoutServer(temp));
                 Run("EnsureBundle downloads, verifies and caches", () => Ensure_DownloadsAndCaches(temp));
                 Run("EnsureBundle second call is a cache hit (no download)", () => Ensure_CacheHit(temp));
                 Run("EnsureBundle reuses a pre-populated cache offline", () => Ensure_OfflineCache(temp));
@@ -55,7 +59,7 @@ namespace PFound.ContentDelivery.Core.Tests
                 Run("EnsureBundle: the right bytes that are no archive are damaged, and neither too large nor worth a second attempt", () => Ensure_NoArchive(temp));
                 Run("EnsureBundle: cancelled in the middle, it has stopped and leaves nothing", () => Ensure_CancelledInTheMiddle(temp));
                 Run("EnsureBundle: what an earlier run has left is deleted and never used", () => Ensure_Leftovers(temp));
-                Run("EnsureBundle: a file that the app puts there while the download runs is not touched", () => Ensure_AppBringsItFirst(temp));
+                Run("EnsureBundle: a file that somebody else puts there while the download runs is not touched", () => Ensure_SomebodyElseIsFaster(temp));
                 Run("EnsureBundle: a transport that gives up by itself has failed and is not cancelled", () => Ensure_TransportGivesUp(temp));
                 Run("EnsureBundle tells how much has arrived, also without a transport that can be watched", () => Ensure_TellsWhatArrives(temp));
                 Run("The free room is asked for the disk of the folder, and a full disk is known by its error", () => DiskSpace_OfTheFolder(temp));
@@ -367,6 +371,73 @@ namespace PFound.ContentDelivery.Core.Tests
             }
             AssertThrows<ArgumentNullException>(() => new BundlePlaces(null), "without a folder nobody can download");
             AssertThrows<ArgumentNullException>(() => new BundlePlaces(CatalogOf(bundle), null, downloads), "who has bundles inside says where");
+        }
+
+        private static void Places_SizeInTheApp(string root)
+        {
+            var stored = new CatalogBundle { Name = "forest", Hash = "a1", UncompressedHash = "a1", Local = true, SizeBytes = 500 };
+            var other = new CatalogBundle { Name = "lake", Hash = "b1", UncompressedHash = "b1", SizeBytes = 70 };
+            var places = new BundlePlaces(CatalogOf(stored, other), Package, Fresh(root));
+
+            // The same bundle, and the group is only on the server by now: packed for the way it is smaller.
+            var packed = new CatalogBundle { Name = "forest", Hash = "a2", UncompressedHash = "a1", Compression = BundleCompression.Lzma, SizeBytes = 200 };
+            foreach (var bundle in new[] { stored, packed })
+                AssertEqual("True 500", places.TryGetSizeInTheApp(bundle, out long bytes) + " " + bytes, "of the file that lies there");
+            Assert(!places.TryGetSizeInTheApp(other, out _), "it is not there");
+        }
+
+        private static void Ensure_OpensInTheApp(string root)
+        {
+            string downloads = Path.Combine(Fresh(root), "downloads");
+            var server = new FakeTransport();
+            var bundles = PublishWithSizes(server, 100, 200);
+            bundles[0].Local = bundles[1].Local = true;
+            var places = new BundlePlaces(CatalogOf(bundles.ToArray()), Package, downloads);
+            var provisioner = new BundleProvisioner(server, places, "https://cdn/", diskSpace: new FakeDiskSpace { Free = 0 });
+
+            AssertEqual(Package + "/" + bundles[0].Hash + ".bundle", Wait(provisioner.EnsureBundleAsync(bundles[0])), "there it is opened");
+            var progress = new AllProgress();
+            var result = OneThread.Run(() => new DownloadScheduler(provisioner).ProvisionAsync(bundles, progress));
+            AssertEqual("2 0", result.Succeeded + " " + result.Failed, "a device without any room can open them");
+            AssertEqual(1f, progress.All[progress.All.Count - 1].Fraction, "and the bar is full");
+            AssertEqual(0, server.Calls, "nobody is asked");
+            Assert(!Directory.Exists(downloads), "and nothing is written, not even a folder");
+        }
+
+        private static void Ensure_LocalButNotInThisApp(string root)
+        {
+            string downloads = Fresh(root);
+            var server = new FakeTransport();
+            var yesterday = PublishWithSizes(server, 100)[0];
+            var today = PublishWithSizes(server, 100, 200)[1];
+            yesterday.Local = today.Local = true;
+            var provisioner = new BundleProvisioner(server, new BundlePlaces(CatalogOf(yesterday), Package, downloads), "https://cdn/");
+
+            AssertEqual(Path.Combine(downloads, today.Hash), Wait(provisioner.EnsureBundleAsync(today)), "it is a download like any other");
+            AssertEqual(1, server.Calls, "from the server");
+            AssertEqual(today.Hash, FilesIn(downloads), "and stays");
+            Wait(provisioner.EnsureBundleAsync(today));
+            AssertEqual(1, server.Calls, "for the next time");
+        }
+
+        private static void Ensure_WithoutServer(string root)
+        {
+            string downloads = Fresh(root);
+            var bundle = new CatalogBundle { Name = "forest", Hash = "a1", Local = true };
+            foreach (string address in new[] { null, "", new RemoteContentConfig("", "Android", null).ResolveContentUrl() })
+            {
+                var line = new FakeTransport();
+                var provisioner = new BundleProvisioner(line, new BundlePlaces(downloads), address);
+                var error = Catch<ContentDeliveryException>(() => Wait(provisioner.EnsureBundleAsync(bundle)), "it is nowhere");
+                Assert(!error.Retryable && error.Message.Contains("'forest'") && error.Message.Contains("no server address"), "the reason, and not: " + error.Message);
+
+                var scheduler = new DownloadScheduler(provisioner, new DownloadSchedulerOptions { RetryBackoff = TimeSpan.FromHours(1) });
+                AssertEqual(1, OneThread.Run(() => scheduler.ProvisionAsync(new[] { bundle })).Failed, "a preload does not wait for another attempt");
+                AssertEqual(0, line.Calls, "and nobody is asked");
+            }
+
+            File.WriteAllText(Path.Combine(downloads, "a1"), "from the time when there was one");
+            Wait(new BundleProvisioner(new FakeTransport(), new BundlePlaces(downloads), "").EnsureBundleAsync(bundle)); // what is here opens
         }
 
         private static void Ensure_DownloadsAndCaches(string root)
@@ -1187,12 +1258,13 @@ namespace PFound.ContentDelivery.Core.Tests
             {
                 byte[] content = Payload(name);
                 server.Put(ServerFolder + ContentHash.Compute(content), content);
-                bundles.Add(new CatalogBundle { Name = name, Hash = ContentHash.Compute(content), SizeBytes = content.Length, Local = name == "inside" });
+                bundles.Add(new CatalogBundle { Name = name, Hash = ContentHash.Compute(content), SizeBytes = content.Length, Local = name != "forest" });
             }
             var catalog = new Catalog(bundles, Array.Empty<CatalogAsset>());
             var space = new FakeDiskSpace { Free = 9 }; // the forest and the lake need 10
-            var downloader = new CatalogContentDownloader(
-                server, Fresh(root), new RemoteContentConfig("https://cdn", "Android", null), new Sha256ContentHasher(), diskSpace: space);
+            var remote = new RemoteContentConfig("https://cdn", "Android", null);
+            var downloader = new CatalogContentDownloader( // the lake is new since the app was built
+                server, new BundlePlaces(CatalogOf(bundles[0]), Package, Fresh(root)), remote, new Sha256ContentHasher(), diskSpace: space);
 
             var result = Wait(downloader.DownloadCatalogContentAsync(catalog));
             AssertEqual("2 0 2", result.Requested + " " + result.Succeeded + " " + result.Failed, "no room for both");
@@ -1207,6 +1279,9 @@ namespace PFound.ContentDelivery.Core.Tests
             result = Wait(downloader.DownloadCatalogContentAsync(catalog));
             Assert(result.Skipped && result.Failures.Length == 0, "nothing is missing any more");
             AssertEqual(2, server.Calls, "one download for each");
+
+            var nothingInside = new CatalogContentDownloader(server, Fresh(root), remote, new Sha256ContentHasher());
+            AssertEqual(3, Wait(nothingInside.DownloadCatalogContentAsync(catalog)).Succeeded, "an app that has nothing inside needs them all");
         }
 
         private static void Scheduler_NoRoom(string root)
@@ -1630,8 +1705,8 @@ namespace PFound.ContentDelivery.Core.Tests
             AssertEqual("", FilesIn(folder), "but the old piece is gone");
         }
 
-        // An app can fill the folder with the bundles that it has inside, and open them at once.
-        private static void Ensure_AppBringsItFirst(string root)
+        // On a computer two programs can have the same folder: the editor and the app, or the app twice.
+        private static void Ensure_SomebodyElseIsFaster(string root)
         {
             foreach (int i in new[] { 0, 1 })
             {
@@ -1639,12 +1714,12 @@ namespace PFound.ContentDelivery.Core.Tests
                 var server = new FakeTransport();
                 var bundle = PublishBothKinds(server)[i];
                 string path = null;
-                var line = new BadLine(server).Trouble(100, _ => { File.WriteAllText(path, "from the app"); return Task.CompletedTask; });
+                var line = new BadLine(server).Trouble(100, _ => { File.WriteAllText(path, "from the other one"); return Task.CompletedTask; });
                 var provisioner = new BundleProvisioner(line, dir, "https://cdn/");
                 path = provisioner.GetCachePath(bundle);
 
                 Wait(provisioner.EnsureBundleAsync(bundle));
-                Assert(File.ReadAllText(path) == "from the app", "it may be open, so it stays");
+                Assert(File.ReadAllText(path) == "from the other one", "it may be open, so it stays");
                 AssertEqual(Path.GetFileName(path), FilesIn(dir), "and the download leaves nothing");
             }
         }
@@ -1827,22 +1902,19 @@ namespace PFound.ContentDelivery.Core.Tests
 
         private static void DeleteDamaged_NotInsideOfTheApp(string root)
         {
-            var inside = Path.Combine(Fresh(root), "in side", "Android");
-            Directory.CreateDirectory(inside);
+            string inside = Fresh(root), downloads = Fresh(root);
             var bundle = new CatalogBundle { Name = "b", Hash = ContentHash.Compute(Payload("right")), Local = true };
-            string path = Path.Combine(inside, bundle.Hash);
+            string path = Path.Combine(inside, bundle.Hash + ".bundle");
             File.WriteAllBytes(path, Payload("wrong"));
-            string address = new Uri(inside).AbsoluteUri;
 
-            // An app without a server: the folder inside of it is the origin of the bundles and their cache at once.
-            var local = new BundleProvisioner(new FakeTransport(), inside, string.Empty, address);
-            Assert(!Wait(local.DeleteDamagedAsync(bundle)).Retryable, "it is what the app was shipped with");
-            var remote = new BundleProvisioner(new FakeTransport(), inside + "/", address);
-            Assert(!Wait(remote.DeleteDamagedAsync(bundle)).Retryable, "also when the folder stands in for the server");
+            foreach (string folder in new[] { inside, Package }) // in the package of an Android app .NET finds no file, that must not count as gone
+            {
+                var app = new BundleProvisioner(new FakeTransport(), new BundlePlaces(CatalogOf(bundle), folder, downloads), "https://cdn/");
+                var (retryable, why) = Wait(app.DeleteDamagedAsync(bundle));
+                Assert(!retryable, "no other request brings another file");
+                Assert(why.Contains("The app itself is damaged"), "it says what is broken, and not: " + why);
+            }
             Assert(File.Exists(path), "it stays");
-
-            var downloads = new BundleProvisioner(new FakeTransport(), inside, "https://cdn/", new Uri(Path.Combine(inside, "..", "iOS")).AbsoluteUri);
-            Assert(Wait(downloads.DeleteDamagedAsync(bundle)).Retryable, "in any other folder it is a download");
         }
 
         // ---- the newest catalog ------------------------------------------------------------------

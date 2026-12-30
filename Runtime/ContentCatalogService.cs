@@ -53,6 +53,7 @@ namespace PFound.ContentDelivery
         private readonly ContentCatalogIndex _index;
         private readonly SyncBundleRegistry _registry;
         private readonly ContentServiceOptions _options;
+        private readonly BundlePlaces _places;
         private readonly string _catalogFileNameWithoutExtension;
 
         // Per-address load state: the closure it acquired + how many references it holds (for symmetric Unload).
@@ -62,10 +63,12 @@ namespace PFound.ContentDelivery
 
         private struct HeldLoad { public IReadOnlyList<CatalogBundle> Closure; public int Count; }
 
-        private ContentCatalogService(string catalogFileNameWithoutExtension, Catalog catalog, ContentServiceOptions options)
+        private ContentCatalogService(
+            string catalogFileNameWithoutExtension, Catalog catalog, ContentServiceOptions options, BundlePlaces places)
         {
             _catalogFileNameWithoutExtension = catalogFileNameWithoutExtension;
             _options = options;
+            _places = places ?? ContentPlatform.PlacesOf(catalog, options.PlatformFolder, options.CacheDirectory);
             _index = new ContentCatalogIndex(catalog);
             _registry = new SyncBundleRegistry(ResolveLoadablePath);
         }
@@ -83,15 +86,19 @@ namespace PFound.ContentDelivery
         /// catalog: builds the resolution index and configures bundle path resolution. Does no file IO of its own.
         /// Any previously-initialized catalog is fully replaced — its loaded bundles are unloaded first.
         /// </summary>
+        /// <param name="places">
+        /// Where the bundles are. Null = <paramref name="catalog"/> is the one inside of the app. For one from a server they
+        /// have to be given (<see cref="CatalogResolveResult.Places"/>), because it does not know what this app has inside.
+        /// </param>
         public static ContentCatalogService Initialize(
-            string catalogFileNameWithoutExtension, Catalog catalog, ContentServiceOptions options)
+            string catalogFileNameWithoutExtension, Catalog catalog, ContentServiceOptions options, BundlePlaces places = null)
         {
             if (catalog == null) throw new ArgumentNullException(nameof(catalog));
             if (options == null) throw new ArgumentNullException(nameof(options));
 
             Current?.Teardown();
             var next = new ContentCatalogService(
-                catalogFileNameWithoutExtension, catalog, RemoteCatalogResolver.Normalize(options));
+                catalogFileNameWithoutExtension, catalog, RemoteCatalogResolver.Normalize(options), places);
             Current = next;
             return next;
         }
@@ -195,11 +202,12 @@ namespace PFound.ContentDelivery
                 _held[address] = new HeldLoad { Closure = closure, Count = count };
         }
 
-        // A bundle's loadable file: embedded (StreamingAssets) for local content, the downloaded cache for remote.
-        private string ResolveLoadablePath(CatalogBundle bundle) =>
-            bundle.Local
-                ? Path.Combine(ContentPlatform.GetEmbeddedAssetBundlePath(_options.PlatformFolder), bundle.Hash)
-                : Path.Combine(_options.CacheDirectory, string.IsNullOrEmpty(bundle.UncompressedHash) ? bundle.Hash : bundle.UncompressedHash);
+        // Nothing is fetched here. Of a missing bundle Unity says that it cannot open the file.
+        private string ResolveLoadablePath(CatalogBundle bundle)
+        {
+            _places.Find(bundle, out string path);
+            return path;
+        }
 
         // ---- capability 7: bulk/conditional download orchestration ----
 
@@ -219,12 +227,12 @@ namespace PFound.ContentDelivery
                 return new CatalogLoadResult(false, result.Source, result.Error);
 
             string nameNoExt = Path.GetFileNameWithoutExtension(remoteConfig.CatalogFileName);
-            Initialize(nameNoExt, result.Catalog, options);
+            Initialize(nameNoExt, result.Catalog, options, result.Places);
             return new CatalogLoadResult(true, result.Source, null);
         }
 
         /// <summary>
-        /// Downloads every remote bundle the active catalog needs that is not already resident (pack-grouped, then
+        /// Downloads every missing bundle of the active catalog (<see cref="BundlePlaces"/>; pack-grouped, then
         /// standalone), concurrently with retry + decompression + per-bundle hash validation. Progress is pollable
         /// via <paramref name="progress"/>. Requires a valid remote config; no-op result when nothing is missing.
         /// </summary>
@@ -234,7 +242,7 @@ namespace PFound.ContentDelivery
             CancellationToken cancellationToken = default)
         {
             var downloader = new CatalogContentDownloader(
-                _options.Transport, _options.CacheDirectory, remoteConfig, _options.Hasher, diskSpace: new DeviceDiskSpace());
+                _options.Transport, _places, remoteConfig, _options.Hasher, diskSpace: new DeviceDiskSpace());
             return await downloader.DownloadCatalogContentAsync(_index.Catalog, progress, cancellationToken).AsUniTask();
         }
     }

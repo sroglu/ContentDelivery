@@ -17,16 +17,15 @@ using PFound.ContentDelivery.Transport;
 namespace PFound.ContentDelivery.Tests
 {
     /// <summary>
-    /// Covers the distribution-mode origin routing (G2) and phased preload (G1). Bundles here are arbitrary
-    /// content-addressed byte payloads, not real AssetBundles — both features operate purely at the
+    /// Covers phased preload (G1). Bundles here are arbitrary
+    /// content-addressed byte payloads, not real AssetBundles — a preload operates purely at the
     /// provision (download → verify → cache) layer, below any AssetBundle load, so no bundle build is needed.
-    /// Origins are local directories served over file://, exactly as a CDN / StreamingAssets would.
+    /// The origin is a local directory served over file://, exactly as a CDN would.
     /// </summary>
     public sealed class DistributionPhaseTests
     {
         private string _root;
         private string _remote;   // CDN stand-in
-        private string _local;    // StreamingAssets stand-in
         private string _cache;
 
         [SetUp]
@@ -34,10 +33,8 @@ namespace PFound.ContentDelivery.Tests
         {
             _root = Path.Combine(Application.temporaryCachePath, "pf_cd_dist_" + Guid.NewGuid().ToString("N"));
             _remote = Path.Combine(_root, "remote");
-            _local = Path.Combine(_root, "local");
             _cache = Path.Combine(_root, "cache");
             Directory.CreateDirectory(_remote);
-            Directory.CreateDirectory(_local);
             Directory.CreateDirectory(_cache);
         }
 
@@ -55,38 +52,6 @@ namespace PFound.ContentDelivery.Tests
             File.WriteAllBytes(Path.Combine(originDir, hash), bytes); // content-addressed object
             return hash;
         }
-
-        [UnityTest]
-        public IEnumerator Provisioner_RoutesLocalBundleToLocalOrigin() => UniTask.ToCoroutine(async () =>
-        {
-            // Content lives ONLY at the local (StreamingAssets) origin; the remote origin stays empty.
-            var bytes = Encoding.UTF8.GetBytes("local-shipped-content");
-            string hash = Publish(_local, bytes);
-            var localBundle = new CatalogBundle { Name = "boot", Hash = hash, Local = true };
-
-            var provisioner = new BundleProvisioner(
-                new UnityWebRequestTransport(), _cache, baseUrl: Url(_remote), localBaseUrl: Url(_local), maxAttempts: 1);
-
-            string path = await provisioner.EnsureBundleAsync(localBundle);
-            Assert.IsTrue(File.Exists(path), "a Local bundle must provision from the local origin even with an empty CDN origin");
-            Assert.AreEqual(bytes, File.ReadAllBytes(path));
-        });
-
-        [UnityTest]
-        public IEnumerator Provisioner_RoutesRemoteBundleToRemoteOrigin() => UniTask.ToCoroutine(async () =>
-        {
-            // Content lives ONLY at the remote (CDN) origin; the local origin stays empty.
-            var bytes = Encoding.UTF8.GetBytes("remote-cdn-content");
-            string hash = Publish(_remote, bytes);
-            var remoteBundle = new CatalogBundle { Name = "level", Hash = hash, Local = false };
-
-            var provisioner = new BundleProvisioner(
-                new UnityWebRequestTransport(), _cache, baseUrl: Url(_remote), localBaseUrl: Url(_local), maxAttempts: 1);
-
-            string path = await provisioner.EnsureBundleAsync(remoteBundle);
-            Assert.IsTrue(File.Exists(path), "a Remote bundle must provision from the CDN origin");
-            Assert.AreEqual(bytes, File.ReadAllBytes(path));
-        });
 
         [UnityTest]
         public IEnumerator Preload_ProvisionsOnlyUpToPhase_AndWalksDependencies() => UniTask.ToCoroutine(async () =>
@@ -116,7 +81,7 @@ namespace PFound.ContentDelivery.Tests
             // Payloads here are published via the SHA-256 ContentHash helper, so pin the source to SHA-256
             // (the app default is xxHash3; the build pipeline names with the same hasher the source verifies with).
             var source = new RemoteBundleAssetSource(
-                catalog, new UnityWebRequestTransport(), _cache, Url(_remote), Url(_local), new Sha256ContentHasher());
+                catalog, new UnityWebRequestTransport(), _cache, Url(_remote), new Sha256ContentHasher());
 
             await source.PreloadAsync(AssetPhase.Essential);
             Assert.IsTrue(File.Exists(Path.Combine(_cache, essHash)), "essential bundle should be provisioned");
@@ -144,7 +109,7 @@ namespace PFound.ContentDelivery.Tests
                 });
             var disk = new FakeDiskSpace { Free = forest.Length + lake.Length - 1 };
             var source = new RemoteBundleAssetSource(
-                catalog, new UnityWebRequestTransport(), _cache, Url(_remote), Url(_local), new Sha256ContentHasher(), disk);
+                catalog, new UnityWebRequestTransport(), _cache, Url(_remote), new Sha256ContentHasher(), disk);
 
             LogAssert.Expect(LogType.Warning, new Regex("2 bundle.*\nforest: .*bytes.*\nlake: .*bytes"));
             var result = await source.PreloadAsync(AssetPhase.Essential);
@@ -205,7 +170,7 @@ namespace PFound.ContentDelivery.Tests
 
             var recorder = new RecordingTransport(new UnityWebRequestTransport());
             var source = new RemoteBundleAssetSource(
-                catalog, recorder, _cache, Url(_remote), Url(_local), new Sha256ContentHasher());
+                catalog, recorder, _cache, Url(_remote), new Sha256ContentHasher());
 
             await source.PreloadPhasesSequentialAsync(AssetPhase.Standard);
 

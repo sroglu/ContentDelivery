@@ -18,17 +18,17 @@ namespace PFound.ContentDelivery.Tests
     {
         private const string Pointer = AssetBundleLayout.EmbeddedCatalogPointerFileName;
 
-        private string _root, _inside, _publish;
+        private string _root, _built, _inside, _publish;
         private CatalogEditorConfig _config;
 
         [SetUp]
         public void SetUp()
         {
             _root = Path.Combine(Application.temporaryCachePath, "pf_cd_staged_" + Guid.NewGuid().ToString("N"));
+            _built = Path.Combine(_root, "built");
             _inside = Path.Combine(_root, "inside");
             _publish = Path.Combine(_root, "publish");
-            Directory.CreateDirectory(_inside);
-            Directory.CreateDirectory(_publish);
+            foreach (string folder in new[] { _built, _inside, _publish }) Directory.CreateDirectory(folder);
             _config = ScriptableObject.CreateInstance<CatalogEditorConfig>();
 
             // An earlier build: Unity has laid a .meta beside every file.
@@ -52,25 +52,21 @@ namespace PFound.ContentDelivery.Tests
         // A Local bundle and a Remote one, where the pipeline puts them. Offline it makes both of them Local.
         private void Stage(bool offline)
         {
-            File.WriteAllText(Path.Combine(_inside, "local"), "local");
-            File.WriteAllText(Path.Combine(offline ? _inside : _publish, "remote"), "remote");
+            File.WriteAllText(Path.Combine(_built, "local.bundle"), "local");
+            File.WriteAllText(offline ? Path.Combine(_built, "remote.bundle") : Path.Combine(_publish, "remote"), "remote");
             _config.OfflineBuild = offline;
 
-            var report = Report(
-                new BundleReportEntry { Name = "a", Hash = "local", Local = true },
-                new BundleReportEntry { Name = "b", Hash = "remote", Local = offline });
-            var catalog = new Catalog(
+            Stage(new Catalog(
                 new[]
                 {
                     new CatalogBundle { Name = "a", Hash = "local", Local = true, SizeBytes = 5 },
                     new CatalogBundle { Name = "b", Hash = "remote", Local = offline, SizeBytes = 6 },
                 },
-                Array.Empty<CatalogAsset>());
-            CatalogEditorBuildRunner.StagePackage(report, catalog, _config);
+                Array.Empty<CatalogAsset>()));
         }
 
-        private ContentBuildReport Report(params BundleReportEntry[] bundles) =>
-            new ContentBuildReport { PublishDirectory = _publish, StreamingAssetsDirectory = _inside, Bundles = bundles };
+        private void Stage(Catalog catalog) => CatalogEditorBuildRunner.StagePackage(
+            new ContentBuildReport { AppDirectory = _built, PublishDirectory = _publish }, catalog, _config, _inside);
 
         private EmbeddedCatalogResult OpenAsTheApp()
         {
@@ -87,7 +83,7 @@ namespace PFound.ContentDelivery.Tests
             var opened = OpenAsTheApp();
             Assert.AreEqual("a", opened.Catalog.AllBundles.Single(bundle => bundle.Local).Name, "the other one comes from the server");
             string catalog = opened.FileName;
-            CollectionAssert.AreEquivalent(new[] { "local", catalog, Pointer, Pointer + ".meta" }, FilesIn(_inside));
+            CollectionAssert.AreEquivalent(new[] { "local.bundle", catalog, Pointer, Pointer + ".meta" }, FilesIn(_inside));
             CollectionAssert.AreEquivalent(
                 new[] { "remote", catalog, AssetBundleLayout.RemoteCatalogPointerFileName }, FilesIn(_publish));
         }
@@ -99,53 +95,23 @@ namespace PFound.ContentDelivery.Tests
 
             var opened = OpenAsTheApp();
             CollectionAssert.AreEquivalent(
-                new[] { "local", "remote", opened.FileName, Pointer, Pointer + ".meta" }, FilesIn(_inside));
+                new[] { "local.bundle", "remote.bundle", opened.FileName, Pointer, Pointer + ".meta" }, FilesIn(_inside));
             foreach (var bundle in opened.Catalog.AllBundles)
             {
                 Assert.IsTrue(bundle.Local, bundle.Name + ": there is no server to ask");
-                Assert.AreEqual(new FileInfo(Path.Combine(_inside, bundle.Hash)).Length, bundle.SizeBytes, bundle.Name);
+                Assert.AreEqual(new FileInfo(Path.Combine(_inside, bundle.Hash + ".bundle")).Length, bundle.SizeBytes, bundle.Name);
             }
         }
 
         [Test]
         public void MissingBundle_StopsTheBuild([Values] bool offline)
         {
-            var report = Report(new BundleReportEntry { Name = "a", Hash = "never_written", Local = true });
             _config.OfflineBuild = offline;
 
-            var stop = Assert.Throws<FileNotFoundException>(() => CatalogEditorBuildRunner.StagePackage(
-                report, new Catalog(Array.Empty<CatalogBundle>(), Array.Empty<CatalogAsset>()), _config));
+            var stop = Assert.Throws<FileNotFoundException>(() => Stage(new Catalog(
+                new[] { new CatalogBundle { Name = "a", Hash = "never_written", Local = true } }, Array.Empty<CatalogAsset>())));
             StringAssert.Contains("never_written", stop.Message);
             CollectionAssert.IsSubsetOf(new[] { "bundle_of_before", "catalog_of_before.lzma", Pointer }, FilesIn(_inside), "the last build still opens");
-        }
-
-        [Test]
-        public void ABuild_GoesWhereTheAppReads_AndSaysHowLargeAndHowGenuineItIs()
-        {
-            const string path = "Assets/__pf_cd_staged_text.txt";
-            var group = ScriptableObject.CreateInstance<AssetGroup>();
-            try
-            {
-                File.WriteAllText(path, "content");
-                AssetDatabase.ImportAsset(path);
-                group.BundleName = "pf_cd_staged";
-                group.Distribution = DistributionMode.Remote; // a Local one would go into the real folder of this project
-                group.Entries.Add(new AssetEntry { Asset = AssetDatabase.LoadAssetAtPath<TextAsset>(path), Address = "text" });
-
-                var report = BundleBuildPipeline.Build(new[] { group }, Path.Combine(_root, "build"));
-                Assert.AreEqual(ContentPlatform.GetEmbeddedAssetBundlePath(), report.StreamingAssetsDirectory);
-                CollectionAssert.AreEqual(new[] { report.Bundles.Single().Hash }, FilesIn(report.PublishDirectory));
-
-                var catalog = CatalogJson.Parse(report.CatalogJson);
-                var bundle = catalog.AllBundles.Single();
-                Assert.AreEqual(new FileInfo(Path.Combine(report.PublishDirectory, bundle.Hash)).Length, bundle.SizeBytes, "what a download of it brings");
-                Assert.AreEqual(Catalog.ComputeContentHash(new[] { bundle.Hash }, new XxHash3ContentHasher()), catalog.ContentHash, "what the app compares");
-            }
-            finally
-            {
-                Object.DestroyImmediate(group);
-                AssetDatabase.DeleteAsset(path);
-            }
         }
 
         [Test]

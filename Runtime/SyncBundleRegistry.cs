@@ -9,7 +9,7 @@ namespace PFound.ContentDelivery
     /// The blocking counterpart of <c>LoadedBundleRegistry</c>: loads a bundle and its dependency closure from
     /// disk synchronously (<see cref="AssetBundle.LoadFromFile(string)"/>) and ref-counts each by content hash, so
     /// a bundle shared across addresses loads once and unloads only when its last holder releases it. The loadable
-    /// file for a bundle is located by an injected resolver (cache path for remote, embedded path for local) so the
+    /// file for a bundle is located by an injected resolver (<see cref="BundlePlaces"/> answers for it) so the
     /// registry stays free of platform-path policy. Main-thread only.
     /// </summary>
     public sealed class SyncBundleRegistry

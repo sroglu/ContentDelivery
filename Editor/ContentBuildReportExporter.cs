@@ -32,7 +32,7 @@ namespace PFound.ContentDelivery.Editor
             public int remoteBundleCount;
             public long totalStoredSize;
             public string publishDirectory;
-            public string streamingAssetsDirectory;
+            public string appDirectory;
             public BundleDto[] bundles;
             public DuplicateDto[] duplicateDependencies;
             public DuplicateDto[] unavoidableCopies; // scripts and parts of Unity
@@ -74,7 +74,7 @@ namespace PFound.ContentDelivery.Editor
                 remoteBundleCount = report.RemoteBundleCount,
                 totalStoredSize = total,
                 publishDirectory = report.PublishDirectory,
-                streamingAssetsDirectory = report.StreamingAssetsDirectory,
+                appDirectory = report.AppDirectory,
                 bundles = bundleDtos,
                 duplicateDependencies = dupDtos,
                 unavoidableCopies = copies.Select(c => new DuplicateDto { asset = c.Name, bundles = c.Bundles.ToArray() }).ToArray(),

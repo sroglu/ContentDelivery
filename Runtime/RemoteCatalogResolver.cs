@@ -13,13 +13,15 @@ namespace PFound.ContentDelivery
         public readonly Catalog Catalog;      // null on failure
         public readonly CatalogSource Source; // which branch produced it: Embedded | Cached | Download
         public readonly string Error;         // null on success
+        public readonly BundlePlaces Places;  // where the bundles of the catalog are; null on failure
 
-        public CatalogResolveResult(bool success, Catalog catalog, CatalogSource source, string error)
+        public CatalogResolveResult(bool success, Catalog catalog, CatalogSource source, string error, BundlePlaces places = null)
         {
             Success = success;
             Catalog = catalog;
             Source = source;
             Error = error;
+            Places = places;
         }
     }
 
@@ -53,7 +55,9 @@ namespace PFound.ContentDelivery
                 return new CatalogResolveResult(false, null, acquired.Source, $"{acquired.Problem}; {embedded.Problem}");
 
             if (acquired.Problem != null) Debug.LogWarning($"[ContentDelivery] {acquired.Problem}");
-            return new CatalogResolveResult(true, acquired.Catalog, acquired.Source, null);
+            return new CatalogResolveResult(
+                true, acquired.Catalog, acquired.Source, null,
+                ContentPlatform.PlacesOf(embedded.Catalog, opts.PlatformFolder, opts.CacheDirectory));
         }
 
         /// <summary>

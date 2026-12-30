@@ -19,7 +19,8 @@ namespace PFound.ContentDelivery.Core
         public string UncompressedHash;                  // content hash of the raw bundle (== Hash when uncompressed);
                                                          // the loadable cache file is named by this, so cache stays 1×
         public string[] Dependencies = Array.Empty<string>(); // names of bundles that must load first
-        public bool Local;                               // ships in the build (StreamingAssets) vs pulled from the CDN
+        public bool Local;                               // the app that was built with this catalog has it inside. Whether
+                                                         // the running app has it, only BundlePlaces knows
         public BundleCompression Compression;            // transfer compression applied to the stored object
         public long SizeBytes;                           // length of the STORED object, the bytes a download brings;
                                                          // 0 = not known, a catalog of an earlier build does not say it

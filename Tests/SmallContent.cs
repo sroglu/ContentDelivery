@@ -21,8 +21,6 @@ namespace PFound.ContentDelivery.Tests
     {
         protected const string Folder = "Assets/__pf_cd_small";
 
-        private string[] _insideBefore; // what the project had in StreamingAssets, where the build puts Local bundles
-
         /// <summary>A folder outside of the project, for what is built and for what an app stores.</summary>
         protected string Root { get; private set; }
 
@@ -30,7 +28,6 @@ namespace PFound.ContentDelivery.Tests
         public void MakeFolder()
         {
             Root = Path.Combine(Application.temporaryCachePath, "pf_cd_small_" + Guid.NewGuid().ToString("N"));
-            _insideBefore = InsideTheApp();
             if (!AssetDatabase.IsValidFolder(Folder)) AssetDatabase.CreateFolder("Assets", Path.GetFileName(Folder));
         }
 
@@ -39,14 +36,8 @@ namespace PFound.ContentDelivery.Tests
         {
             AssetDatabase.DeleteAsset(Folder);
             if (Directory.Exists(Root)) Directory.Delete(Root, true);
-            foreach (string path in InsideTheApp().Except(_insideBefore)) FileUtil.DeleteFileOrDirectory(path);
             AssetDatabase.Refresh();
         }
-
-        private static string[] InsideTheApp() => Directory.GetFileSystemEntries(Application.dataPath, "StreamingAssets*")
-            .Concat(Directory.Exists(Application.streamingAssetsPath)
-                ? Directory.GetFileSystemEntries(Application.streamingAssetsPath, "*", SearchOption.AllDirectories)
-                : Array.Empty<string>()).ToArray();
 
         // ----- making files -----
 
@@ -173,21 +164,26 @@ namespace PFound.ContentDelivery.Tests
         // ----- opening -----
 
         /// <summary>
-        /// An app that starts and knows the catalog of this build. Its Local bundles lie in one folder, and another one is the
-        /// server; without a value they are the folders of the build. Without a cache it starts for the first time.
+        /// An app that starts and knows the catalog of this build. What it has inside is from the build that it was installed
+        /// with, and a folder is the server; without a value both are from this build. Without a cache it starts for the first
+        /// time.
         /// </summary>
-        protected RemoteBundleAssetSource App(ContentBuildReport report, string inside = null, string server = null, string cache = null) => new RemoteBundleAssetSource(
-            CatalogJson.Parse(report.CatalogJson), new UnityWebRequestTransport(), cache ?? Path.Combine(Root, "cache", Guid.NewGuid().ToString("N")),
-            new Uri(server ?? report.PublishDirectory).AbsoluteUri, localBaseUrl: new Uri(inside ?? report.StreamingAssetsDirectory).AbsoluteUri);
+        protected RemoteBundleAssetSource App(
+            ContentBuildReport report, (Catalog Catalog, string Folder)? installed = null, string server = null, string cache = null)
+        {
+            var (inside, folder) = installed ?? (CatalogJson.Parse(report.CatalogJson), report.AppDirectory);
+            var places = new BundlePlaces(inside, folder, cache ?? Path.Combine(Root, "cache", Guid.NewGuid().ToString("N")));
+            return new RemoteBundleAssetSource(
+                CatalogJson.Parse(report.CatalogJson), new UnityWebRequestTransport(), places, new Uri(server ?? report.PublishDirectory).AbsoluteUri);
+        }
 
-        /// <summary>The files as an app of this build carries them, kept while the next build writes its own.</summary>
-        protected string Installed(ContentBuildReport report)
+        /// <summary>What an app of this build has inside, kept while the next build writes its own.</summary>
+        protected (Catalog Catalog, string Folder) Installed(ContentBuildReport report)
         {
             string app = Path.Combine(Root, "app", Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(app);
-            foreach (var bundle in report.Bundles.Where(b => b.Local))
-                File.Copy(Path.Combine(report.StreamingAssetsDirectory, bundle.Hash), Path.Combine(app, bundle.Hash));
-            return app;
+            foreach (string file in Directory.GetFiles(report.AppDirectory)) File.Copy(file, Path.Combine(app, Path.GetFileName(file)));
+            return (CatalogJson.Parse(report.CatalogJson), app);
         }
     }
 

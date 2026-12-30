@@ -11,7 +11,7 @@ namespace PFound.ContentDelivery.Editor
     /// <summary>
     /// One-click Build / Clear for the app-driven content package, driven by a <see cref="CatalogEditorConfig"/>.
     /// It reuses the existing <see cref="BundleBuildPipeline"/> (SBP) for the heavy build, then stages the package inside
-    /// of the app (<see cref="ContentPlatform.GetEmbeddedAssetBundlePath"/>) that the runtime reads: the build-embedded
+    /// of the app (<see cref="ContentPlatform.GetEmbeddedAssetBundlePath"/>) that the runtime reads: the Local
     /// bundles, the catalog under the config's file name, and the embedded-catalog pointer file
     /// (<see cref="AssetBundleLayout.EmbeddedCatalogPointerFileName"/>).
     /// The <see cref="CatalogEditorConfig.OfflineBuild"/> switch makes every bundle Local (so it is directly
@@ -85,7 +85,7 @@ namespace PFound.ContentDelivery.Editor
                 appVersion: config.AppVersion(), buildNumber: config.CatalogBuildNumber,
                 platform: config.PlatformFolder(), mode: config.ModeToken());
 
-            StagePackage(report, catalog, config);
+            StagePackage(report, catalog, config, ContentPlatform.GetEmbeddedAssetBundlePath(config.PlatformFolder()));
 
             AssetDatabase.Refresh();
             string mode = config.Mode == BuildMode.Production ? "prod" : "dev";
@@ -130,16 +130,13 @@ namespace PFound.ContentDelivery.Editor
         // ----- staging -----
 
         /// <summary>
-        /// Makes the folder in which the pipeline has put the Local bundles the package inside of the app: the bundles of
+        /// Makes <paramref name="embeddedDir"/> the package inside of the app: the bundles of
         /// this build that ship, the single binary .lzma catalog, its pointer, and nothing else. Online, the same catalog
-        /// also goes into the publish/CDN dir. A bundle that ships and is not there stops the build, before anything of the
-        /// last one is deleted: otherwise only the app would miss it.
+        /// also goes into the publish/CDN dir. A bundle that ships and was not built stops this, before anything of the
+        /// last package is deleted: otherwise only the app would miss it.
         /// </summary>
-        internal static void StagePackage(ContentBuildReport report, Catalog catalog, CatalogEditorConfig config)
+        internal static void StagePackage(ContentBuildReport report, Catalog catalog, CatalogEditorConfig config, string embeddedDir)
         {
-            string embeddedDir = report.StreamingAssetsDirectory;
-            Directory.CreateDirectory(embeddedDir);
-
             // ONE catalog file, produced HERE — the single catalog-file producer for the whole pipeline. PFound binary
             // form, LZMA-compressed, named with its content hash last: catalog_<gameId>_v<ver>_b<build>_<dev|prod>_<hash>.lzma.
             // The SAME bytes go to the embedded package AND (online) the publish/CDN dir, so no .json catalog exists
@@ -147,19 +144,22 @@ namespace PFound.ContentDelivery.Editor
             byte[] stored = CompressionCodecs.Default.Compress(CatalogBinary.Write(catalog));
             string catalogFileName = config.CatalogFileName(new XxHash3ContentHasher().Compute(stored));
 
-            var package = new HashSet<string> { catalogFileName, AssetBundleLayout.EmbeddedCatalogPointerFileName };
-            foreach (var entry in report.Bundles)
+            var shipped = new List<string>();
+            foreach (var bundle in catalog.AllBundles)
             {
-                if (!entry.Local) continue; // offline there is none like that
+                if (!bundle.Local) continue;
 
-                string inside = Path.Combine(embeddedDir, entry.Hash);
-                if (!File.Exists(inside)) throw new FileNotFoundException($"The Local bundle '{entry.Name}' is not inside of the app: '{inside}'.", inside);
-                package.Add(entry.Hash);
+                string file = AssetBundleLayout.NameInTheApp(bundle), built = Path.Combine(report.AppDirectory, file);
+                if (!File.Exists(built)) throw new FileNotFoundException($"The build has no file of the Local bundle '{bundle.Name}': '{built}'.", built);
+                shipped.Add(file);
             }
 
             // Bundles and catalogs are named after their content, so a build does not overwrite the files of the one before.
             // Left here, all of them would be shipped with the app, for nobody.
-            FolderSweep.KeepOnly(embeddedDir, package);
+            Directory.CreateDirectory(embeddedDir);
+            FolderSweep.KeepOnly(embeddedDir, new HashSet<string>(shipped) { catalogFileName, AssetBundleLayout.EmbeddedCatalogPointerFileName });
+            foreach (string file in shipped)
+                File.Copy(Path.Combine(report.AppDirectory, file), Path.Combine(embeddedDir, file), overwrite: true);
 
             // The catalog + a bare-name pointer the embedded reader consumes.
             File.WriteAllBytes(Path.Combine(embeddedDir, catalogFileName), stored);

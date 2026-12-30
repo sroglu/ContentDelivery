@@ -179,11 +179,6 @@ namespace PFound.ContentDelivery.Tests
                 source.Release("tree");
                 source.Release("boat");
             }
-
-            string shared = report.Bundles.Single(b => b.Name == "shared_local").Hash;
-            var inPlace = AssetBundle.LoadFromFile(Path.Combine(report.StreamingAssetsDirectory, shared));
-            Assert.IsTrue(inPlace, "the app opens a Local bundle where it lies, without a copy");
-            inPlace.Unload(true);
         });
 
         [Test]

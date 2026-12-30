@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -9,7 +8,7 @@ namespace PFound.ContentDelivery.Core
     /// <summary>Outcome of a <see cref="CatalogContentDownloader"/> run.</summary>
     public readonly struct CatalogContentResult
     {
-        /// <summary>Bundles the run decided to fetch (absent + remote); 0 means the queue was empty.</summary>
+        /// <summary>Bundles the run decided to fetch (the missing ones); 0 means the queue was empty.</summary>
         public readonly int Requested;
         public readonly int Succeeded;
         public readonly int Failed;
@@ -50,24 +49,30 @@ namespace PFound.ContentDelivery.Core
         private readonly DownloadSchedulerOptions _schedulerOptions;
 
         /// <param name="transport">HTTP fetch boundary.</param>
-        /// <param name="cacheDirectory">Disk cache for provisioned (decompressed, loadable) bundles.</param>
+        /// <param name="places">Where the bundles are, and where the downloads go.</param>
         /// <param name="remoteConfig">Origin/platform/catalog coordinates; supplies the bundle download URL.</param>
         /// <param name="hasher">Content hasher; MUST match the one the catalog was built with.</param>
         /// <param name="schedulerOptions">Concurrency/retry tuning; null = the scheduler defaults.</param>
         /// <param name="diskSpace">Says how much room there is; null = .NET is asked, which has no answer on a tablet.</param>
         public CatalogContentDownloader(
-            IDownloadTransport transport, string cacheDirectory, RemoteContentConfig remoteConfig,
+            IDownloadTransport transport, BundlePlaces places, RemoteContentConfig remoteConfig,
             IContentHasher hasher, DownloadSchedulerOptions schedulerOptions = null, IDiskSpace diskSpace = null)
         {
             if (transport == null) throw new ArgumentNullException(nameof(transport));
             if (hasher == null) throw new ArgumentNullException(nameof(hasher));
             _provisioner = new BundleProvisioner(
-                transport, cacheDirectory, remoteConfig.ResolveContentUrl(), localBaseUrl: null, hasher: hasher, diskSpace: diskSpace);
+                transport, places, remoteConfig.ResolveContentUrl(), hasher: hasher, diskSpace: diskSpace);
             _schedulerOptions = schedulerOptions;
         }
 
+        /// <summary>For an app without content inside: every bundle is a download and goes into <paramref name="cacheDirectory"/>.</summary>
+        public CatalogContentDownloader(
+            IDownloadTransport transport, string cacheDirectory, RemoteContentConfig remoteConfig,
+            IContentHasher hasher, DownloadSchedulerOptions schedulerOptions = null, IDiskSpace diskSpace = null)
+            : this(transport, new BundlePlaces(cacheDirectory), remoteConfig, hasher, schedulerOptions, diskSpace) { }
+
         /// <summary>
-        /// Provisions every remote bundle the catalog needs that is not already cached, in pack-grouped then
+        /// Provisions every bundle of the catalog that is missing (<see cref="BundlePlaces"/>), in pack-grouped then
         /// standalone order, deduplicated. <paramref name="progress"/> is pushed the aggregate of the run as bytes arrive.
         /// </summary>
         public async Task<CatalogContentResult> DownloadCatalogContentAsync(
@@ -90,8 +95,8 @@ namespace PFound.ContentDelivery.Core
 
         /// <summary>
         /// The deduplicated, pack-grouped list of bundles to fetch: for each pack whose closure has any missing
-        /// member, all of that closure's missing remote bundles; then the missing remote bundles owned by no pack.
-        /// Local (embedded) bundles and already-cached bundles are excluded. Pure — the network-free half.
+        /// member, all of that closure's missing bundles; then the missing bundles owned by no pack. What the app has
+        /// inside and what is already downloaded is excluded. Pure — the network-free half.
         /// </summary>
         public List<CatalogBundle> BuildDownloadQueue(Catalog catalog)
         {
@@ -109,7 +114,7 @@ namespace PFound.ContentDelivery.Core
 
                 bool anyMissing = false;
                 for (int i = 0; i < closure.Count; i++)
-                    if (NeedsDownload(closure[i])) { anyMissing = true; break; }
+                    if (_provisioner.Places.IsMissing(closure[i])) { anyMissing = true; break; }
                 if (!anyMissing) continue;
 
                 for (int i = 0; i < closure.Count; i++)
@@ -120,7 +125,7 @@ namespace PFound.ContentDelivery.Core
             foreach (var bundle in catalog.AllBundles)
             {
                 if (inSomePack.Contains(bundle.Name)) continue;
-                if (!NeedsDownload(bundle)) continue;
+                if (!_provisioner.Places.IsMissing(bundle)) continue;
                 var closure = catalog.GetBundleClosure(bundle.Name);
                 for (int i = 0; i < closure.Count; i++)
                     TryEnqueue(closure[i], queue, enqueued);
@@ -129,13 +134,9 @@ namespace PFound.ContentDelivery.Core
             return queue;
         }
 
-        // A bundle needs downloading only when it is remote (not build-embedded) and its loadable cache file is absent.
-        private bool NeedsDownload(CatalogBundle bundle) =>
-            !bundle.Local && !File.Exists(_provisioner.GetCachePath(bundle));
-
         private void TryEnqueue(CatalogBundle bundle, List<CatalogBundle> queue, HashSet<string> enqueued)
         {
-            if (!NeedsDownload(bundle)) return;
+            if (!_provisioner.Places.IsMissing(bundle)) return;
             if (!enqueued.Add(bundle.Name)) return;
             queue.Add(bundle);
         }

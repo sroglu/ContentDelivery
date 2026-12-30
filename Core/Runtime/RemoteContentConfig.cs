@@ -27,9 +27,11 @@ namespace PFound.ContentDelivery.Core
             CatalogFileName = catalogFileName;
         }
 
-        /// <summary>The remote folder these bundles + catalog live in: <c>{OriginUrl}/AssetBundles/{PlatformFolder}</c>.</summary>
-        public string ResolveContentUrl() =>
-            AssetBundleLayout.CombineUrl(AssetBundleLayout.CombineUrl(OriginUrl, AssetBundleLayout.AssetBundlesFolder), PlatformFolder);
+        /// <summary>The remote folder these bundles + catalog live in: <c>{OriginUrl}/AssetBundles/{PlatformFolder}</c>. Empty
+        /// when there is no server (<see cref="IsOffline"/>), the rest alone is no address.</summary>
+        public string ResolveContentUrl() => IsOffline
+            ? string.Empty
+            : AssetBundleLayout.CombineUrl(AssetBundleLayout.CombineUrl(OriginUrl, AssetBundleLayout.AssetBundlesFolder), PlatformFolder);
 
         /// <summary>The full URL of the catalog file itself, under <see cref="ResolveContentUrl"/>.</summary>
         public string GetCatalogUrl() =>

@@ -161,7 +161,7 @@ namespace PFound.ContentDelivery.Tests
         public IEnumerator AppInTheStore_TakesTheNextReleaseOfTheServer_AndItsOwnContentNeedsNoServer() => UniTask.ToCoroutine(async () =>
         {
             var first = Build(BundleCompression.Lzma, Start_Seaside_Village_Cards());
-            string app = Installed(first);
+            var app = Installed(first);
             Assert.AreEqual("bark*1", await PaintOf(App(first, app, server: Path.Combine(Root, "no_server")), "tree"));
 
             // Only what the groups of the server share changes, and there is no new app.
@@ -198,12 +198,13 @@ namespace PFound.ContentDelivery.Tests
             {
                 var report = CatalogEditorBuildRunner.Build(config, Start_Seaside_Village_Cards());
                 var catalog = (await EmbeddedCatalogReader.TryReadEmbeddedCatalogAsync()).Catalog;
-                string server = isOffline ? Path.Combine(Root, "no_server") : report.PublishDirectory;
-                var source = new RemoteBundleAssetSource(catalog, new UnityWebRequestTransport(), Path.Combine(Root, "cache_of_app_build" + isOffline),
-                    new Uri(server).AbsoluteUri, localBaseUrl: new Uri(ContentPlatform.GetEmbeddedAssetBundlePath()).AbsoluteUri);
+                string downloads = Path.Combine(Root, "downloads_of_app_build" + isOffline);
+                var source = await ContentDeliveryBootstrap.InitializeAsync(
+                    isOffline ? "" : new Uri(report.PublishDirectory).AbsoluteUri, cacheDirectory: downloads);
                 Assert.AreEqual("bark*1", await PaintOf(source, "tree"));
                 Assert.AreEqual("bark*1 sail*1 rope*1", await PaintOf(source, "boat"));
                 Assert.AreEqual("sail*1 rope*1", await PaintOf(source, "hut"));
+                Assert.AreEqual(!isOffline, Directory.Exists(downloads), "an app with everything inside writes nothing");
 
                 // The same bundles for both, so an app without a server can have the files of one with a server.
                 Assert.AreEqual("cards, seaside, shared, shared_local, start, village", Names(report.Layout));

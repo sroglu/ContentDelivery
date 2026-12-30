@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
-using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -154,18 +153,16 @@ namespace PFound.ContentDelivery.Core
         {
             long bytes = 0;
             foreach (var bundle in bundles)
-                if (IsMissing(bundle)) bytes += bundle.SizeBytes;
+                if (_provisioner.Places.IsMissing(bundle)) bytes += bundle.SizeBytes;
             return bytes;
         }
-
-        private bool IsMissing(CatalogBundle bundle) => !File.Exists(_provisioner.GetCachePath(bundle));
 
         // Takes one bundle after the other until none is left.
         private async Task WorkAsync(Run run, Exception noRoom, CancellationToken cancellationToken)
         {
             while (!cancellationToken.IsCancellationRequested && run.TryTakeNext(out Item item))
             {
-                if (noRoom != null && IsMissing(item.Bundle))
+                if (noRoom != null && _provisioner.Places.IsMissing(item.Bundle))
                 {
                     run.HasFailed(item, noRoom);
                     continue;
@@ -257,16 +254,16 @@ namespace PFound.ContentDelivery.Core
             }
         }
 
-        // Corrupt bytes (hash mismatch / decompress failure) are integrity failures; out-of-disk is fatal;
+        // Corrupt bytes (hash mismatch / decompress failure) are integrity failures; no room and no server is fatal;
         // everything else (timeout, reset, 5xx, stall) is transient. RetryCountExceededException is unwrapped to
         // its underlying cause so a provisioner that already gave up on a corrupt download is still classified right.
         private static FailureKind Classify(Exception e)
         {
             switch (Unwrap(e))
             {
-                case NotEnoughDiskCapacityException _: return FailureKind.Fatal;
                 case HashMismatchException _:          return FailureKind.Integrity;
                 case DecompressionFailedException _:   return FailureKind.Integrity;
+                case ContentDeliveryException known when !known.Retryable: return FailureKind.Fatal;
                 default:                               return FailureKind.Transient;
             }
         }

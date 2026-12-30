@@ -14,8 +14,8 @@ using PFound.ContentDelivery.Core;
 namespace PFound.ContentDelivery.Tests
 {
     /// <summary>
-    /// The folder inside of the app has one definition. As a path the build fills it and the catalog is read from it, as a
-    /// URL it is where Local bundles come from. When the two disagree, only a device shows it.
+    /// The folder inside of the app has one definition: the build fills it, the catalog is read from it, and the bundles are
+    /// opened in it. The server is asked for what the app does not have there.
     /// </summary>
     public sealed class EmbeddedFolderTests
     {
@@ -38,12 +38,8 @@ namespace PFound.ContentDelivery.Tests
         }
 
         [Test]
-        public void PathAndUrl_AreTheSameFolder()
-        {
-            string path = ContentPlatform.GetEmbeddedAssetBundlePath("Android");
-            Assert.AreEqual(Path.Combine(Application.streamingAssetsPath, "PFoundContent", "AssetBundles", "Android"), path);
-            Assert.AreEqual(Path.GetFullPath(path), new Uri(ContentPlatform.GetEmbeddedAssetBundleUrl("Android")).LocalPath);
-        }
+        public void TheFolder_LiesInStreamingAssets_OneForEachPlatform() => Assert.AreEqual(
+            Path.Combine(Application.streamingAssetsPath, "PFoundContent", "AssetBundles", "Android"), ContentPlatform.GetEmbeddedAssetBundlePath("Android"));
 
         /// <summary>Has its bundles in every folder, and remembers where it was asked for them.</summary>
         private sealed class EveryFolderServer : IDownloadTransport
@@ -73,22 +69,7 @@ namespace PFound.ContentDelivery.Tests
         }
 
         [UnityTest]
-        public IEnumerator LocalBundle_ComesFromThatFolder_WhenNobodyNamesAnother() => UniTask.ToCoroutine(async () =>
-        {
-            var server = new EveryFolderServer();
-            string hash = server.Put("shipped with the app");
-            var catalog = new Catalog(
-                new[] { new CatalogBundle { Name = "shipped", Hash = hash, Local = true } },
-                new[] { new CatalogAsset { Address = "hero", Bundle = "shipped", AssetName = "hero", Phase = (int)AssetPhase.Essential } });
-
-            var source = new RemoteBundleAssetSource(catalog, server, _cache, baseUrl: "https://nobody.invalid");
-            await source.PreloadPhasesSequentialAsync(AssetPhase.Essential);
-
-            CollectionAssert.AreEqual(new[] { ContentPlatform.GetEmbeddedAssetBundleUrl() + "/" + hash }, server.Asked);
-        });
-
-        [UnityTest]
-        public IEnumerator StartOfAnApp_AsksForEveryBundleWhereTheBuildHasPutIt() => UniTask.ToCoroutine(async () =>
+        public IEnumerator StartOfAnApp_AsksTheServerOnlyForWhatTheAppDoesNotHave() => UniTask.ToCoroutine(async () =>
         {
             var server = new EveryFolderServer();
             string shipped = server.Put("shipped with the app"), published = server.Put("published on the server");
@@ -117,9 +98,8 @@ namespace PFound.ContentDelivery.Tests
             server.Asked.Clear(); // the pointer, which is not there
             await start.Source.PreloadPhasesSequentialAsync(AssetPhase.Essential);
 
-            CollectionAssert.AreEqual(
-                new[] { new Uri(inside).AbsoluteUri + "/" + shipped, "https://nobody.invalid/AssetBundles/Android/" + published },
-                server.Asked);
+            CollectionAssert.AreEqual(new[] { "https://nobody.invalid/AssetBundles/Android/" + published }, server.Asked);
+            CollectionAssert.AreEqual(new[] { Path.Combine(_cache, published) }, Directory.GetFiles(_cache), "the shipped one is not copied");
         });
     }
 }

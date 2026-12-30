@@ -9,7 +9,8 @@ using PFound.Compression;
 namespace PFound.ContentDelivery.Core
 {
     /// <summary>
-    /// Turns a catalog bundle into a verified, ready-to-load local file. Content-addressed: the bundle's
+    /// Turns a catalog bundle into a verified, ready-to-load local file: the one inside of the app, a download that is there, or
+    /// a new download (<see cref="BundlePlaces"/>). Content-addressed: the bundle's
     /// <see cref="CatalogBundle.Hash"/> is the remote object name (download + verify target), and the cache file is
     /// named by <see cref="CatalogBundle.UncompressedHash"/> — so the cache holds the RAW bundle exactly once (1×),
     /// even for compressed content: the compressed blob is verified and decompressed in-flight, never persisted.
@@ -25,9 +26,7 @@ namespace PFound.ContentDelivery.Core
 
         private readonly IDownloadTransport _transport;
         private readonly IContentHasher _hasher;
-        private readonly string _cacheDirectory;
         private readonly string _baseUrl;
-        private readonly string _localBaseUrl;
         private readonly int _maxAttempts;
         private readonly IDiskSpace _diskSpace;
         // Bounds how many bundles are checked and unpacked at once (CPU-bound + holds a working buffer each) — a
@@ -38,33 +37,38 @@ namespace PFound.ContentDelivery.Core
         // cache.
         private static readonly ConcurrentDictionary<string, Task<Task>> s_turns = new ConcurrentDictionary<string, Task<Task>>();
 
-        /// <param name="baseUrl">Origin for Remote (CDN) bundles.</param>
-        /// <param name="localBaseUrl">
-        /// Origin for <c>Local</c> (build-shipped) bundles — the content folder inside of the app as a fetchable
-        /// URL. Null falls back to <paramref name="baseUrl"/>, so a remote-only catalog needs only the one origin.
-        /// </param>
+        /// <param name="places">Where the bundles are, and where the downloads go.</param>
+        /// <param name="baseUrl">The folder of the bundles on the server; empty = there is no server.</param>
         /// <param name="hasher">Content hasher; null = SHA-256. MUST match the hasher the catalog was built with.</param>
         /// <param name="diskSpace">Says how much room there is; null = .NET is asked, which has no answer on a tablet.</param>
         public BundleProvisioner(
-            IDownloadTransport transport, string cacheDirectory, string baseUrl, string localBaseUrl = null,
+            IDownloadTransport transport, BundlePlaces places, string baseUrl,
             int maxAttempts = 3, IContentHasher hasher = null, IDiskSpace diskSpace = null)
         {
             if (maxAttempts < 1) throw new ArgumentOutOfRangeException(nameof(maxAttempts));
+            Places = places ?? throw new ArgumentNullException(nameof(places));
             _transport = transport;
             _hasher = hasher ?? new Sha256ContentHasher();
-            _cacheDirectory = cacheDirectory;
             _baseUrl = baseUrl;
-            _localBaseUrl = localBaseUrl;
             _maxAttempts = maxAttempts;
             _diskSpace = diskSpace ?? new DriveDiskSpace();
         }
 
-        /// <summary>The cache path of the ready-to-load (raw) bundle, named by its uncompressed content hash.</summary>
-        public string GetCachePath(CatalogBundle bundle) =>
-            Path.Combine(_cacheDirectory, string.IsNullOrEmpty(bundle.UncompressedHash) ? bundle.Hash : bundle.UncompressedHash);
+        /// <summary>For an app without content inside: every bundle is a download and goes into <paramref name="cacheDirectory"/>.</summary>
+        public BundleProvisioner(
+            IDownloadTransport transport, string cacheDirectory, string baseUrl,
+            int maxAttempts = 3, IContentHasher hasher = null, IDiskSpace diskSpace = null)
+            : this(transport, new BundlePlaces(cacheDirectory), baseUrl, maxAttempts, hasher, diskSpace) { }
+
+        /// <summary>Where the bundles are.</summary>
+        public BundlePlaces Places { get; }
+
+        /// <summary>The file that a download of the bundle makes, named by its uncompressed content hash.</summary>
+        public string GetCachePath(CatalogBundle bundle) => Places.PathOfDownload(bundle);
 
         /// <summary>
-        /// Ensures a verified, ready-to-load local copy of <paramref name="bundle"/> and returns its path. A present
+        /// Ensures a verified, ready-to-load local file of <paramref name="bundle"/> and returns its path. What lies inside of the
+        /// app is opened there, it is never copied. A present
         /// cache file (named by the uncompressed hash) is trusted without re-hashing. On a miss, downloads the stored
         /// object with retry, verifies it against <see cref="CatalogBundle.Hash"/>, then materializes the RAW bundle:
         /// uncompressed content goes straight into a file and is checked there, so it is never in memory as a whole;
@@ -75,7 +79,7 @@ namespace PFound.ContentDelivery.Core
         /// <para>
         /// However it ends, nothing half is left behind. A device without room is a
         /// <see cref="NotEnoughDiskCapacityException"/>: before the download when the size of the bundle is known, otherwise
-        /// as soon as the device is full. It is not tried again.
+        /// as soon as the device is full. It is not tried again. Neither is a missing bundle of an app without a server.
         /// </para>
         /// </summary>
         public Task<string> EnsureBundleAsync(CatalogBundle bundle, CancellationToken cancellationToken = default) =>
@@ -87,9 +91,11 @@ namespace PFound.ContentDelivery.Core
         /// </param>
         public async Task<string> EnsureBundleAsync(CatalogBundle bundle, IProgress<long> received, CancellationToken cancellationToken)
         {
-            string loadable = GetCachePath(bundle);
             // Atomic writes mean a present file is complete; trust the content-addressed name (no per-launch re-hash).
-            if (File.Exists(loadable)) return loadable;
+            if (Places.Find(bundle, out string loadable) != BundlePlace.Missing) return loadable;
+            if (AssetBundleLayout.IsOfflineBaseUrl(_baseUrl))
+                throw new ContentDeliveryException(
+                    "The bundle '" + bundle.Name + "' lies neither in the app nor among its downloads, and there is no server address.");
 
             await InTurnAsync(loadable, isDownload: true, async () =>
             {
@@ -128,9 +134,7 @@ namespace PFound.ContentDelivery.Core
         private async Task DownloadAsync(
             CatalogBundle bundle, string loadablePath, IProgress<long> received, CancellationToken cancellationToken)
         {
-            // Local content ships in the build (StreamingAssets origin); remote content comes from the CDN.
-            string origin = bundle.Local && !string.IsNullOrEmpty(_localBaseUrl) ? _localBaseUrl : _baseUrl;
-            string url = AssetBundleLayout.CombineUrl(origin, bundle.Hash);
+            string url = AssetBundleLayout.CombineUrl(_baseUrl, AssetBundleLayout.NameOnServer(bundle));
             UnfinishedFile.Delete(loadablePath); // of a run that was cut off: it is never used, and it takes room
             Exception last = null;
             for (int attempt = 1; attempt <= _maxAttempts; attempt++)
@@ -140,7 +144,7 @@ namespace PFound.ContentDelivery.Core
                 {
                     var noRoom = FindLackOfRoom(bundle.SizeBytes, "The bundle '" + bundle.Name + "'");
                     if (noRoom != null) throw noRoom;
-                    Directory.CreateDirectory(_cacheDirectory);
+                    Directory.CreateDirectory(Places.DownloadsFolder);
                     if (bundle.Compression == BundleCompression.None)
                         await FetchPlainAsync(bundle, url, loadablePath, received, cancellationToken);
                     else
@@ -200,7 +204,7 @@ namespace PFound.ContentDelivery.Core
             if (received != null) received.Report(stored.Length);
 
             // The room is asked here, because Android only answers the caller's thread.
-            if (!_diskSpace.TryGetFree(_cacheDirectory, out long free)) free = long.MaxValue;
+            if (!_diskSpace.TryGetFree(Places.DownloadsFolder, out long free)) free = long.MaxValue;
             await StoreBesideCallerAsync(() =>
             {
                 if (!_hasher.Verify(stored, bundle.Hash)) throw new HashMismatchException(bundle.Name);
@@ -228,7 +232,8 @@ namespace PFound.ContentDelivery.Core
             }
         }
 
-        // An app can fill the folder by itself, with what it has inside. Then the file that is there is good, and it may be open.
+        // On a computer two programs can have the same folder: the editor and the app, or the app twice. When the other one was
+        // faster, its file is good, and it may be open.
         private static void Finish(string loadablePath)
         {
             if (!File.Exists(loadablePath)) UnfinishedFile.Finish(loadablePath);
@@ -239,7 +244,7 @@ namespace PFound.ContentDelivery.Core
         /// and when the size (0) or the free room is not known.
         /// </summary>
         internal Exception FindLackOfRoom(long needed, string what) =>
-            needed > 0 && _diskSpace.TryGetFree(_cacheDirectory, out long free) && free < needed ? LackOfRoom(what, needed, free) : null;
+            needed > 0 && _diskSpace.TryGetFree(Places.DownloadsFolder, out long free) && free < needed ? LackOfRoom(what, needed, free) : null;
 
         private static Exception LackOfRoom(string what, long needed, long free) =>
             new NotEnoughDiskCapacityException(what + " needs " + needed + " bytes, and only " + free + " are free.");
@@ -248,26 +253,20 @@ namespace PFound.ContentDelivery.Core
         /// For a bundle whose file cannot be opened. A file with other bytes than its name says is deleted, so that the next
         /// <see cref="EnsureBundleAsync"/> fetches it again. So is one that cannot be read, unless only the app has too many
         /// files open. One with the right bytes stays: a download would bring the same ones, and without internet none at all.
-        /// The files of a cache that is itself the place the bundles come from stay too, they are no downloads. An app without
-        /// a server opens the bundles inside of it like that.
+        /// Nothing inside of the app is ever deleted.
         /// </summary>
         /// <returns>Whether the next request can work, and a sentence for the error: what became of the file.</returns>
         public async Task<(bool Retryable, string Why)> DeleteDamagedAsync(CatalogBundle bundle)
         {
-            if (IsTheCache(_localBaseUrl) || IsTheCache(_baseUrl)) return (false, "The file belongs to the app and stays.");
+            if (Places.IsInTheApp(bundle))
+                return (false, "It lies inside of the app, where nothing is deleted. The app itself is damaged: it has to be installed again, " +
+                               "or its content has to be built again.");
             string path = GetCachePath(bundle);
             (bool, string) end = default;
             await InTurnAsync(path, isDownload: false,
                 () => RunBesideCaller(() => end = DeleteWhenDamaged(path), CancellationToken.None), CancellationToken.None);
             return end;
         }
-
-        private bool IsTheCache(string origin) =>
-            Uri.TryCreate(origin, UriKind.Absolute, out var url) && url.IsFile &&
-            string.Equals(FullPath(url.LocalPath), FullPath(_cacheDirectory), StringComparison.Ordinal);
-
-        private static string FullPath(string folder) =>
-            Path.GetFullPath(folder).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
 
         // What cannot be read is of no use, and nothing else would ever take it away. When it was only for a moment, that costs
         // one more download.

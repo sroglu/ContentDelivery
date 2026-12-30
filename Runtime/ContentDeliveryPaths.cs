@@ -13,8 +13,8 @@ namespace PFound.ContentDelivery
         /// <summary>The name of both folders.</summary>
         public const string ContentFolderName = "PFoundContent";
 
-        /// <summary>The folder in StreamingAssets, with the content of every platform. The folder of one platform, as a path
-        /// and as a URL, is <see cref="ContentPlatform.GetEmbeddedAssetBundlePath"/>.</summary>
+        /// <summary>The folder in StreamingAssets, with the content of every platform. The folder of one platform is
+        /// <see cref="ContentPlatform.GetEmbeddedAssetBundlePath"/>.</summary>
         public static string StreamingAssetsContentDirectory =>
             Path.Combine(Application.streamingAssetsPath, ContentFolderName);
 
