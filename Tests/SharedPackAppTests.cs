@@ -260,6 +260,40 @@ namespace PFound.ContentDelivery.Tests
             }
         }
 
+        // All of them build into the same folder, and all that lies in publish/ is uploaded.
+        [Test]
+        public void EachBuild_PublishesItselfAndNothingOfTheOneBefore()
+        {
+            var config = MakeConfig("config_of_three_builds", isOffline: false);
+            using (PutContentOfTheGameAside())
+            {
+                AssertPublishes("first", Start_Seaside_Village_Cards());
+                AssertPublishes("second", LocalGroup("start", "tree.prefab"), Group("village", "hut.prefab"));
+                config.OfflineBuild = true;
+                AssertPublishes("offline", Start_Seaside_Village_Cards());
+            }
+
+            void AssertPublishes(string build, params AssetGroup[] groups)
+            {
+                var report = CatalogEditorBuildRunner.Build(config, groups);
+                string server = Path.Combine(Root, "server_of_the_" + build);
+                Directory.CreateDirectory(server);
+                CdnUpload.UploadPublishDirectoryAsync(new DirectoryUploader(server), report.PublishDirectory).GetAwaiter().GetResult();
+                foreach (string folder in new[] { report.PublishDirectory, server })
+                {
+                    string[] files = Directory.GetFiles(folder).Select(Path.GetFileName).ToArray();
+                    if (config.OfflineBuild)
+                    {
+                        CollectionAssert.IsEmpty(files, build);
+                        continue;
+                    }
+                    CollectionAssert.AreEquivalent(report.Bundles.Select(b => b.Hash), files.Where(AssetBundleLayout.IsShippableBundle), build);
+                    string inside = File.ReadAllText(Path.Combine(ContentPlatform.GetEmbeddedAssetBundlePath(), AssetBundleLayout.EmbeddedCatalogPointerFileName));
+                    Assert.AreEqual(inside, files.Single(f => f.EndsWith(".lzma")), build);
+                }
+            }
+        }
+
         // ----- files of special kinds -----
 
         [UnityTest]
