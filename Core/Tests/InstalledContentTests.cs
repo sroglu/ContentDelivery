@@ -7,6 +7,7 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using PFound.Compression;
+using static PFound.ContentDelivery.Core.Tests.Program;
 
 namespace PFound.ContentDelivery.Core.Tests
 {
@@ -115,6 +116,15 @@ namespace PFound.ContentDelivery.Core.Tests
                 if (MomentsLeft != NeverEnds && MomentsLeft-- <= 0) throw new AppEnded();
             }
 
+            /// <summary>Does something in an app that ends after so many moments, if it is not done before.</summary>
+            public void EndAfter(int moments, Action act)
+            {
+                MomentsLeft = moments;
+                try { act(); }
+                catch (AppEnded) { }
+                MomentsLeft = NeverEnds;
+            }
+
             public bool TryRead(string file, out byte[] bytes) => Stored.TryGetValue(file, out bytes);
 
             public bool TryGetSize(string file, out long bytes)
@@ -133,6 +143,12 @@ namespace PFound.ContentDelivery.Core.Tests
             }
 
             public IReadOnlyList<string> Files() => new List<string>(Stored.Keys);
+
+            public void PutBack(IReadOnlyDictionary<string, byte[]> files)
+            {
+                Stored.Clear();
+                foreach (var file in files) Stored.Add(file.Key, file.Value);
+            }
 
             public bool TryWriteUnfinished(string file, byte[] bytes)
             {
@@ -430,21 +446,13 @@ namespace PFound.ContentDelivery.Core.Tests
                 Assert(!file.TryWrite(note), "it has no name");
 
                 disk.Has = FakeDisk.Trouble.None;
-                disk.MomentsLeft = moment;
                 note.CallBad("two");
-                try { file.TryWrite(note); }
-                catch (AppEnded) { }
-                disk.MomentsLeft = FakeDisk.NeverEnds;
+                disk.EndAfter(moment, () => file.TryWrite(note));
                 Assert(new NoteFile(disk).Read("1.0", "app").IsBad("one"), "the only whole one is not written over, moment " + moment);
             }
 
-            void WriteUntil(Tablet tablet, int moment, string bad)
-            {
-                tablet.Disk.MomentsLeft = moment;
-                try { tablet.Write(note => note.CallBad(bad)); }
-                catch (AppEnded) { }
-                tablet.Disk.MomentsLeft = FakeDisk.NeverEnds;
-            }
+            void WriteUntil(Tablet tablet, int moment, string bad) =>
+                tablet.Disk.EndAfter(moment, () => tablet.Write(note => note.CallBad(bad)));
         }
 
         private static void NoteFile_NoRoom()
@@ -845,10 +853,7 @@ namespace PFound.ContentDelivery.Core.Tests
                         if (isSecond) tablet.StartWithoutInternet();
                         InstalledContent running = tablet.Open();
                         before(running);
-                        tablet.Disk.MomentsLeft = moment;
-                        try { call(running); }
-                        catch (AppEnded) { }
-                        tablet.Disk.MomentsLeft = FakeDisk.NeverEnds;
+                        tablet.Disk.EndAfter(moment, () => call(running));
 
                         // The word clears the start before too. Every other call knows of it all the time.
                         int first = isSecond ? One : None, after = what == "Works" ? becomes : first + becomes;
@@ -1086,14 +1091,7 @@ namespace PFound.ContentDelivery.Core.Tests
                     Content next = tablet.Make(4);
                     InstalledContent session = tablet.Start(next);
                     if (comesBack) session.GoesToBackground();
-                    tablet.Disk.MomentsLeft = moment;
-                    try
-                    {
-                        if (comesBack) session.ComesToFront();
-                        else session.GoesToBackground();
-                    }
-                    catch (AppEnded) { }
-                    tablet.Disk.MomentsLeft = FakeDisk.NeverEnds;
+                    tablet.Disk.EndAfter(moment, comesBack ? session.ComesToFront : session.GoesToBackground);
                     int doubt = tablet.Note.DoubtOf(next.Name);
                     Assert(doubt == AStart || doubt == AStart / 2, "it counts whole or half, moment " + moment + ", back: " + comesBack);
                     AssertEqual(next.Name, tablet.Open().Chosen, "it has a start left, moment " + moment + ", back: " + comesBack);
@@ -1149,8 +1147,7 @@ namespace PFound.ContentDelivery.Core.Tests
             {
                 var before = new Dictionary<string, byte[]>(tablet.Disk.Stored);
                 AssertEqual(expected, tablet.Open().Judge(named.Name), named.Name + ", " + why);
-                tablet.Disk.Stored.Clear();
-                foreach (var file in before) tablet.Disk.Stored.Add(file.Key, file.Value);
+                tablet.Disk.PutBack(before);
             }
         }
 
@@ -1658,9 +1655,12 @@ namespace PFound.ContentDelivery.Core.Tests
         }
 
         private static void AssertFiles(Tablet tablet, IEnumerable<string> expected, string what) =>
+            AssertNames(expected, tablet.Disk.Stored.Keys, what);
+
+        private static void AssertNames(IEnumerable<string> expected, IEnumerable<string> there, string what) =>
             AssertEqual(
                 string.Join("\n", expected.OrderBy(name => name, StringComparer.Ordinal)),
-                string.Join("\n", tablet.Disk.Stored.Keys.OrderBy(name => name, StringComparer.Ordinal)), what);
+                string.Join("\n", there.OrderBy(name => name, StringComparer.Ordinal)), what);
 
         private static void Sweep_CatalogNotReadable()
         {
@@ -1845,8 +1845,7 @@ namespace PFound.ContentDelivery.Core.Tests
             for (int gone = 0; gone < 1 << files.Length; gone++)
                 foreach (bool isDamaged in new[] { false, true })
                 {
-                    tablet.Disk.Stored.Clear();
-                    foreach (var file in all) tablet.Disk.Stored.Add(file.Key, file.Value);
+                    tablet.Disk.PutBack(all);
                     for (int i = 0; i < files.Length; i++)
                     {
                         if ((gone & 1 << i) == 0) continue;
@@ -2048,16 +2047,13 @@ namespace PFound.ContentDelivery.Core.Tests
                         int starts = 0;
                         foreach (int moments in new[] { first, second, third, FakeDisk.NeverEnds, FakeDisk.NeverEnds, FakeDisk.NeverEnds })
                         {
-                            tablet.Disk.MomentsLeft = moments;
-                            try
+                            tablet.Disk.EndAfter(moments, () =>
                             {
                                 InstalledContent session = tablet.Start(broken);
                                 if (session.Chosen == broken.Name) starts++;
                                 else session.Works();
-                            }
-                            catch (AppEnded) { }
+                            });
                         }
-                        tablet.Disk.MomentsLeft = FakeDisk.NeverEnds;
                         most = Math.Max(most, starts);
                         string what = "closed at the moments " + first + ", " + second + " and " + third;
                         Assert(starts <= 2, what + ": taken " + starts + " times");
@@ -2099,6 +2095,7 @@ namespace PFound.ContentDelivery.Core.Tests
                 {
                     throw new Exception(broken.Count + " of " + Lives + " lives. " + e + "\nSeed " + broken.Min() + ":\n" + life.History);
                 }
+                throw new Exception(broken.Count + " of " + Lives + " lives, but seed " + broken.Min() + " is fine when it runs alone");
             }
 
             // A life in which nothing happens breaks no promise either.
@@ -2867,7 +2864,7 @@ namespace PFound.ContentDelivery.Core.Tests
                 var bundles = new List<CatalogBundle>();
                 foreach (string name in bundleNames)
                 {
-                    byte[] raw = Encoding.UTF8.GetBytes(string.Concat(Enumerable.Repeat(name + " ", 50)));
+                    byte[] raw = RawOf(name);
                     bool isPacked = name == "packed";
                     byte[] stored = isPacked ? CompressionCodecs.Default.Compress(raw) : raw;
                     Server.Files[_hasher.Compute(stored)] = stored;
@@ -2891,12 +2888,12 @@ namespace PFound.ContentDelivery.Core.Tests
 
             public void Load(InstalledContent session, string catalog)
             {
-                byte[] file = Server.DownloadBytesAsync(catalog).Result;
+                byte[] file = Wait(Server.DownloadBytesAsync(catalog));
                 Directory.CreateDirectory(Folder);
                 File.WriteAllBytes(UnfinishedFile.NameOf(PathOf(catalog)), file);
                 UnfinishedFile.Finish(PathOf(catalog));
                 var provisioner = new BundleProvisioner(Server, new BundlePlaces(Folder), "https://cdn/", hasher: _hasher);
-                foreach (CatalogBundle bundle in session.MissingBundles(catalog, Decode(file))) provisioner.EnsureBundleAsync(bundle).Wait();
+                foreach (CatalogBundle bundle in session.MissingBundles(catalog, Decode(file))) Wait(provisioner.EnsureBundleAsync(bundle));
                 Assert(session.Ready(catalog, _hasher.Compute(file)), "all of it is here");
             }
 
@@ -2909,7 +2906,8 @@ namespace PFound.ContentDelivery.Core.Tests
             }
 
             public string PathOf(string file) => Path.Combine(Folder, file);
-            public string FileOf(string bundle) => _hasher.Compute(Encoding.UTF8.GetBytes(string.Concat(Enumerable.Repeat(bundle + " ", 50))));
+            public string FileOf(string bundle) => _hasher.Compute(RawOf(bundle));
+            private static byte[] RawOf(string bundle) => Encoding.UTF8.GetBytes(string.Concat(Enumerable.Repeat(bundle + " ", 50)));
             public string NotePath => PathOf(NoteFile.FileName);
             public string MarkerPath => PathOf(NoteFile.MarkerName);
             public string UnfinishedNotePath => UnfinishedFile.NameOf(NotePath);
@@ -2981,9 +2979,7 @@ namespace PFound.ContentDelivery.Core.Tests
         }
 
         private static void AssertFolder(RealApp app, string what, params string[] expected) =>
-            AssertEqual(
-                string.Join("\n", expected.OrderBy(name => name, StringComparer.Ordinal)),
-                string.Join("\n", Directory.GetFiles(app.Folder).Select(Path.GetFileName).OrderBy(name => name, StringComparer.Ordinal)), what);
+            AssertNames(expected, Directory.GetFiles(app.Folder).Select(Path.GetFileName), what);
 
         private static void RealFiles_NoteAfterAnEnd(string temp)
         {
@@ -3089,25 +3085,6 @@ namespace PFound.ContentDelivery.Core.Tests
                 Assert(File.Exists(file), bundle + " could not be deleted");
                 AssertEqual(content, app.Start(content).Chosen, "now it can, and " + bundle + " has come again");
             }
-        }
-
-        // ---- what the tests are made with --------------------------------------------------------
-
-        private static void Assert(bool condition, string what)
-        {
-            if (!condition) throw new Exception("assertion failed: " + what);
-        }
-
-        private static void AssertEqual<T>(T expected, T actual, string what)
-        {
-            if (!Equals(expected, actual)) throw new Exception("expected <" + expected + "> but got <" + actual + "> for " + what);
-        }
-
-        private static void AssertThrows<TException>(Action action, string what) where TException : Exception
-        {
-            try { action(); }
-            catch (TException) { return; }
-            throw new Exception("expected " + typeof(TException).Name + " but nothing was thrown for " + what);
         }
     }
 }
