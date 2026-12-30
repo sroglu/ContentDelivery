@@ -648,6 +648,9 @@ async UniTask ChangeAsync()
 - **A source of your own** that keeps files open implements `IClosableAssetSource`. One that does not is only taken out of
   the chain. Nobody waits for its running loads any more, not even when they never end, and what they still bring is
   released again.
+- **A source behind `old`** stays, and is asked again for what `next` does not have, also when somebody still holds the
+  first asset. It hears one `Release` for each load that gave something. So a source of your own that frees by address has
+  to count them, as `RemoteBundleAssetSource` does.
 
 ## File Structure
 

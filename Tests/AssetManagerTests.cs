@@ -513,6 +513,30 @@ namespace PFound.ContentDelivery.Tests
         });
 
         [UnityTest]
+        public IEnumerator AChange_ASourceBehind_HearsOneReleaseForEachAssetThatItGave([Values] bool whileItLoads) => UniTask.ToCoroutine(async () =>
+        {
+            var gate = new UniTaskCompletionSource();
+            var behind = Source("b");
+            if (whileItLoads) behind.Gate = gate.Task;
+            var old = Source();
+            AssetManager.RegisterSource(behind);
+            AssetManager.RegisterSource(old);
+            var first = Ask("b");
+            await AssetManager.ReplaceSourceAsync(old, Source());
+            var second = Ask("b");
+            gate.TrySetResult();
+            await second;
+            Assert.AreEqual(2, behind.LoadCalls, "asked again, because next could have had it");
+            Assert.AreEqual(whileItLoads ? 1 : 0, behind.Released.Count, "only what has come for nobody");
+
+            first.Release();
+            Assert.AreEqual(1, behind.Released.Count);
+            Assert.IsTrue(AssetManager.IsAssetLoaded("b"), "the second one is still in use");
+            second.Release();
+            CollectionAssert.AreEqual(new[] { "b", "b" }, behind.Released);
+        });
+
+        [UnityTest]
         public IEnumerator AChange_NextIsNotAskedBeforeTheOldOneIsClosed() => UniTask.ToCoroutine(async () =>
         {
             var answers = new UniTaskCompletionSource();
