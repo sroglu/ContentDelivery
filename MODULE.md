@@ -622,6 +622,9 @@ foreach (string pack in session.PacksToLoad) session.LoadPackAsync(pack).Forget(
 - `HasPack` looks whether all of it is here. Ask it before anything of the pack is loaded by address: such a load would wait for
   the network and could fail like any other. It is also true for a pack that lies in the app, and for a name that the content
   does not know.
+- `SizeOfPack` says how many bytes of it are downloads, from the catalog and without the network, for a button that says how big
+  the download is. It stays the same when a part or all of it has come. 0 means that there is nothing to load or that nobody
+  knows: then show no size.
 - `LoadPackAsync` never throws and never harms the content. It ends with an `UpdateOutcome`: `Loaded` or `NothingNew`, or the
   reason. The bundles that have come stay. The bar counts the whole pack, so the next call goes on where the last one was. A
   second call for a pack that is on its way waits for that one.

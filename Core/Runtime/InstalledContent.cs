@@ -224,7 +224,7 @@ namespace PFound.ContentDelivery.Core
                 : Array.Empty<CatalogBundle>();
         }
 
-        /// <summary>How many bytes of the pack are downloads, whether they are here or not.</summary>
+        /// <summary>How many bytes of the pack are downloads, whether they are here or not. 0 for a name that this content does not know.</summary>
         public long SizeOfPack(string pack) =>
             ChosenCatalog is Catalog catalog && catalog.TryGetPack(pack, out CatalogPack found)
                 ? catalog.AllBundles.Where(bundle => found.Bundles.Contains(bundle.Name) && !_files.IsInTheApp(bundle)).Sum(bundle => bundle.SizeBytes)

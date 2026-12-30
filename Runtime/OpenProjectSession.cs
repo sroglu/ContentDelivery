@@ -32,6 +32,8 @@ namespace PFound.ContentDelivery
 
         public override bool HasPack(string pack) => true;
 
+        public override long SizeOfPack(string pack) => 0;
+
         public override IReadOnlyList<string> PacksToLoad => Array.Empty<string>();
 
         public override UniTask<UpdateOutcome> LoadPackAsync(string pack, IProgress<float> progress) =>

@@ -180,6 +180,13 @@ namespace PFound.ContentDelivery
         public abstract bool HasPack(string pack);
 
         /// <summary>
+        /// How many bytes of a pack are downloads, whether they are here already or not: what somebody wants to know before they ask
+        /// for it. 0 when nothing of it has to be loaded or when nobody knows: it lies in the app, this content does not know it, or
+        /// there is no content yet.
+        /// </summary>
+        public abstract long SizeOfPack(string pack);
+
+        /// <summary>
         /// The packs that somebody has asked for on this device and that are not here: a download was cut off, or the app was
         /// updated and brings them in a new form. Call <see cref="LoadPackAsync"/> for them again, in every start and whenever the
         /// line may be back.

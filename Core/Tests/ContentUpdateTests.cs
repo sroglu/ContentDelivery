@@ -215,6 +215,8 @@ namespace PFound.ContentDelivery.Core.Tests
             tablet.Play();
             Assert(!tablet.Installed.HasPack("coast") && tablet.Installed.HasPack("moon"), "the coast is missing, and of what nobody knows nothing is");
             AssertEqual(0, tablet.Installed.PacksToLoad.Count, "nobody has asked for it");
+            long size = Tablet.BytesOf("sea a").Length + Tablet.BytesOf("sea b").Length;
+            AssertEqual((size, 0L), (tablet.Installed.SizeOfPack("coast"), tablet.Installed.SizeOfPack("moon")), "how much it is can be told before");
 
             var page = new Page();
             Task<UpdateOutcome> first = tablet.Update.LoadPackAsync("coast"), again = tablet.Update.LoadPackAsync("coast", page);
@@ -223,6 +225,7 @@ namespace PFound.ContentDelivery.Core.Tests
             AssertEqual("sea a sea b", tablet.Asked(), "nothing else has to come");
             AssertEqual(1f, page.Told[page.Told.Count - 1], "all of it");
             Assert(tablet.Installed.HasPack("coast") && tablet.Installed.PacksToLoad.Count == 0, "it is here");
+            AssertEqual(size, tablet.Installed.SizeOfPack("coast"), "and as big as before");
             AssertOutcome(UpdateResult.NothingNew, "is here", await tablet.Update.LoadPackAsync("coast"), "once more");
 
             await tablet.OpenAndRunAsync();

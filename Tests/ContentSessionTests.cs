@@ -416,6 +416,8 @@ namespace PFound.ContentDelivery.Tests
             Assert.Throws<InvalidOperationException>(() => _session.LoadPackAsync("coast"), "nobody knows yet what is in it");
             AssertOutcome(UpdateResult.NothingNew, _seaApart.Name, await StartAsync());
             Assert.AreEqual((false, 0, true), (_session.HasPack("coast"), _session.PacksToLoad.Count, _session.HasPack("no pack")));
+            long size = new FileInfo(_seaApart.PathOf(FileOf("sea4"))).Length;
+            Assert.AreEqual((size, 0L), (_session.SizeOfPack("coast"), _session.SizeOfPack("no pack")), "what a button can say");
             Assert.AreEqual("forest1", await WordAsync("forest"), "the app opens without it");
             Asked();
 
