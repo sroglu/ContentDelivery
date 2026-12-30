@@ -1455,7 +1455,8 @@ namespace PFound.ContentDelivery.Core.Tests
                     int calls = server.Calls;
                     line.Trouble(100, DiskIsFull);
                     var during = Catch<NotEnoughDiskCapacityException>(() => Wait(provisioner.EnsureBundleAsync(bundle)), "full in the middle");
-                    Assert(during.Message.Contains("'" + bundle.Name + "'") && during.Message.Contains("Disk full"), "it says so, and not: " + during.Message);
+                    AssertEqual(bundle.Name + ": The device is full, the bundle '" + bundle.Name + "' does not fit. Disk full. Path /cache/x",
+                        new BundleFailure(bundle, during).ToString(), "a line in the log says so, and the reason once");
                     AssertEqual(calls + 1, server.Calls, "a second attempt would not find more room");
                     AssertEqual("", FilesIn(dir), "the room that it took is free again");
                 }

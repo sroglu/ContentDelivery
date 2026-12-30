@@ -157,7 +157,7 @@ namespace PFound.ContentDelivery.Core
                 }
                 catch (IOException e) when (DiskFull.IsReasonFor(e))
                 {
-                    throw new NotEnoughDiskCapacityException("The device is full, the bundle '" + bundle.Name + "' does not fit: " + e.Message, e);
+                    throw new NotEnoughDiskCapacityException("The device is full, the bundle '" + bundle.Name + "' does not fit.", e);
                 }
                 catch (Exception e)
                 {
