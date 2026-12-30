@@ -293,17 +293,26 @@ namespace PFound.ContentDelivery
         /// <summary>Total references held on <paramref name="address"/> across ALL owners, also while it loads.</summary>
         public static int RefCount(AssetAddress address) => s_assets.CountOf(address);
 
-        /// <summary>Clears all cached entries, instances and registered sources (default Resources re-added). Tests only.</summary>
-        internal static void ResetForTests()
+        /// <summary>
+        /// Clears all cached entries, instances and registered sources (default Resources re-added). Tests only. What the test
+        /// before has left running ends for itself: it asks no source of the next one, and nobody hears that it has failed.
+        /// </summary>
+        /// <param name="onlyFakes">
+        /// No bundle was opened. Otherwise the loads of the next test wait for a change of the content that still runs: until it
+        /// is over there are open bundles, and Unity opens no other one of the same name.
+        /// </param>
+        internal static void ResetForTests(bool onlyFakes = false)
         {
             s_assets = NothingLoaded();
+            s_contentNumber++;
             s_loadingAs.Clear();
             s_instances.Clear();
             s_sources.Clear();
             RegisterSource(new ResourcesAssetSource(), AssetSourcePlace.Fallback);
             s_deferredUnloads.Clear();
             s_failures.Clear();
-            s_change = Task.CompletedTask;
+            if (onlyFakes) s_change = Task.CompletedTask;
+            else if (!s_change.IsCompleted) s_change = Task.WhenAny(s_change, Task.Delay(5000)); // it can wait for something that never comes now
             LoadFailed = (_, _) => { };
         }
 
@@ -351,10 +360,12 @@ namespace PFound.ContentDelivery
             bool isLoadingAsOther = s_loadingAs.TryGetValue(op.Address, out var type) && type != typeof(T);
             // A re-load within the grace window revives the entry — cancel any pending deferred unload.
             s_deferredUnloads.Cancel(op.Address);
+            var assets = s_assets;
             System.Exception miss = null;
-            op.Reference = s_assets.Take(
-                op.Address, op.Owner, () => LoadFromSourcesAsync<T>(op.Address, why => miss = why),
-                reason => OnLoadFailed<T>(op.Address, reason ?? miss));
+            op.Reference = assets.Take(op.Address, op.Owner, () => LoadFromSourcesAsync<T>(op.Address, why => miss = why), reason =>
+            {
+                if (assets == s_assets) OnLoadFailed<T>(op.Address, reason ?? miss); // else it is a load of the test before
+            });
 
             var loaded = await op.Reference.GetAsync();
             if (loaded == null)

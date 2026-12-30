@@ -16,7 +16,7 @@ namespace PFound.ContentDelivery.Tests
         public void Reset()
         {
             AssetManager.DeferredUnloadFrames = 0; // back to immediate-unload for each test
-            AssetManager.ResetForTests();
+            AssetManager.ResetForTests(onlyFakes: true);
         }
 
         [TearDown]
@@ -648,6 +648,48 @@ namespace PFound.ContentDelivery.Tests
                 Assert.IsInstanceOf<System.ArgumentException>(await ErrorOf(AssetManager.ReplaceSourceAsync(from, to)));
             Assert.IsTrue(AssetManager.IsAssetLoaded("a"), "nothing has changed");
             CollectionAssert.AreEqual(new IAssetSource[] { other, old }, AssetManager.Sources.Take(2));
+        });
+
+        [Test]
+        public void AfterAReset_NothingOfTheTestsBeforeIsLeft([Values] bool hasAnError)
+        {
+            // One has failed in the middle of a change whose source never closes.
+            var old = new FakeClosableSource { Closing = new UniTaskCompletionSource().Task };
+            AssetManager.RegisterSource(old);
+            AssetManager.ReplaceSourceAsync(old, new FakeAssetSource()).Forget();
+            Reset();
+            // And one while a load runs. Its source has nothing, so the load would go on to the next source.
+            var slow = SlowSource(out var gate);
+            if (hasAnError) slow.Error = new System.IO.IOException("trouble of the test before");
+            Ask("a");
+            Reset();
+
+            var source = Source("a");
+            AssetManager.RegisterSource(source);
+            var told = new HeardFailures();
+            Assert.AreSame(source.Map["a"], Ask("a").Result, "at once");
+            gate.TrySetResult(); // and nothing in the log: an error there would fail the test
+            Assert.AreEqual(1, source.LoadCalls, "nobody else has asked it");
+            CollectionAssert.IsEmpty(told);
+        }
+
+        // With real bundles. A test resets at its end, and the next one at its beginning.
+        [UnityTest]
+        public IEnumerator AfterAReset_NothingIsLoadedBeforeTheFilesOfTheTestBeforeAreClosed() => UniTask.ToCoroutine(async () =>
+        {
+            var isClosed = new UniTaskCompletionSource();
+            var old = new FakeClosableSource { Closing = isClosed.Task };
+            AssetManager.RegisterSource(old);
+            var change = AssetManager.ReplaceSourceAsync(old, Source("a"));
+            for (int i = 0; i < 2; i++) AssetManager.ResetForTests();
+            var source = Source("a");
+            AssetManager.RegisterSource(source);
+            var waits = Ask("a");
+            await UniTask.DelayFrame(10);
+            Assert.AreEqual(0, source.LoadCalls);
+            isClosed.TrySetResult();
+            await change;
+            Assert.AreSame(source.Map["a"], await waits);
         });
 
         // Without a loader: all who ask are one owner, and a copy is one of its own.
