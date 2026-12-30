@@ -16,7 +16,7 @@ namespace PFound.ContentDelivery
     /// <see cref="ResourcesAssetSource"/>) can still serve it. A bundle present but missing the asset is
     /// treated as a miss — the closure is released and not pinned. Main-thread only.
     /// </summary>
-    public sealed class RemoteBundleAssetSource : IAssetSource, IBundleMemorySource
+    public sealed class RemoteBundleAssetSource : IClosableAssetSource, IBundleMemorySource
     {
         // Spans this source's resolve→closure→bundle-asset-load; the registry's provision/load markers nest beneath.
         private static readonly ProfilerMarker s_loadMarker = new(ProfilerCategory.Loading, "ContentDelivery.LoadAsset");
@@ -24,6 +24,7 @@ namespace PFound.ContentDelivery
         private readonly Catalog _catalog;
         private readonly LoadedBundleRegistry _registry;
         private readonly BundleProvisioner _provisioner;
+        private readonly ClosableWork _work = new ClosableWork(nameof(RemoteBundleAssetSource)); // loads and preloads
         // What each load of an address holds open. An address can be loaded several times, and each Release frees one of them.
         private readonly Dictionary<string, Stack<LoadedBundleRegistry.OpenClosure>> _held =
             new Dictionary<string, Stack<LoadedBundleRegistry.OpenClosure>>();
@@ -48,7 +49,7 @@ namespace PFound.ContentDelivery
             _provisioner = new BundleProvisioner(
                 transport, cacheDirectory, baseUrl, localBaseUrl ?? ContentPlatform.GetEmbeddedAssetBundleUrl(),
                 hasher: hasher ?? new XxHash3ContentHasher(), diskSpace: diskSpace ?? new DeviceDiskSpace());
-            _registry = new LoadedBundleRegistry(_provisioner);
+            _registry = new LoadedBundleRegistry(_provisioner, _work.Closing);
         }
 
         public async UniTask<T> LoadAsync<T>(AssetAddress address) where T : Object
@@ -57,6 +58,7 @@ namespace PFound.ContentDelivery
             if (!_catalog.TryResolveAsset(address.Value, out var entry)) return null;
 
             using var _ = s_loadMarker.Auto();
+            using var work = _work.Begin();
 
             var open = await _registry.AcquireClosureAsync(_catalog.GetBundleClosure(entry.Bundle));
             T asset = null;
@@ -144,8 +146,10 @@ namespace PFound.ContentDelivery
         public async UniTask<SchedulerResult> PreloadAsync(
             int maxPhaseInclusive, System.IProgress<SchedulerProgress> progress, CancellationToken cancellationToken = default)
         {
+            using var work = _work.Begin();
+            using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _work.Closing);
             var result = await new DownloadScheduler(_provisioner)
-                .ProvisionAsync(BuildPreloadQueue(maxPhaseInclusive), progress, cancellationToken).AsUniTask();
+                .ProvisionAsync(BuildPreloadQueue(maxPhaseInclusive), progress, stop.Token).AsUniTask();
             if (result.Failed > 0)
                 Debug.LogWarning($"[ContentDelivery] {result.Failed} bundle(s) could not be downloaded:\n{string.Join("\n", result.Failures)}");
             return result;
@@ -193,6 +197,7 @@ namespace PFound.ContentDelivery
         /// </summary>
         public async UniTask PreloadPhasesSequentialAsync(int maxPhaseInclusive)
         {
+            using var work = _work.Begin();
             var seen = new HashSet<string>(System.StringComparer.Ordinal);
             foreach (var phase in _catalog.PhasesUpTo(maxPhaseInclusive))
             {
@@ -202,7 +207,7 @@ namespace PFound.ContentDelivery
                     var closure = _catalog.GetBundleClosure(asset.Bundle);
                     for (int i = 0; i < closure.Count; i++)
                         if (seen.Add(closure[i].Hash))
-                            await _provisioner.EnsureBundleAsync(closure[i]).AsUniTask();
+                            await _provisioner.EnsureBundleAsync(closure[i], _work.Closing).AsUniTask();
                 }
             }
         }
@@ -235,6 +240,7 @@ namespace PFound.ContentDelivery
             if (!sceneAddress.IsValid || !_catalog.TryResolveAsset(sceneAddress.Value, out var entry))
                 return SceneBundleTicket.Invalid;
 
+            using var work = _work.Begin();
             var open = await _registry.AcquireClosureAsync(_catalog.GetBundleClosure(entry.Bundle));
 
             string scenePath = ResolveScenePath(open.Primary, entry.AssetName, sceneAddress);
@@ -255,6 +261,40 @@ namespace PFound.ContentDelivery
             if (!ticket.IsValid || !_heldScenes.TryGetValue(ticket.Token, out var open)) return;
             _heldScenes.Remove(ticket.Token);
             _registry.ReleaseClosure(open);
+        }
+
+        /// <summary>
+        /// A scene keeps its bundles: Unity reads from them as long as it loads, and nobody can take a scene over into other
+        /// content. So it has to be unloaded first.
+        /// </summary>
+        public string ReasonToStayOpen
+        {
+            get
+            {
+                foreach (var open in _heldScenes.Values)
+                    return $"A scene out of the bundle '{open.Bundles[open.Bundles.Count - 1].Name}' is still in use. Unload it first " +
+                        "(LoadedContentScene.UnloadAsync, or ReleaseBundleOnly when the scene is gone already).";
+                return null;
+            }
+        }
+
+        /// <summary>
+        /// Closes the source for good and gives back all its bundles. Downloads are cancelled: who waits for them, or for a
+        /// preload, gets an <see cref="System.OperationCanceledException"/>. A bundle that is just being opened and an asset that
+        /// is just being taken out of one are waited for.
+        /// <para>
+        /// The assets that somebody holds go on living, with what Unity has read of them. What it reads only when it is needed is
+        /// lost with the file: a sound that is streamed stops after a few seconds, and one without "Preload Audio Data" that
+        /// nobody has played yet stays silent.
+        /// </para>
+        /// </summary>
+        public async UniTask CloseAsync()
+        {
+            if (ReasonToStayOpen is string reason) throw new System.InvalidOperationException(reason);
+            await _work.CloseAsync();
+            foreach (var loads in _held.Values)
+                foreach (var open in loads) _registry.ReleaseClosure(open);
+            _held.Clear();
         }
 
         // A scene bundle exposes its scenes as asset paths. Prefer the one whose scene name matches the catalog's

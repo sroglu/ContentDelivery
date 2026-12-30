@@ -126,6 +126,7 @@ namespace PFound.ContentDelivery.Core.Tests
                 Run("SharedLoads: what was cancelled or is not waited for any more has not failed", () => SharedLoads_NoFailure());
                 Run("GrowingPause: what happens in every frame is told ever more seldom, and each word counts the silent ones", () => GrowingPause_EveryFrame());
                 Run("GrowingPause: each key has its own, and a new trouble is told at once", () => GrowingPause_Forgets());
+                Run("ClosableWork: closing asks all work to stop, waits for the last of it and lets nothing new begin", () => ClosableWork_Closes());
             }
             finally
             {
@@ -2632,6 +2633,30 @@ namespace PFound.ContentDelivery.Core.Tests
             Assert(pause.IsOver("a", 104, out _), "which begins with one second again");
             pause.Clear();
             Assert(pause.IsOver("a", 104, out _) && pause.IsOver("b", 104, out _), "nothing is left of any of them");
+        }
+
+        private static void ClosableWork_Closes()
+        {
+            var idle = new ClosableWork("the shop");
+            idle.Begin().Dispose();
+            Assert(!idle.Closing.IsCancellationRequested, "nobody has closed it, however little it has to do");
+            Assert(idle.CloseAsync().IsCompleted, "nothing runs, so it is closed at once");
+
+            var work = new ClosableWork("the shop");
+            var first = work.Begin();
+            var second = work.Begin();
+            var stopped = Task.Delay(Timeout.Infinite, work.Closing);
+            var closed = work.CloseAsync();
+            var closedAgain = work.CloseAsync();
+            Assert(stopped.IsCanceled, "what waits for something is told to stop");
+            var late = Catch<ObjectDisposedException>(() => work.Begin(), "nothing new begins");
+            Assert(late.Message.Contains("is closed") && late.Message.Contains("the shop"), "who comes later is told why: " + late.Message);
+
+            first.Dispose();
+            Assert(!closed.IsCompleted, "the second one still runs");
+            second.Dispose();
+            Assert(closed.IsCompleted && closedAgain.IsCompleted, "that was the last one");
+            Assert(work.CloseAsync().IsCompleted, "and it stays closed");
         }
 
         private static void SpeedMeter_DirectTransitions()

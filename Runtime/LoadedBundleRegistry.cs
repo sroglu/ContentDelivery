@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using System.IO;
+using System.Threading;
 using System.Threading.Tasks;
 using Cysharp.Threading.Tasks;
 using Unity.Profiling;
@@ -53,6 +54,7 @@ namespace PFound.ContentDelivery
         private static readonly ProfilerMarker s_loadFileMarker = new(ProfilerCategory.Loading, "ContentDelivery.LoadBundleFile");
 
         private readonly BundleProvisioner _provisioner;
+        private readonly CancellationToken _closing;
         // An open bundle belongs to Unity, and anybody can unload it: AssetBundle.UnloadAllAssetBundles does. So it can be gone
         // before its last reference is.
         private readonly SharedLoads<string, OpenClosure, OpenBundle> _bundles =
@@ -62,7 +64,12 @@ namespace PFound.ContentDelivery
             });
         private readonly FailureLog<string> _failures = new FailureLog<string>();
 
-        public LoadedBundleRegistry(BundleProvisioner provisioner) { _provisioner = provisioner; }
+        /// <param name="closing">From then on no bundle is opened any more, and what is opened just then is given back.</param>
+        public LoadedBundleRegistry(BundleProvisioner provisioner, CancellationToken closing)
+        {
+            _provisioner = provisioner;
+            _closing = closing;
+        }
 
         /// <summary>
         /// Ensures every bundle in <paramref name="closure"/> (dependencies first) is provisioned and open. When one of them
@@ -76,6 +83,7 @@ namespace PFound.ContentDelivery
                 foreach (var bundle in closure)
                     open.Primary = (await _bundles.Take(
                         bundle.Hash, open, () => OpenAsync(bundle), reason => OnMissing(bundle, reason)).GetAsync()).Bundle;
+                _closing.ThrowIfCancellationRequested(); // the last of them was just being opened when it began
                 return open;
             }
             catch
@@ -95,7 +103,7 @@ namespace PFound.ContentDelivery
         {
             string path;
             using (s_provisionMarker.Auto())
-                path = await _provisioner.EnsureBundleAsync(bundle);
+                path = await _provisioner.EnsureBundleAsync(bundle, _closing);
 
             // On-disk size of the loadable file we are about to load (the cheap, always-available size figure).
             long sizeOnDisk = new FileInfo(path).Length;
@@ -121,6 +129,7 @@ namespace PFound.ContentDelivery
         // Here every bundle ends that did not come, once for all who need it.
         private void OnMissing(CatalogBundle bundle, System.Exception reason)
         {
+            if (_closing.IsCancellationRequested) return; // nobody needs it any more
             reason.Data[MissingBundle] = bundle.Name;
             _failures.Tell(bundle.Hash, () =>
                 $"The bundle '{bundle.Name}' did not come. Its place on this device is '{_provisioner.GetCachePath(bundle)}'. {reason}");
