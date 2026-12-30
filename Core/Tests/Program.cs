@@ -1260,6 +1260,7 @@ namespace PFound.ContentDelivery.Core.Tests
                 server.Put(ServerFolder + ContentHash.Compute(content), content);
                 bundles.Add(new CatalogBundle { Name = name, Hash = ContentHash.Compute(content), SizeBytes = content.Length, Local = name != "forest" });
             }
+            bundles[1].Dependencies = new[] { "inside" };
             var catalog = new Catalog(bundles, Array.Empty<CatalogAsset>());
             var space = new FakeDiskSpace { Free = 9 }; // the forest and the lake need 10
             var remote = new RemoteContentConfig("https://cdn", "Android", null);
@@ -1288,29 +1289,30 @@ namespace PFound.ContentDelivery.Core.Tests
         {
             var dir = Fresh(root);
             var server = new FakeTransport();
-            var bundles = PublishWithSizes(server, 100, 200, 300);
+            var bundles = PublishWithSizes(server, 100, 200, 300, 50);
             var space = new FakeDiskSpace();
             var line = new BadLine(server);
-            var provisioner = new BundleProvisioner(line, dir, "https://cdn/", diskSpace: space);
+            bundles[3].Local = true;
+            var provisioner = new BundleProvisioner(line, new BundlePlaces(CatalogOf(bundles[3]), Package, dir), "https://cdn/", diskSpace: space);
             var scheduler = new DownloadScheduler(provisioner, new DownloadSchedulerOptions { RetryBackoff = TimeSpan.Zero });
             Wait(provisioner.EnsureBundleAsync(bundles[0]));
 
-            space.Free = 499; // each of them fits, both do not
+            space.Free = 499; // each of the two that are missing fits, both do not
             var result = OneThread.Run(() => scheduler.ProvisionAsync(bundles));
             AssertEqual(1, server.Calls, "nothing was asked for");
-            AssertEqual("1 2", result.Succeeded + " " + result.Failed, "the one that is there needs no room");
+            AssertEqual("2 2", result.Succeeded + " " + result.Failed, "the ones that are there need no room, in the app and among the downloads");
             foreach (var failure in result.Failures)
                 Assert(failure.Error is NotEnoughDiskCapacityException && failure.Error.Message.Contains("500"), "the reason, and not: " + failure);
 
             space.Free = 500;
             line.Trouble(20, DiskIsFull); // another app was faster
             result = OneThread.Run(() => scheduler.ProvisionAsync(bundles));
-            AssertEqual("2 1", result.Succeeded + " " + result.Failed, "one of them still found room");
+            AssertEqual("3 1", result.Succeeded + " " + result.Failed, "one of them still found room");
             Assert(result.Failures[0].Error is NotEnoughDiskCapacityException, "the reason, and not: " + result.Failures[0]);
             AssertEqual(3, server.Calls, "it is not tried again");
 
             result = OneThread.Run(() => scheduler.ProvisionAsync(bundles));
-            AssertEqual(3, result.Succeeded, "as soon as there is room, the rest comes");
+            AssertEqual(4, result.Succeeded, "as soon as there is room, the rest comes");
         }
 
         private static void Scheduler_Cancelled(string root)

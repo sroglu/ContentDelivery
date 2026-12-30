@@ -10,8 +10,8 @@ namespace PFound.ContentDelivery
     /// <summary>
     /// Primary <see cref="IAssetSource"/>: resolves an address through the <see cref="Catalog"/>,
     /// provisions the owning bundle and its dependency closure (what the app has inside is opened there, the rest goes
-    /// download → hash-verify → disk-cache via <see cref="BundleProvisioner"/>), loads the bundles ref-counted, and pulls the asset out by its
-    /// in-bundle name. An address unknown to the catalog returns null so a lower-priority source (e.g.
+    /// download → hash-verify → disk-cache via <see cref="BundleProvisioner"/>), loads the bundles ref-counted, and pulls
+    /// the asset out by its in-bundle name. An address unknown to the catalog returns null so a lower-priority source (e.g.
     /// <see cref="ResourcesAssetSource"/>) can still serve it. A bundle present but missing the asset is
     /// treated as a miss — the closure is released and not pinned. Main-thread only.
     /// </summary>
