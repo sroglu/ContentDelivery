@@ -134,6 +134,7 @@ namespace PFound.ContentDelivery.Core.Tests
                 Run("SharedLoads: who holds two gives back one of them, by its reference a certain one", () => SharedLoads_OneOfTwo());
                 Run("SharedLoads: nobody gives back more than he holds", () => SharedLoads_OnlyWhatIsHeld());
                 Run("SharedLoads: an unused thing waits for its closing and can be asked for again", () => SharedLoads_ClosedLater());
+                InstalledContentTests.RunAll(temp);
             }
             finally
             {
@@ -808,7 +809,7 @@ namespace PFound.ContentDelivery.Core.Tests
                 Assert(clock.Elapsed < TimeSpan.FromSeconds(10), "never came: " + what);
         }
 
-        private static void Run(string name, Action test)
+        internal static void Run(string name, Action test)
         {
             try
             {
