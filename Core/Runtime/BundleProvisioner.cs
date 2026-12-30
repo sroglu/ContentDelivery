@@ -54,12 +54,6 @@ namespace PFound.ContentDelivery.Core
             _diskSpace = diskSpace ?? new DriveDiskSpace();
         }
 
-        /// <summary>For an app without content inside: every bundle is a download and goes into <paramref name="cacheDirectory"/>.</summary>
-        public BundleProvisioner(
-            IDownloadTransport transport, string cacheDirectory, string baseUrl,
-            int maxAttempts = 3, IContentHasher hasher = null, IDiskSpace diskSpace = null)
-            : this(transport, new BundlePlaces(cacheDirectory), baseUrl, maxAttempts, hasher, diskSpace) { }
-
         /// <summary>Where the bundles are.</summary>
         public BundlePlaces Places { get; }
 

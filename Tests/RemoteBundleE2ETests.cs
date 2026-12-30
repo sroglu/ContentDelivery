@@ -105,7 +105,7 @@ namespace PFound.ContentDelivery.Tests
         private RemoteBundleAssetSource OpenSource() => OpenSource(_catalog, new UnityWebRequestTransport(), _cache);
 
         private RemoteBundleAssetSource OpenSource(Catalog catalog, IDownloadTransport transport, string cache) => new RemoteBundleAssetSource(
-            catalog, transport, cache, new Uri(_origin).AbsoluteUri, hasher: new Sha256ContentHasher());
+            catalog, transport, new BundlePlaces(cache), new Uri(_origin).AbsoluteUri, hasher: new Sha256ContentHasher());
 
         private string FreshCache() => Path.Combine(_root, "cache_" + Guid.NewGuid().ToString("N"));
 

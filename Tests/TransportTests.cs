@@ -72,7 +72,7 @@ namespace PFound.ContentDelivery.Tests
             string hash = PublishBytes(bytes);
             var bundle = new CatalogBundle { Name = "b", Hash = hash };
 
-            var provisioner = new BundleProvisioner(new UnityWebRequestTransport(), _cache, OriginUrl());
+            var provisioner = new BundleProvisioner(new UnityWebRequestTransport(), new BundlePlaces(_cache), OriginUrl());
 
             string path = await provisioner.EnsureBundleAsync(bundle);
             Assert.IsTrue(File.Exists(path));
@@ -94,7 +94,7 @@ namespace PFound.ContentDelivery.Tests
             File.WriteAllBytes(Path.Combine(_origin, wrongHash), bytes);
 
             var bundle = new CatalogBundle { Name = "b", Hash = wrongHash };
-            var provisioner = new BundleProvisioner(new UnityWebRequestTransport(), _cache, OriginUrl(), maxAttempts: 1);
+            var provisioner = new BundleProvisioner(new UnityWebRequestTransport(), new BundlePlaces(_cache), OriginUrl(), maxAttempts: 1);
 
             bool threw = false;
             try { await provisioner.EnsureBundleAsync(bundle); }
@@ -209,7 +209,7 @@ namespace PFound.ContentDelivery.Tests
             var content = Noise(200000);
             var bundle = new CatalogBundle { Name = "b", Hash = ContentHash.Compute(content) };
             server.Put(bundle.Hash, content, breaksAfter: 100000);
-            var provisioner = new BundleProvisioner(new UnityWebRequestTransport(), _cache, server.Url, maxAttempts: 2);
+            var provisioner = new BundleProvisioner(new UnityWebRequestTransport(), new BundlePlaces(_cache), server.Url, maxAttempts: 2);
 
             var error = await ErrorOf(provisioner.EnsureBundleAsync(bundle));
             Assert.IsInstanceOf(saysLength ? typeof(NetworkException) : typeof(HashMismatchException), error.InnerException);

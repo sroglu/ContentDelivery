@@ -448,7 +448,7 @@ namespace PFound.ContentDelivery.Core.Tests
             var bundle = new CatalogBundle { Name = "b", Hash = hash };
             var transport = new FakeTransport();
             transport.Put(Url(hash), payload);
-            var provisioner = new BundleProvisioner(transport, dir, "https://cdn/");
+            var provisioner = new BundleProvisioner(transport, new BundlePlaces(dir), "https://cdn/");
 
             string path = Wait(provisioner.EnsureBundleAsync(bundle));
             Assert(File.Exists(path), "cache file written");
@@ -464,7 +464,7 @@ namespace PFound.ContentDelivery.Core.Tests
             var bundle = new CatalogBundle { Name = "b", Hash = hash };
             var transport = new FakeTransport();
             transport.Put(Url(hash), payload);
-            var provisioner = new BundleProvisioner(transport, dir, "https://cdn/");
+            var provisioner = new BundleProvisioner(transport, new BundlePlaces(dir), "https://cdn/");
 
             Wait(provisioner.EnsureBundleAsync(bundle));
             Wait(provisioner.EnsureBundleAsync(bundle));
@@ -479,7 +479,7 @@ namespace PFound.ContentDelivery.Core.Tests
             File.WriteAllBytes(Path.Combine(dir, hash), payload); // pre-populate cache
             var bundle = new CatalogBundle { Name = "b", Hash = hash };
             var transport = new FakeTransport(); // nothing registered → would throw if hit
-            var provisioner = new BundleProvisioner(transport, dir, "https://cdn/");
+            var provisioner = new BundleProvisioner(transport, new BundlePlaces(dir), "https://cdn/");
 
             string path = Wait(provisioner.EnsureBundleAsync(bundle));
             Assert(File.Exists(path), "served from pre-populated cache");
@@ -494,7 +494,7 @@ namespace PFound.ContentDelivery.Core.Tests
             var bundle = new CatalogBundle { Name = "b", Hash = hash };
             var transport = new FakeTransport { FailFirst = 2 };
             transport.Put(Url(hash), payload);
-            var provisioner = new BundleProvisioner(transport, dir, "https://cdn/", maxAttempts: 3);
+            var provisioner = new BundleProvisioner(transport, new BundlePlaces(dir), "https://cdn/", maxAttempts: 3);
 
             string path = Wait(provisioner.EnsureBundleAsync(bundle));
             Assert(File.Exists(path), "succeeds on third attempt");
@@ -509,7 +509,7 @@ namespace PFound.ContentDelivery.Core.Tests
             var bundle = new CatalogBundle { Name = "b", Hash = hash };
             var transport = new FakeTransport { FailFirst = 99 };
             transport.Put(Url(hash), payload);
-            var provisioner = new BundleProvisioner(transport, dir, "https://cdn/", maxAttempts: 3);
+            var provisioner = new BundleProvisioner(transport, new BundlePlaces(dir), "https://cdn/", maxAttempts: 3);
 
             AssertThrows<ContentDeliveryException>(() => Wait(provisioner.EnsureBundleAsync(bundle)), "gives up after max");
             AssertEqual(3, transport.Calls, "tried exactly maxAttempts times");
@@ -521,7 +521,7 @@ namespace PFound.ContentDelivery.Core.Tests
             var bundle = new CatalogBundle { Name = "b", Hash = "expected-hash-that-wont-match" };
             var transport = new FakeTransport();
             transport.Put(Url(bundle.Hash), Payload("wrong-bytes"));
-            var provisioner = new BundleProvisioner(transport, dir, "https://cdn/", maxAttempts: 2);
+            var provisioner = new BundleProvisioner(transport, new BundlePlaces(dir), "https://cdn/", maxAttempts: 2);
 
             AssertThrows<ContentDeliveryException>(() => Wait(provisioner.EnsureBundleAsync(bundle)), "mismatch rejected");
             Assert(!File.Exists(Path.Combine(dir, bundle.Hash)), "corrupt bytes not cached");
@@ -539,7 +539,7 @@ namespace PFound.ContentDelivery.Core.Tests
             var bundle = new CatalogBundle { Name = "b", Hash = hash };
             var transport = new FakeTransport();
             transport.Put(Url(hash), real); // available — but must NOT be used
-            var provisioner = new BundleProvisioner(transport, dir, "https://cdn/");
+            var provisioner = new BundleProvisioner(transport, new BundlePlaces(dir), "https://cdn/");
 
             string path = Wait(provisioner.EnsureBundleAsync(bundle));
             Assert(File.Exists(path), "present cache file is served");
@@ -562,7 +562,7 @@ namespace PFound.ContentDelivery.Core.Tests
             var transport = new FakeTransport();
             transport.Put(Url(sharedHash), sharedBytes);
             transport.Put(Url(uiHash), uiBytes);
-            var provisioner = new BundleProvisioner(transport, dir, "https://cdn/");
+            var provisioner = new BundleProvisioner(transport, new BundlePlaces(dir), "https://cdn/");
 
             var paths = Wait(provisioner.EnsureClosureAsync(catalog.GetBundleClosure("bundle-ui")));
             AssertEqual(2, paths.Count, "both bundles provisioned");
@@ -783,7 +783,7 @@ namespace PFound.ContentDelivery.Core.Tests
             var bundle = new CatalogBundle { Name = "b", Hash = hash, UncompressedHash = rawHash, Compression = BundleCompression.Lzma };
             var transport = new FakeTransport();
             transport.Put(Url(hash), stored);
-            var provisioner = new BundleProvisioner(transport, dir, "https://cdn/");
+            var provisioner = new BundleProvisioner(transport, new BundlePlaces(dir), "https://cdn/");
 
             string path = Wait(provisioner.EnsureBundleAsync(bundle));
             AssertEqual(Path.Combine(dir, rawHash), path, "loadable cache file named by the uncompressed hash");
@@ -926,7 +926,7 @@ namespace PFound.ContentDelivery.Core.Tests
             var dir = Fresh(root);
             var transport = new FakeTransport();
             var bundles = PublishBundles(transport, 7);
-            var scheduler = new DownloadScheduler(new BundleProvisioner(transport, dir, "https://cdn/"),
+            var scheduler = new DownloadScheduler(new BundleProvisioner(transport, new BundlePlaces(dir), "https://cdn/"),
                 new DownloadSchedulerOptions { MaxConcurrency = 3, RetryBackoff = TimeSpan.Zero });
 
             var progress = new CapturingProgress();
@@ -944,7 +944,7 @@ namespace PFound.ContentDelivery.Core.Tests
             var dir = Fresh(root);
             var transport = new FakeTransport();
             var bundles = PublishBundles(transport, 4);
-            var scheduler = new DownloadScheduler(new BundleProvisioner(transport, dir, "https://cdn/"),
+            var scheduler = new DownloadScheduler(new BundleProvisioner(transport, new BundlePlaces(dir), "https://cdn/"),
                 new DownloadSchedulerOptions { Concurrency = SchedulerConcurrency.Sequential, RetryBackoff = TimeSpan.Zero });
 
             var result = Wait(scheduler.ProvisionAsync(bundles));
@@ -958,7 +958,7 @@ namespace PFound.ContentDelivery.Core.Tests
             var transport = new FakeTransport { FailFirst = 2 }; // first two attempts throw, third succeeds
             var bundles = PublishBundles(transport, 1);
             // provisioner gives up after 1 internal attempt → the scheduler's budget drives the retries.
-            var scheduler = new DownloadScheduler(new BundleProvisioner(transport, dir, "https://cdn/", maxAttempts: 1),
+            var scheduler = new DownloadScheduler(new BundleProvisioner(transport, new BundlePlaces(dir), "https://cdn/", maxAttempts: 1),
                 new DownloadSchedulerOptions { MaxItemRetries = 5, RetryBackoff = TimeSpan.Zero });
 
             var result = Wait(scheduler.ProvisionAsync(bundles));
@@ -971,7 +971,7 @@ namespace PFound.ContentDelivery.Core.Tests
             var dir = Fresh(root);
             var transport = new FakeTransport();
             var bundles = PublishBundles(transport, 1);
-            var scheduler = new DownloadScheduler(new BundleProvisioner(transport, dir, "https://cdn/"),
+            var scheduler = new DownloadScheduler(new BundleProvisioner(transport, new BundlePlaces(dir), "https://cdn/"),
                 new DownloadSchedulerOptions { EstimatedTotalBytes = long.MaxValue / 2 });
 
             AssertThrows<NotEnoughDiskCapacityException>(
@@ -987,7 +987,7 @@ namespace PFound.ContentDelivery.Core.Tests
             var transport = new FakeTransport { Corrupt = true }; // every fetch returns bytes that fail the hash
             transport.Put(Url(hash), payload);
             // provisioner gives up after 1 internal attempt so the scheduler's integrity budget drives the retries.
-            var scheduler = new DownloadScheduler(new BundleProvisioner(transport, dir, "https://cdn/", maxAttempts: 1),
+            var scheduler = new DownloadScheduler(new BundleProvisioner(transport, new BundlePlaces(dir), "https://cdn/", maxAttempts: 1),
                 new DownloadSchedulerOptions
                 {
                     MaxItemRetries = 10,          // a big TRANSIENT budget must NOT be used for corrupt bytes
@@ -1010,7 +1010,7 @@ namespace PFound.ContentDelivery.Core.Tests
             var bundles = new[] { new CatalogBundle { Name = "b", Hash = hash } };
             var transport = new FakeTransport { HangFirst = 1 }; // first attempt hangs; second returns good bytes
             transport.Put(Url(hash), payload);
-            var scheduler = new DownloadScheduler(new BundleProvisioner(transport, dir, "https://cdn/", maxAttempts: 1),
+            var scheduler = new DownloadScheduler(new BundleProvisioner(transport, new BundlePlaces(dir), "https://cdn/", maxAttempts: 1),
                 new DownloadSchedulerOptions
                 {
                     StallTimeout = TimeSpan.FromMilliseconds(150),
@@ -1032,7 +1032,7 @@ namespace PFound.ContentDelivery.Core.Tests
             var meter = new DownloadSpeedMeter(double.MaxValue);
             bool wentBad = false;
             meter.BadDetected += () => wentBad = true;
-            var scheduler = new DownloadScheduler(new BundleProvisioner(transport, dir, "https://cdn/"),
+            var scheduler = new DownloadScheduler(new BundleProvisioner(transport, new BundlePlaces(dir), "https://cdn/"),
                 new DownloadSchedulerOptions { RetryBackoff = TimeSpan.Zero, SpeedMeter = meter });
 
             var result = Wait(scheduler.ProvisionAsync(bundles));
@@ -1044,7 +1044,7 @@ namespace PFound.ContentDelivery.Core.Tests
             var good = new DownloadSpeedMeter(100000);
             bool hasChanged = false;
             good.RatingChanged += _ => hasChanged = true;
-            result = Wait(new DownloadScheduler(new BundleProvisioner(line, dir, "https://cdn/"), new DownloadSchedulerOptions { SpeedMeter = good })
+            result = Wait(new DownloadScheduler(new BundleProvisioner(line, new BundlePlaces(dir), "https://cdn/"), new DownloadSchedulerOptions { SpeedMeter = good })
                 .ProvisionAsync(PublishWithSizes(transport, 1000000)));
             Assert(result.Succeeded == 1 && good.LastBytesPerSecond > 100000, "it was fast: " + good.LastBytesPerSecond);
             Assert(!hasChanged, "and never told as a slow one");
@@ -1131,7 +1131,7 @@ namespace PFound.ContentDelivery.Core.Tests
             var content = new FakeTransport { FailFirst = 2 };
             var bundles = PublishBundles(content, 8);
             var transport = new SlowTransport(content);
-            var scheduler = new DownloadScheduler(new BundleProvisioner(transport, dir, "https://cdn/", maxAttempts: 1),
+            var scheduler = new DownloadScheduler(new BundleProvisioner(transport, new BundlePlaces(dir), "https://cdn/", maxAttempts: 1),
                 new DownloadSchedulerOptions { MaxConcurrency = 3, RetryBackoff = TimeSpan.FromMilliseconds(1) });
 
             var result = OneThread.Run(() => scheduler.ProvisionAsync(bundles));
@@ -1168,12 +1168,12 @@ namespace PFound.ContentDelivery.Core.Tests
                 var dir = Fresh(root);
                 var server = new FakeTransport();
                 var bundles = PublishWithSizes(server, 1000, 50, 300, 70);
-                Wait(new BundleProvisioner(server, dir, "https://cdn/").EnsureBundleAsync(bundles[3])); // it is there already
+                Wait(new BundleProvisioner(server, new BundlePlaces(dir), "https://cdn/").EnsureBundleAsync(bundles[3])); // it is there already
                 // The first one breaks off three times, so that its bytes begin again in the provisioner and in the scheduler.
                 var line = new BadLine(server) { BytesAtOnce = 100 };
                 line.Trouble(700, LineBreaks);
                 if (atOnce == 1) line.Trouble(300, LineBreaks).Trouble(900, LineBreaks);
-                var scheduler = new DownloadScheduler(new BundleProvisioner(line, dir, "https://cdn/", maxAttempts: 2),
+                var scheduler = new DownloadScheduler(new BundleProvisioner(line, new BundlePlaces(dir), "https://cdn/", maxAttempts: 2),
                     new DownloadSchedulerOptions { MaxConcurrency = atOnce, RetryBackoff = TimeSpan.Zero });
 
                 var progress = new AllProgress();
@@ -1201,7 +1201,7 @@ namespace PFound.ContentDelivery.Core.Tests
             var liar = new FakeTransport { CorruptFirst = 1 };
             var both = PublishWithSizes(liar, 20, 80);
             var bytes = new AllProgress();
-            Wait(new DownloadScheduler(new BundleProvisioner(new BadLine(liar), Fresh(root), "https://cdn/"),
+            Wait(new DownloadScheduler(new BundleProvisioner(new BadLine(liar), new BundlePlaces(Fresh(root)), "https://cdn/"),
                 new DownloadSchedulerOptions { Concurrency = SchedulerConcurrency.Sequential }).ProvisionAsync(both, bytes));
             AssertEqual("10 20 20 30 40 50 60 70 80 90 100 100", string.Join(" ", bytes.All.ConvertAll(p => p.BytesProvisioned)), "more than 20 came at first");
         }
@@ -1211,7 +1211,7 @@ namespace PFound.ContentDelivery.Core.Tests
             var server = new FakeTransport();
             var bundles = PublishWithSizes(server, 200, 200);
             bundles[1].SizeBytes = 0; // a catalog of an earlier build
-            var scheduler = new DownloadScheduler(new BundleProvisioner(new BadLine(server) { BytesAtOnce = 100 }, Fresh(root), "https://cdn/"),
+            var scheduler = new DownloadScheduler(new BundleProvisioner(new BadLine(server) { BytesAtOnce = 100 }, new BundlePlaces(Fresh(root)), "https://cdn/"),
                 new DownloadSchedulerOptions { Concurrency = SchedulerConcurrency.Sequential });
 
             var progress = new AllProgress();
@@ -1230,7 +1230,7 @@ namespace PFound.ContentDelivery.Core.Tests
             var bundles = PublishWithSizes(server, 30, 30, 30, 30);
             bundles[1].Hash = "nobody-has-this";
             server.Put(Url(bundles[3].Hash), Payload("other bytes than its name says"));
-            var scheduler = new DownloadScheduler(new BundleProvisioner(server, Fresh(root), "https://cdn/", maxAttempts: 2),
+            var scheduler = new DownloadScheduler(new BundleProvisioner(server, new BundlePlaces(Fresh(root)), "https://cdn/", maxAttempts: 2),
                 new DownloadSchedulerOptions { MaxItemRetries = 2, RetryBackoff = TimeSpan.Zero, IntegrityRetryBackoff = TimeSpan.Zero });
 
             var progress = new AllProgress();
@@ -1281,7 +1281,7 @@ namespace PFound.ContentDelivery.Core.Tests
             Assert(result.Skipped && result.Failures.Length == 0, "nothing is missing any more");
             AssertEqual(2, server.Calls, "one download for each");
 
-            var nothingInside = new CatalogContentDownloader(server, Fresh(root), remote, new Sha256ContentHasher());
+            var nothingInside = new CatalogContentDownloader(server, new BundlePlaces(Fresh(root)), remote, new Sha256ContentHasher());
             AssertEqual(3, Wait(nothingInside.DownloadCatalogContentAsync(catalog)).Succeeded, "an app that has nothing inside needs them all");
         }
 
@@ -1332,7 +1332,7 @@ namespace PFound.ContentDelivery.Core.Tests
                     finally { await Task.Delay(30); }
                 }
                 line.Trouble(50, StopsLate).Trouble(80, StopsLate).Trouble(0, StopsLate);
-                var scheduler = new DownloadScheduler(new BundleProvisioner(line, dir, "https://cdn/", maxAttempts: 1),
+                var scheduler = new DownloadScheduler(new BundleProvisioner(line, new BundlePlaces(dir), "https://cdn/", maxAttempts: 1),
                     new DownloadSchedulerOptions { MaxConcurrency = 3, RetryBackoff = TimeSpan.FromHours(1) });
 
                 OneThread.Run(async () =>
@@ -1361,7 +1361,7 @@ namespace PFound.ContentDelivery.Core.Tests
             var slow = new BadLine(server) { Pause = TimeSpan.FromMilliseconds(20) }; // 40 times
             var clock = System.Diagnostics.Stopwatch.StartNew();
             var result = OneThread.Run(() =>
-                new DownloadScheduler(new BundleProvisioner(slow, Fresh(root), "https://cdn/"), options).ProvisionAsync(bundles));
+                new DownloadScheduler(new BundleProvisioner(slow, new BundlePlaces(Fresh(root)), "https://cdn/"), options).ProvisionAsync(bundles));
             Assert(clock.Elapsed > options.StallTimeout, "it takes longer than the limit");
             AssertEqual("1 1", result.Succeeded + " " + server.Calls, "but bytes come all the time, so it goes on");
 
@@ -1377,7 +1377,7 @@ namespace PFound.ContentDelivery.Core.Tests
             }
             silent = new BadLine(server).Trouble(50, FallsSilent).Trouble(70, FallsSilent);
             result = OneThread.Run(() =>
-                new DownloadScheduler(new BundleProvisioner(silent, Fresh(root), "https://cdn/"), options).ProvisionAsync(bundles));
+                new DownloadScheduler(new BundleProvisioner(silent, new BundlePlaces(Fresh(root)), "https://cdn/"), options).ProvisionAsync(bundles));
             AssertEqual("1 3", result.Failed + " " + server.Calls, "both attempts fell silent");
             Assert(result.Failures[0].Error is NetworkException && result.Failures[0].Error.Message.Contains("'b0' stalled"), "it says so, and not: " + result.Failures[0]);
             AssertEqual(1, mostAtOnce, "the second one began when the first had ended");
@@ -1389,7 +1389,7 @@ namespace PFound.ContentDelivery.Core.Tests
             var transport = new FakeTransport();
             var bundles = PublishBundles(transport, 2);
             var hasher = new WatchedHasher();
-            var provisioner = new BundleProvisioner(transport, dir, "https://cdn/", hasher: hasher);
+            var provisioner = new BundleProvisioner(transport, new BundlePlaces(dir), "https://cdn/", hasher: hasher);
 
             var paths = OneThread.Run(() => provisioner.EnsureClosureAsync(bundles));
 
@@ -1418,8 +1418,8 @@ namespace PFound.ContentDelivery.Core.Tests
             var hasher = new WatchedHasher();
             var provisioners = new[]
             {
-                new BundleProvisioner(transport, dir, "https://cdn/", maxAttempts: 1, hasher: hasher),
-                new BundleProvisioner(transport, dir, "https://cdn/", maxAttempts: 1, hasher: hasher),
+                new BundleProvisioner(transport, new BundlePlaces(dir), "https://cdn/", maxAttempts: 1, hasher: hasher),
+                new BundleProvisioner(transport, new BundlePlaces(dir), "https://cdn/", maxAttempts: 1, hasher: hasher),
             };
             var paths = OneThread.Run(() =>
             {
@@ -1440,7 +1440,7 @@ namespace PFound.ContentDelivery.Core.Tests
             var dir = Fresh(root);
             var transport = new FakeTransport { HangFirst = 1 };
             var bundles = PublishBundles(transport, 2);
-            var provisioner = new BundleProvisioner(transport, dir, "https://cdn/", maxAttempts: 1);
+            var provisioner = new BundleProvisioner(transport, new BundlePlaces(dir), "https://cdn/", maxAttempts: 1);
 
             OneThread.Run(async () =>
             {
@@ -1471,8 +1471,8 @@ namespace PFound.ContentDelivery.Core.Tests
             var transport = new FakeTransport { FailFirst = 3 };
             var bundle = PublishBundles(transport, 1)[0];
             var slow = new SlowTransport(transport);
-            var preload = new BundleProvisioner(slow, dir, "https://cdn/"); // three attempts for each download
-            var load = new BundleProvisioner(slow, dir, "https://cdn/");
+            var preload = new BundleProvisioner(slow, new BundlePlaces(dir), "https://cdn/"); // three attempts for each download
+            var load = new BundleProvisioner(slow, new BundlePlaces(dir), "https://cdn/");
 
             OneThread.Run(async () =>
             {
@@ -1520,7 +1520,7 @@ namespace PFound.ContentDelivery.Core.Tests
                 var line = new BadLine(server).Trouble(100, _ => { during = FilesIn(dir); return Task.CompletedTask; });
                 string whileChecked = null;
                 var hasher = new CallingHasher(() => whileChecked = FilesIn(dir));
-                var provisioner = new BundleProvisioner(line, dir, "https://cdn/", hasher: hasher);
+                var provisioner = new BundleProvisioner(line, new BundlePlaces(dir), "https://cdn/", hasher: hasher);
 
                 string path = Wait(provisioner.EnsureBundleAsync(bundle));
                 string name = Path.GetFileName(path);
@@ -1553,12 +1553,12 @@ namespace PFound.ContentDelivery.Core.Tests
 
                 var always = new BadLine(server).Trouble(50, LineBreaks).Trouble(0, LineBreaks).Trouble(490, LineBreaks);
                 var error = Catch<RetryCountExceededException>(
-                    () => Wait(new BundleProvisioner(always, dir, "https://cdn/").EnsureBundleAsync(bundle)), "three times is enough");
+                    () => Wait(new BundleProvisioner(always, new BundlePlaces(dir), "https://cdn/").EnsureBundleAsync(bundle)), "three times is enough");
                 AssertEqual("the line broke", error.InnerException.Message, "it says why");
                 AssertEqual("", FilesIn(dir), "nothing half is left");
 
                 var once = new BadLine(server).Trouble(490, LineBreaks);
-                string path = Wait(new BundleProvisioner(once, dir, "https://cdn/").EnsureBundleAsync(bundle));
+                string path = Wait(new BundleProvisioner(once, new BundlePlaces(dir), "https://cdn/").EnsureBundleAsync(bundle));
                 AssertEqual(500, File.ReadAllBytes(path).Length, "the second attempt brings all of it");
                 AssertEqual(Path.GetFileName(path), FilesIn(dir), "and nothing else is there");
                 AssertEqual(5, server.Calls, "three attempts, then two");
@@ -1572,7 +1572,7 @@ namespace PFound.ContentDelivery.Core.Tests
                 var dir = Fresh(root);
                 var server = new FakeTransport { Corrupt = true };
                 var bundle = PublishBothKinds(server)[i];
-                var provisioner = new BundleProvisioner(new BadLine(server), dir, "https://cdn/");
+                var provisioner = new BundleProvisioner(new BadLine(server), new BundlePlaces(dir), "https://cdn/");
 
                 var error = Catch<RetryCountExceededException>(() => Wait(provisioner.EnsureBundleAsync(bundle)), "never the right ones");
                 Assert(error.InnerException is HashMismatchException, "it says why, and not " + error.InnerException);
@@ -1596,7 +1596,7 @@ namespace PFound.ContentDelivery.Core.Tests
                 var bundle = PublishBothKinds(server)[i];
                 var space = new FakeDiskSpace { Free = bundle.SizeBytes - 1 };
                 var line = new BadLine(server);
-                var provisioner = new BundleProvisioner(line, dir, "https://cdn/", diskSpace: space);
+                var provisioner = new BundleProvisioner(line, new BundlePlaces(dir), "https://cdn/", diskSpace: space);
 
                 var before = Catch<NotEnoughDiskCapacityException>(() => Wait(provisioner.EnsureBundleAsync(bundle)), "one byte is missing");
                 Assert(before.Message.Contains("'" + bundle.Name + "'") && before.Message.Contains((bundle.SizeBytes - 1).ToString()),
@@ -1628,7 +1628,7 @@ namespace PFound.ContentDelivery.Core.Tests
             packed.Hash = ContentHash.Compute(small);
             packed.SizeBytes = small.Length;
             content.Put(Url(packed.Hash), small);
-            var unpacks = new BundleProvisioner(content, folder, "https://cdn/", diskSpace: new FakeDiskSpace { Free = 9999 });
+            var unpacks = new BundleProvisioner(content, new BundlePlaces(folder), "https://cdn/", diskSpace: new FakeDiskSpace { Free = 9999 });
             var error = Catch<NotEnoughDiskCapacityException>(() => Wait(unpacks.EnsureBundleAsync(packed)), "one byte is missing");
             Assert(error.Message.Contains("10000"), "it says what it needs, and not: " + error.Message);
             AssertEqual("", FilesIn(folder), "nothing was begun");
@@ -1644,7 +1644,7 @@ namespace PFound.ContentDelivery.Core.Tests
                     var server = new FakeTransport();
                     var bundle = new CatalogBundle { Name = "b", Hash = ContentHash.Compute(stored), UncompressedHash = "unpacked", Compression = BundleCompression.Lzma };
                     server.Put(Url(bundle.Hash), stored);
-                    var provisioner = new BundleProvisioner(server, dir, "https://cdn/", diskSpace: new FakeDiskSpace { Free = free });
+                    var provisioner = new BundleProvisioner(server, new BundlePlaces(dir), "https://cdn/", diskSpace: new FakeDiskSpace { Free = free });
 
                     AssertThrows<DecompressionFailedException>(() => Wait(provisioner.EnsureBundleAsync(bundle)), stored.Length + " bytes, room: " + free);
                     AssertEqual(1, server.Calls, "the next download would bring the same bytes");
@@ -1663,7 +1663,7 @@ namespace PFound.ContentDelivery.Core.Tests
                 bool hasStopped = false;
                 // It needs a moment to stop, as a real one does.
                 var line = new BadLine(server).Trouble(100, async _ => { cancelled.Cancel(); await Task.Delay(30); hasStopped = true; });
-                var provisioner = new BundleProvisioner(line, dir, "https://cdn/");
+                var provisioner = new BundleProvisioner(line, new BundlePlaces(dir), "https://cdn/");
 
                 OneThread.Run(async () =>
                 {
@@ -1685,7 +1685,7 @@ namespace PFound.ContentDelivery.Core.Tests
                     var dir = Fresh(root);
                     var server = new FakeTransport();
                     var bundle = PublishBothKinds(server)[i];
-                    var provisioner = new BundleProvisioner(new BadLine(server), dir, "https://cdn/");
+                    var provisioner = new BundleProvisioner(new BadLine(server), new BundlePlaces(dir), "https://cdn/");
                     string path = provisioner.GetCachePath(bundle);
                     byte[] left = isRight ? Wait(server.DownloadBytesAsync(Url(PublishBothKinds(server)[0].Hash))) : Payload("half a bun");
                     foreach (string ending in new[] { ".part", ".part.tmp", ".tmp" }) File.WriteAllBytes(path + ending, left);
@@ -1702,7 +1702,7 @@ namespace PFound.ContentDelivery.Core.Tests
             var folder = Fresh(root);
             var plain = PublishBothKinds(new FakeTransport())[0];
             File.WriteAllText(Path.Combine(folder, plain.Hash + ".part"), "half a bun");
-            var full = new BundleProvisioner(new FakeTransport(), folder, "https://cdn/", diskSpace: new FakeDiskSpace { Free = 1 });
+            var full = new BundleProvisioner(new FakeTransport(), new BundlePlaces(folder), "https://cdn/", diskSpace: new FakeDiskSpace { Free = 1 });
             AssertThrows<NotEnoughDiskCapacityException>(() => Wait(full.EnsureBundleAsync(plain)), "no room for the whole");
             AssertEqual("", FilesIn(folder), "but the old piece is gone");
         }
@@ -1717,7 +1717,7 @@ namespace PFound.ContentDelivery.Core.Tests
                 var bundle = PublishBothKinds(server)[i];
                 string path = null;
                 var line = new BadLine(server).Trouble(100, _ => { File.WriteAllText(path, "from the other one"); return Task.CompletedTask; });
-                var provisioner = new BundleProvisioner(line, dir, "https://cdn/");
+                var provisioner = new BundleProvisioner(line, new BundlePlaces(dir), "https://cdn/");
                 path = provisioner.GetCachePath(bundle);
 
                 Wait(provisioner.EnsureBundleAsync(bundle));
@@ -1730,7 +1730,7 @@ namespace PFound.ContentDelivery.Core.Tests
         {
             var bundle = new CatalogBundle { Name = "b", Hash = "h" };
             var error = Catch<RetryCountExceededException>(
-                () => Wait(new BundleProvisioner(new GivingUpTransport(), Fresh(root), "https://cdn/").EnsureBundleAsync(bundle)),
+                () => Wait(new BundleProvisioner(new GivingUpTransport(), new BundlePlaces(Fresh(root)), "https://cdn/").EnsureBundleAsync(bundle)),
                 "nobody has cancelled, so nobody may see a cancellation");
             AssertEqual("gave up", error.InnerException.Message, "it says why");
         }
@@ -1744,12 +1744,12 @@ namespace PFound.ContentDelivery.Core.Tests
                 var line = new BadLine(server) { BytesAtOnce = 200 }.Trouble(400, LineBreaks);
 
                 var heard = new Heard();
-                Wait(new BundleProvisioner(line, Fresh(root), "https://cdn/").EnsureBundleAsync(bundle, heard, CancellationToken.None));
+                Wait(new BundleProvisioner(line, new BundlePlaces(Fresh(root)), "https://cdn/").EnsureBundleAsync(bundle, heard, CancellationToken.None));
                 string end = bundle.SizeBytes + ", " + bundle.SizeBytes; // the transport and then the one who has the file
                 AssertEqual("200, 400, 200, 400, " + end, string.Join(", ", heard.All), "as it comes, from the beginning for each attempt");
 
                 var atTheEnd = new Heard();
-                Wait(new BundleProvisioner(server, Fresh(root), "https://cdn/").EnsureBundleAsync(bundle, atTheEnd, CancellationToken.None));
+                Wait(new BundleProvisioner(server, new BundlePlaces(Fresh(root)), "https://cdn/").EnsureBundleAsync(bundle, atTheEnd, CancellationToken.None));
                 AssertEqual(bundle.SizeBytes.ToString(), string.Join(", ", atTheEnd.All), "a transport that cannot be watched: all of it at once");
             }
         }
@@ -1785,7 +1785,7 @@ namespace PFound.ContentDelivery.Core.Tests
             transport.Put(Url(bundles[0].Hash), raw);
             transport.Put(Url(bundles[1].Hash), packed);
             var hasher = new WatchedHasher();
-            var provisioner = new BundleProvisioner(transport, dir, "https://cdn/", hasher: hasher);
+            var provisioner = new BundleProvisioner(transport, new BundlePlaces(dir), "https://cdn/", hasher: hasher);
 
             string path = Wait(provisioner.EnsureBundleAsync(bundles[0]));
             Assert(!OneThread.Run(() => provisioner.DeleteDamagedAsync(bundles[0])).Retryable, "the bytes are right, others would not come");
@@ -1827,7 +1827,7 @@ namespace PFound.ContentDelivery.Core.Tests
             {
                 var transport = new FakeTransport();
                 var bundle = PublishBundles(transport, 1)[0];
-                var provisioner = new BundleProvisioner(transport, Fresh(root), "https://cdn/", hasher: new FakeReader(_ => throw error));
+                var provisioner = new BundleProvisioner(transport, new BundlePlaces(Fresh(root)), "https://cdn/", hasher: new FakeReader(_ => throw error));
                 string path = Wait(provisioner.EnsureBundleAsync(bundle));
 
                 var (retryable, why) = Wait(provisioner.DeleteDamagedAsync(bundle));
@@ -1840,7 +1840,7 @@ namespace PFound.ContentDelivery.Core.Tests
             // This error says nothing about the file, only that the app has to close some others first.
             var content = new FakeTransport();
             var whole = PublishBundles(content, 1)[0];
-            var busy = new BundleProvisioner(content, Fresh(root), "https://cdn/",
+            var busy = new BundleProvisioner(content, new BundlePlaces(Fresh(root)), "https://cdn/",
                 hasher: new FakeReader(_ => throw new IOException("Too many open files", unchecked((int)0x80070004))));
             string stays = Wait(busy.EnsureBundleAsync(whole));
             var end = Wait(busy.DeleteDamagedAsync(whole));
@@ -1854,7 +1854,7 @@ namespace PFound.ContentDelivery.Core.Tests
             var dir = Fresh(root);
             var transport = new FakeTransport();
             var bundle = PublishBundles(transport, 1)[0];
-            var provisioner = new BundleProvisioner(transport, dir, "https://cdn/");
+            var provisioner = new BundleProvisioner(transport, new BundlePlaces(dir), "https://cdn/");
             string path = Wait(provisioner.EnsureBundleAsync(bundle));
             File.WriteAllBytes(path, Payload("half a bun"));
 
@@ -1874,7 +1874,7 @@ namespace PFound.ContentDelivery.Core.Tests
         {
             var transport = new FakeTransport { FailFirst = 1 };
             var bundle = PublishBundles(transport, 1)[0];
-            var provisioner = new BundleProvisioner(new SlowTransport(transport), Fresh(root), "https://cdn/", maxAttempts: 1,
+            var provisioner = new BundleProvisioner(new SlowTransport(transport), new BundlePlaces(Fresh(root)), "https://cdn/", maxAttempts: 1,
                 hasher: new FakeReader(path =>
                 {
                     File.Delete(path);

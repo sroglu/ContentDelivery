@@ -47,12 +47,6 @@ namespace PFound.ContentDelivery
             _registry = new LoadedBundleRegistry(_provisioner);
         }
 
-        /// <summary>For an app without content inside: every bundle is a download and goes into <paramref name="cacheDirectory"/>.</summary>
-        public RemoteBundleAssetSource(
-            Catalog catalog, IDownloadTransport transport, string cacheDirectory, string baseUrl,
-            IContentHasher hasher = null, IDiskSpace diskSpace = null)
-            : this(catalog, transport, new BundlePlaces(cacheDirectory), baseUrl, hasher, diskSpace) { }
-
         public async UniTask<T> LoadAsync<T>(AssetAddress address) where T : Object
         {
             if (!address.IsValid) return null;
