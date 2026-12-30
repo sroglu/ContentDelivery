@@ -251,6 +251,9 @@ namespace PFound.ContentDelivery.Core
         /// <summary>False when the file is not there.</summary>
         bool TryGetSize(string file, out long bytes);
 
+        /// <summary>Reads the whole file. False when it is not there or cannot be read.</summary>
+        bool TryHash(string file, IContentHasher hasher, out string hash);
+
         /// <summary>The names of all files that lie directly in the folder.</summary>
         IReadOnlyList<string> Files();
 
@@ -283,6 +286,14 @@ namespace PFound.ContentDelivery.Core
             var info = new FileInfo(PathOf(file));
             bytes = info.Exists ? info.Length : 0;
             return info.Exists;
+        }
+
+        public bool TryHash(string file, IContentHasher hasher, out string hash)
+        {
+            string computed = string.Empty;
+            bool isRead = File.Exists(PathOf(file)) && Try(() => computed = hasher.ComputeFile(PathOf(file)));
+            hash = computed;
+            return isRead;
         }
 
         public IReadOnlyList<string> Files()

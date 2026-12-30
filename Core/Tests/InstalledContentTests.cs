@@ -46,6 +46,7 @@ namespace PFound.ContentDelivery.Core.Tests
             Program.Run("InstalledContent: the clean-up deletes no bundle when it cannot know who needs it", Sweep_CatalogNotReadable);
             Program.Run("InstalledContent: the clean-up keeps what the note on a full disk still names, and makes room", Sweep_FullDisk);
             Program.Run("InstalledContent: a bundle with a wrong size is loaded again", MissingBundles_WrongSize);
+            Program.Run("InstalledContent: a wrong size in a catalog takes no file away from another content", MissingBundles_WrongSizeInCatalog);
             Program.Run("InstalledContent: calls in a wrong order are told", WrongOrder);
             Program.Run("InstalledContent: an app without content inside", NothingInside);
 
@@ -107,6 +108,13 @@ namespace PFound.ContentDelivery.Core.Tests
                 return isThere;
             }
 
+            public bool TryHash(string file, IContentHasher hasher, out string hash)
+            {
+                bool isThere = Stored.TryGetValue(file, out byte[] stored);
+                hash = isThere ? hasher.Compute(stored) : string.Empty;
+                return isThere;
+            }
+
             public IReadOnlyList<string> Files() => new List<string>(Stored.Keys);
 
             public bool TryWriteUnfinished(string file, byte[] bytes)
@@ -144,18 +152,28 @@ namespace PFound.ContentDelivery.Core.Tests
             public void Delete(string file)
             {
                 Moment();
-                Deleting(file);
+                if (Stored.ContainsKey(file)) Deleting(file);
                 Stored.Remove(file);
             }
         }
 
-        /// <summary>What the bytes are is their hash, so a test can read it.</summary>
-        private sealed class TextHasher : IContentHasher
+        /// <summary>The digits of the bytes are their hash. So no two files have the same one.</summary>
+        private sealed class DigitHasher : IContentHasher
         {
-            public string Compute(byte[] data) => Encoding.UTF8.GetString(data);
+            private const string Digits = "0123456789abcdef";
+
+            public string Compute(byte[] data)
+            {
+                var digits = new char[2 * data.Length];
+                for (int i = 0; i < digits.Length; i++) digits[i] = Digits[i % 2 == 0 ? data[i / 2] >> 4 : data[i / 2] & 15];
+                return new string(digits).PadLeft(16, '0');
+            }
+
             public string ComputeFile(string path) => throw new NotSupportedException();
             public bool Verify(byte[] data, string expectedHash) => Compute(data) == expectedHash;
         }
+
+        private static readonly IContentHasher Hasher = new DigitHasher();
 
         /// <summary>A content as the owner makes it. The file of its catalog holds only its name.</summary>
         private class Content
@@ -169,17 +187,16 @@ namespace PFound.ContentDelivery.Core.Tests
                 Catalog = new Catalog(bundles, Array.Empty<CatalogAsset>());
             }
 
-            public byte[] File => Encoding.UTF8.GetBytes(Name);
-            public string Hash => Name;
+            public byte[] File => BytesOf(Name);
+            public string Hash => HashOf(Name);
             public IEnumerable<string> BundleFiles => Catalog.AllBundles.Select(bundle => bundle.Hash);
             public override string ToString() => Name;
         }
 
-        // A readable name as the digits of a hash.
-        private static string HashOf(string bundle) =>
-            string.Concat(Encoding.UTF8.GetBytes(bundle).Select(letter => letter.ToString("x2"))).PadLeft(16, '0');
+        // What a file is called in the tests is also what stands in it. A bundle lies there under the hash of that.
+        private static byte[] BytesOf(string name) => Encoding.UTF8.GetBytes(name);
 
-        private static byte[] BytesOf(string bundle) => new byte[bundle.Length];
+        private static string HashOf(string name) => Hasher.Compute(BytesOf(name));
 
         private static CatalogBundle Bundle(string name) =>
             new CatalogBundle { Name = name, Hash = HashOf(name), SizeBytes = BytesOf(name).Length };
@@ -206,7 +223,7 @@ namespace PFound.ContentDelivery.Core.Tests
             /// <summary>As the next start does it.</summary>
             public InstalledContent Open()
             {
-                var files = new DownloadedFiles(Disk, IsInTheApp, bytes => _contents[Encoding.UTF8.GetString(bytes)].Catalog, new TextHasher());
+                var files = new DownloadedFiles(Disk, IsInTheApp, bytes => _contents[Encoding.UTF8.GetString(bytes)].Catalog, Hasher);
                 return new InstalledContent(Disk, AppVersion, InTheApp.Name, files);
             }
 
@@ -229,7 +246,7 @@ namespace PFound.ContentDelivery.Core.Tests
             {
                 Disk.Stored[content.Name] = content.File;
                 foreach (CatalogBundle bundle in content.Catalog.AllBundles)
-                    if (!IsInTheApp(bundle)) Disk.Stored[bundle.Hash] = new byte[bundle.SizeBytes];
+                    if (!IsInTheApp(bundle)) Disk.Stored[bundle.Hash] = BytesOf(bundle.Name);
                 return new NotedContent(content.Name, content.Hash);
             }
 
@@ -237,7 +254,7 @@ namespace PFound.ContentDelivery.Core.Tests
             {
                 Disk.Stored[content.Name] = content.File;
                 foreach (CatalogBundle bundle in session.MissingBundles(content.Catalog))
-                    Disk.Stored[bundle.Hash] = new byte[bundle.SizeBytes];
+                    Disk.Stored[bundle.Hash] = BytesOf(bundle.Name);
                 session.Ready(content.Name, content.Hash);
             }
 
@@ -1118,6 +1135,44 @@ namespace PFound.ContentDelivery.Core.Tests
             AssertThrows<ArgumentNullException>(() => session.MissingBundles(null), "no catalog");
         }
 
+        private static void MissingBundles_WrongSizeInCatalog()
+        {
+            foreach (int wrong in new[] { -1, 1 })
+                foreach (bool isRunning in new[] { false, true })
+                {
+                    string what = "the size is wrong by " + wrong + ", the session runs: " + isRunning;
+                    var tablet = new Tablet();
+                    Content good = tablet.Make(4, "forest", "lake", "sea");
+                    tablet.StartThatWorks(good);
+                    CatalogBundle sea = Bundle("sea");
+                    sea.SizeBytes += wrong;
+                    Content next = tablet.Make("catalog_camp_v1.0_b5_prod_50.lzma", new[] { Bundle("forest"), sea, Bundle("river") });
+
+                    InstalledContent session = tablet.Open();
+                    if (isRunning) session.Begin();
+                    AssertEqual(ContentVerdict.Load, session.Judge(next.Name), what);
+                    tablet.Disk.Stored[next.Name] = next.File;
+                    AssertEqual("river", string.Join(" ", session.MissingBundles(next.Catalog).Select(bundle => bundle.Name)), what + ": the sea is here");
+
+                    // The line breaks.
+                    if (!isRunning) AssertEqual(good.Name, session.Begin(), what);
+                    AssertEqual(good.Name, tablet.Open().Chosen, what + ": it still has all its files");
+
+                    AssertEqual(next.Name, tablet.Start(next).Chosen, what + ": the new one is complete when the rest is here");
+                    AssertEqual(next.Name, tablet.Open().Chosen, what + ": also for the next start");
+                    tablet.Disk.Stored[HashOf("sea")] = BytesOf("s?a");
+                    AssertEqual(good.Name, tablet.Open().Chosen, what + ": other bytes are found when the size does not fit");
+
+                    // And then the sea is gone for all who need it.
+                    session = tablet.Open();
+                    AssertEqual(ContentVerdict.Load, session.Judge(next.Name), what + ": its sea is damaged");
+                    AssertEqual("sea", string.Join(" ", session.MissingBundles(next.Catalog).Select(bundle => bundle.Name)), what);
+                    Assert(session.IsContentOfTheApp, what + ": the good one is not complete any more either");
+                    tablet.Load(session, next);
+                    AssertEqual(next.Name, session.Begin(), what + ": it is here again");
+                }
+        }
+
         private static void WrongOrder()
         {
             var tablet = new Tablet();
@@ -1447,6 +1502,7 @@ namespace PFound.ContentDelivery.Core.Tests
                 "the app says no", "a damaged file", "a good content damaged", "gone back", "gone back by loading it", "gone back to the app",
                 "never loaded again", "for another app", "not counted, so not taken", "ended in the middle of the note", "only an unfinished note",
                 "a start without news", "cleaned up", "the last good one taken again", "taken back while it runs",
+                "taken although its catalog says a wrong size", "a damaged file deleted before the download",
             };
 
             public readonly Dictionary<string, int> Seen = new Dictionary<string, int>();
@@ -1542,6 +1598,8 @@ namespace PFound.ContentDelivery.Core.Tests
                 var bundles = new List<CatalogBundle> { Bundle("only" + number) };
                 foreach (string shared in new[] { "forest", "lake", "river" })
                     if (Chance(2)) bundles.Add(Bundle(shared));
+                foreach (CatalogBundle bundle in bundles)
+                    if (Chance(15)) bundle.SizeBytes += Chance(2) ? 1 : -1; // a mistake in the catalog, the bundle is all right
                 if (Chance(2)) bundles.Add(new CatalogBundle { Name = "size not known", Hash = HashOf("size not known") });
 
                 string name = version > 0 ? CatalogNameVersion.Compose("camp", version + ".0", number, "prod") : "catalog_free" + number + ".lzma";
@@ -1612,6 +1670,7 @@ namespace PFound.ContentDelivery.Core.Tests
                 _hasNews = !_isSettled;
                 _heard = _loading = string.Empty;
                 foreach (Published content in _published) content.IsBad |= content.Tries >= 2;
+                _disk.Deleting = CheckDeletedToLoad;
                 try
                 {
                     Session(_tablet.Open());
@@ -1628,6 +1687,13 @@ namespace PFound.ContentDelivery.Core.Tests
                 if (_hasNews) return;
                 Assert(_disk.Writes == 0, Quiet);
                 See("a start without news");
+            }
+
+            // Somebody may use it just now, or need it at the next start. Not when it is damaged, then it is of no use to anybody.
+            private void CheckDeletedToLoad(string file)
+            {
+                Assert(IsDamaged(file), Files + ", but " + file + " was, and it was all right");
+                See("a damaged file deleted before the download");
             }
 
             private void Session(InstalledContent session)
@@ -1815,6 +1881,8 @@ namespace PFound.ContentDelivery.Core.Tests
                 if (_inUse != chosen && _disk.Has == FakeDisk.Trouble.NoRoom) chosen.MostTries = mostTries;
 
                 CheckTaken(_inUse);
+                if (_inUse != _inTheApp && _inUse.Catalog.AllBundles.Any(bundle => bundle.SizeBytes > 0 && bundle.SizeBytes != bundle.Name.Length))
+                    See("taken although its catalog says a wrong size");
                 if (_disk.Refused == 0) Assert(_inUse == chosen, Newest);
                 else if (_inUse != chosen) See("not counted, so not taken");
                 if (_disk.Refused == 0 && _inUse == _due) // now it has the place of an older one on trial, and that one is forgotten
@@ -1825,9 +1893,6 @@ namespace PFound.ContentDelivery.Core.Tests
                     if (_inUse.Tries == 2 && _inUse.Kind != Kind.Works) See("broken content taken twice");
                     if (_inUse.Tries == 1) See(_heard == _inUse.Name ? "new content taken by the start that finds it" : "new content taken by a later start");
                 }
-
-                var files = new HashSet<string>(FilesOf(_inUse));
-                _disk.Deleting = file => Assert(file != NoteFile.FileName && !(files.Contains(file) && _inUse != _inTheApp), Files + ": " + file);
             }
 
             private void OpenFirstScreen(InstalledContent session)
@@ -1888,7 +1953,10 @@ namespace PFound.ContentDelivery.Core.Tests
             private void CleanUp(InstalledContent session)
             {
                 var before = new HashSet<string>(_disk.Stored.Keys);
+                var inUse = new HashSet<string>(FilesOf(_inUse)) { NoteFile.FileName };
+                _disk.Deleting = file => Assert(!inUse.Contains(file), Files + ": " + file);
                 session.Sweep();
+                _disk.Deleting = CheckDeletedToLoad;
                 Tell("  It is cleaned up.", "");
                 if (_disk.Refused > 0) return; // the note on the disk is not the one of this session, and the files of both stay
 
@@ -1944,10 +2012,15 @@ namespace PFound.ContentDelivery.Core.Tests
             private bool IsComplete(Published content) =>
                 content == _inTheApp || (IsCatalogHere(content) && content.Catalog.AllBundles.All(bundle =>
                     IsInTheApp(bundle) ||
-                    (_disk.Stored.TryGetValue(bundle.Hash, out byte[] bytes) && (bundle.SizeBytes == 0 || bytes.Length == bundle.SizeBytes))));
+                    (_disk.Stored.TryGetValue(bundle.Hash, out byte[] bytes) &&
+                     (bundle.SizeBytes == 0 || bytes.Length == bundle.SizeBytes || !IsDamaged(bundle.Hash)))));
 
+            // Of the content in use: this one does not come out of the app and has other bytes than its name says.
             private bool IsDamaged(CatalogBundle bundle) =>
-                !IsInTheApp(bundle) && _disk.Stored.TryGetValue(bundle.Hash, out byte[] bytes) && !bytes.SequenceEqual(BytesOf(bundle.Name));
+                !IsInTheApp(bundle) && _disk.Stored.ContainsKey(bundle.Hash) && IsDamaged(bundle.Hash);
+
+            private bool IsDamaged(string bundleFile) =>
+                _disk.Stored.TryGetValue(bundleFile, out byte[] bytes) && Hasher.Compute(bytes) != bundleFile;
         }
 
         // ---- real files --------------------------------------------------------------------------
@@ -1975,6 +2048,7 @@ namespace PFound.ContentDelivery.Core.Tests
             public readonly string Folder;
             public readonly Server Server = new Server();
             public readonly string InTheApp;
+            public int SizeIsWrongBy; // in the catalogs that are published now
             private readonly HashSet<string> _bundlesInTheApp = new HashSet<string>();
             private readonly IContentHasher _hasher = new Sha256ContentHasher();
 
@@ -1997,7 +2071,8 @@ namespace PFound.ContentDelivery.Core.Tests
                     Server.Files[_hasher.Compute(stored)] = stored;
                     bundles.Add(new CatalogBundle
                     {
-                        Name = name, Hash = _hasher.Compute(stored), UncompressedHash = _hasher.Compute(raw), SizeBytes = stored.Length,
+                        Name = name, Hash = _hasher.Compute(stored), UncompressedHash = _hasher.Compute(raw),
+                        SizeBytes = stored.Length + SizeIsWrongBy,
                         Compression = isPacked ? BundleCompression.Lzma : BundleCompression.None,
                     });
                 }
@@ -2080,6 +2155,12 @@ namespace PFound.ContentDelivery.Core.Tests
             File.WriteAllBytes(app.PathOf(third), catalog);
             Assert(app.Open().IsContentOfTheApp, "another byte in the catalog");
             AssertEqual(third, app.Start(third).Chosen, "it is loaded again");
+
+            app.SizeIsWrongBy = 1;
+            string fourth = app.Publish(4, "forest", "sea");
+            app.Server.Asked.Clear();
+            AssertEqual(fourth, app.Start(fourth).Chosen, "its catalog says a wrong size for the sea");
+            AssertEqual(1, app.Server.Asked.Count, "but the sea is here, so only the catalog was loaded");
         }
 
         private static void AssertFolder(RealApp app, string what, params string[] expected) =>

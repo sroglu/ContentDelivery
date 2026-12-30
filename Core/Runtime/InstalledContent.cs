@@ -86,7 +86,7 @@ namespace PFound.ContentDelivery.Core
         /// <param name="decode">
         /// Opens the bytes of a catalog file, see <see cref="CatalogCodec"/>. Throws when they are damaged.
         /// </param>
-        /// <param name="hasher">Has made the hashes that <see cref="Ready"/> gets.</param>
+        /// <param name="hasher">Has made the hashes that <see cref="Ready"/> gets, and the names of the bundles.</param>
         public static InstalledContent Open(
             string folder, string appVersion, string catalogInTheApp,
             Func<CatalogBundle, bool> isInTheApp, Func<byte[], Catalog> decode, IContentHasher hasher)
@@ -196,7 +196,7 @@ namespace PFound.ContentDelivery.Core
 
         /// <summary>
         /// The bundles that have to be loaded before a content is complete: they lie neither in the app nor among the downloads.
-        /// A file with a wrong size is deleted here, because <see cref="BundleProvisioner"/> trusts a file by its name and would
+        /// A file that is cut off is deleted here, because <see cref="BundleProvisioner"/> trusts a file by its name and would
         /// never fetch it again.
         /// </summary>
         /// <param name="catalog">
@@ -204,8 +204,12 @@ namespace PFound.ContentDelivery.Core
         /// bundle must be no path, because this can delete that file. Its catalog file has to lie among the downloads first:
         /// <see cref="Sweep"/> reads there which bundles it must not delete.
         /// </param>
-        public IReadOnlyList<CatalogBundle> MissingBundles(Catalog catalog) =>
-            _files.DeleteBrokenAndListMissing(catalog ?? throw new ArgumentNullException(nameof(catalog)));
+        public IReadOnlyList<CatalogBundle> MissingBundles(Catalog catalog)
+        {
+            var missing = _files.DeleteBrokenAndListMissing(catalog ?? throw new ArgumentNullException(nameof(catalog)));
+            if (!_hasBegun) Choose(); // the chosen one can have needed a file that was damaged
+            return missing;
+        }
 
         /// <summary>
         /// The content that had to be loaded is complete now. Before <see cref="Begin"/> it is chosen at once, later it waits for
@@ -341,7 +345,8 @@ namespace PFound.ContentDelivery.Core
 
         /// <summary>
         /// The catalog lies in the folder with the right bytes, and every bundle it names lies in the app or in the folder with
-        /// the right size. The bytes of the bundles are not read, that would take too long for every start.
+        /// the right size. The bytes of a bundle are only read when its size is another one, that would take too long for every
+        /// start.
         /// </summary>
         public bool IsComplete(NotedContent content)
         {
@@ -357,7 +362,7 @@ namespace PFound.ContentDelivery.Core
             foreach (CatalogBundle bundle in catalog.AllBundles)
             {
                 if (IsHere(bundle)) continue;
-                _folder.Delete(FileNameOf(bundle)); // when it lies there with a wrong size
+                _folder.Delete(FileNameOf(bundle)); // when it lies there and is damaged
                 missing.Add(bundle);
             }
             return missing;
@@ -366,11 +371,18 @@ namespace PFound.ContentDelivery.Core
         private bool IsHere(CatalogBundle bundle)
         {
             if (_isInTheApp(bundle)) return true;
-            if (!_folder.TryGetSize(FileNameOf(bundle), out long size)) return false;
+            string file = FileNameOf(bundle);
+            if (!_folder.TryGetSize(file, out long size)) return false;
             // The catalog knows the size of the download. A packed bundle lies here unpacked, and nobody has said how large.
             bool isKnown = bundle.SizeBytes > 0 && bundle.Compression == BundleCompression.None;
-            return !isKnown || size == bundle.SizeBytes;
+            // Another size can also be a mistake in this catalog. The file may belong to a content that works, so its bytes
+            // decide and not the catalog of one that nobody has tried yet.
+            return !isKnown || size == bundle.SizeBytes || HasRightBytes(file);
         }
+
+        // Its name is the hash of them.
+        private bool HasRightBytes(string file) =>
+            _folder.TryHash(file, _hasher, out string hash) && string.Equals(hash, file, StringComparison.OrdinalIgnoreCase);
 
         // As BundleProvisioner.GetCachePath names it.
         private static string FileNameOf(CatalogBundle bundle) =>
