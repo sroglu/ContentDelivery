@@ -221,7 +221,7 @@ namespace PFound.ContentDelivery
         internal static void UnloadAll(AssetOwner owner) => s_assets.GiveBackAll(owner);
 
         private static SharedLoads<AssetAddress, AssetOwner, LoadedAsset> NothingLoaded() =>
-            new SharedLoads<AssetAddress, AssetOwner, LoadedAsset>(Release, OnUnused);
+            new SharedLoads<AssetAddress, AssetOwner, LoadedAsset>(Release, OnUnused, OnOvertaken);
 
         // The source of an asset that nobody holds any more frees the backing resources (ref-counted bundle closure, etc.).
         // When it cannot, that is said here: at the end of a load nobody else would hear of it, and in a Dispose the assets
@@ -243,6 +243,15 @@ namespace PFound.ContentDelivery
         {
             if (s_deferredUnloadFrames > 0) s_deferredUnloads.Enqueue(address, Time.frameCount);
             else s_assets.CloseUnused(address);
+        }
+
+        // When the content is changed a running load begins again, and those who wait never hear of the error of the first one. So
+        // it is said here: a mistake that shows only during a change would never be found otherwise. A bundle that did not come
+        // has told its story itself. It can be the very reason for the change, and every address that needs it would have a line.
+        private static void OnOvertaken(AssetAddress address, System.Exception reason)
+        {
+            if (reason.Data.Contains(LoadedBundleRegistry.MissingBundle)) return;
+            Debug.LogWarning($"[ContentDelivery] The content was changed while '{address.Value}' was loading, and that load has failed. It does not count: {reason}");
         }
 
         /// <summary>Releases every entry whose deferred-unload grace window has elapsed as of <paramref name="currentFrame"/>.

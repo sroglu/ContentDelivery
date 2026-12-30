@@ -515,6 +515,21 @@ namespace PFound.ContentDelivery.Tests
         });
 
         [UnityTest]
+        public IEnumerator AChange_AnErrorOfALoadThatBeginsAgain_IsNoFailure_ButInTheLog() => UniTask.ToCoroutine(async () =>
+        {
+            var slow = SlowSource(out var gate);
+            slow.Error = new System.InvalidOperationException("a mistake in the code");
+            var next = Source("a");
+            var told = new HeardFailures();
+            var waits = Ask("a");
+            await AssetManager.ReplaceSourceAsync(slow, next);
+            LogAssert.Expect(LogType.Warning, new Regex("The content was changed while 'a' was loading.*InvalidOperationException: a mistake in the code"));
+            gate.TrySetResult();
+            Assert.AreSame(next.Map["a"], await waits);
+            CollectionAssert.IsEmpty(told);
+        });
+
+        [UnityTest]
         public IEnumerator AChange_WhenTheClosingFails_ItIsTold_AndNobodyWaitsForEver() => UniTask.ToCoroutine(async () =>
         {
             var old = new FakeClosableSource { ClosingError = new System.IO.IOException("it is stuck") };

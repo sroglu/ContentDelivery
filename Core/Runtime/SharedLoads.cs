@@ -19,7 +19,8 @@ namespace PFound.ContentDelivery.Core
             public readonly TKey Key;
             public readonly Dictionary<TOwner, int> References = new Dictionary<TOwner, int>();
             public Task<T> Load;
-            public T Thing; // null until it is there
+            public T Thing;
+            public bool IsThere; // false while it loads, and when there is no such thing
             public bool IsOutdated; // what the running load brings is not wanted any more
 
             public Entry(TKey key) { Key = key; }
@@ -32,6 +33,7 @@ namespace PFound.ContentDelivery.Core
         private readonly List<Entry> _setAside = new List<Entry>();
         private readonly Action<TKey, T> _close;
         private readonly Action<TKey> _unused;
+        private readonly Action<TKey, Exception> _overtaken;
 
         /// <param name="close">
         /// Closes a thing that nobody holds any more. It has to keep its errors for itself: at the end of a load nobody waits for
@@ -41,10 +43,15 @@ namespace PFound.ContentDelivery.Core
         /// Called when a thing that is there has lost its last reference. It calls <see cref="CloseUnused"/>, now or later.
         /// Null closes at once.
         /// </param>
-        public SharedLoads(Action<TKey, T> close, Action<TKey> unused = null)
+        /// <param name="overtaken">
+        /// Is told the error of a load that has to begin again (<see cref="SetAside"/>), because nobody who waits hears of it.
+        /// That it was cancelled is no error. Null = nobody wants to know.
+        /// </param>
+        public SharedLoads(Action<TKey, T> close, Action<TKey> unused = null, Action<TKey, Exception> overtaken = null)
         {
             _close = close ?? throw new ArgumentNullException(nameof(close));
             _unused = unused ?? CloseUnused;
+            _overtaken = overtaken ?? ((_, _) => { });
         }
 
         /// <summary>
@@ -108,7 +115,7 @@ namespace PFound.ContentDelivery.Core
             var leaving = new List<Entry>();
             foreach (var entry in _entries.Values)
             {
-                if (entry.Thing == null) entry.IsOutdated = true;
+                if (!entry.IsThere) entry.IsOutdated = true;
                 else if (which(entry.Thing)) leaving.Add(entry);
             }
             foreach (var entry in leaving)
@@ -137,7 +144,7 @@ namespace PFound.ContentDelivery.Core
         }
 
         /// <summary>Is it there? Not yet, as long as it loads.</summary>
-        public bool IsLoaded(TKey key) => _entries.TryGetValue(key, out var entry) && entry.Thing != null;
+        public bool IsLoaded(TKey key) => _entries.TryGetValue(key, out var entry) && entry.IsThere;
 
         /// <summary>Everything that is there and that a request would get.</summary>
         public IEnumerable<KeyValuePair<TKey, T>> Loaded
@@ -145,7 +152,7 @@ namespace PFound.ContentDelivery.Core
             get
             {
                 foreach (var entry in _entries.Values)
-                    if (entry.Thing != null) yield return new KeyValuePair<TKey, T>(entry.Key, entry.Thing);
+                    if (entry.IsThere) yield return new KeyValuePair<TKey, T>(entry.Key, entry.Thing);
             }
         }
 
@@ -175,7 +182,7 @@ namespace PFound.ContentDelivery.Core
             }
             finally
             {
-                if (entry.Thing == null)
+                if (!entry.IsThere)
                 {
                     // Before those who wait hear of it: the first of them can ask again at once.
                     _entries.Remove(entry.Key);
@@ -197,10 +204,21 @@ namespace PFound.ContentDelivery.Core
                 {
                     thing = await load();
                 }
-                catch (Exception) when (entry.IsOutdated) { }
+                catch (OperationCanceledException) when (entry.IsOutdated) { }
+                catch (Exception e) when (entry.IsOutdated)
+                {
+                    _overtaken(entry.Key, e);
+                }
 
-                if (!entry.IsOutdated) entry.Thing = thing;
-                else if (thing != null) _close(entry.Key, thing);
+                if (entry.IsOutdated)
+                {
+                    if (thing != null) _close(entry.Key, thing);
+                }
+                else
+                {
+                    entry.Thing = thing;
+                    entry.IsThere = thing != null;
+                }
             }
             while (entry.IsOutdated && entry.References.Count > 0);
         }
@@ -230,7 +248,7 @@ namespace PFound.ContentDelivery.Core
         }
 
         // What still loads is not unused yet, there is nothing to close. The end of the load looks again.
-        private static bool IsUnused(Entry entry) => entry.Thing != null && entry.References.Count == 0;
+        private static bool IsUnused(Entry entry) => entry.IsThere && entry.References.Count == 0;
 
         /// <summary>What one request took. It can be given back once.</summary>
         public sealed class Reference
