@@ -125,7 +125,8 @@ namespace PFound.ContentDelivery.Core.Tests
                 Run("SharedLoads: a load that fails is told once, before those who wait hear of it", () => SharedLoads_FailureIsToldOnce());
                 Run("SharedLoads: what was cancelled or is not waited for any more has not failed", () => SharedLoads_NoFailure());
                 Run("SharedLoads: what is set aside is loaded anew, and who holds it keeps it until he gives it back", () => SharedLoads_SetAside());
-                Run("SharedLoads: what is set aside and not held is closed, what still loads is not touched", () => SharedLoads_SetAsideUnused());
+                Run("SharedLoads: what is set aside and not held is closed", () => SharedLoads_SetAsideUnused());
+                Run("SharedLoads: a load that runs when others are set aside begins again, and nobody hears of the first one", () => SharedLoads_BeginsAgain());
                 Run("SharedLoads: who holds the old and the new one gives back the old one first, or all of them, or a certain one", () => SharedLoads_OldOneFirst());
                 Run("GrowingPause: what happens in every frame is told ever more seldom, and each word counts the silent ones", () => GrowingPause_EveryFrame());
                 Run("GrowingPause: each key has its own, and a new trouble is told at once", () => GrowingPause_Forgets());
@@ -2685,14 +2686,48 @@ namespace PFound.ContentDelivery.Core.Tests
             AssertEqual("", things.HeldOnes, "nobody holds it");
             things.Loads.CloseUnused("a");
             AssertEqual("a1", things.ClosedOnes, "when the wait would have been over nothing is left to close");
+        }
 
+        private static void SharedLoads_BeginsAgain()
+        {
+            // The first load brings something, that is closed.
             var slow = new SlowThing();
-            var waiting = slow.Take("ann").GetAsync();
+            var ann = slow.Take("ann").GetAsync();
             slow.Loads.SetAside(_ => throw new InvalidOperationException("there is nothing to ask about"));
             AssertEqual(1, slow.Loads.CountOf("key"), "it still loads");
-            slow.Comes("thing");
-            AssertEqual("thing", Wait(waiting), "and comes");
-            Assert(slow.Loads.IsLoaded("key"), "for everybody");
+            var ben = slow.Take("ben").GetAsync();
+            slow.Comes("first");
+            Assert(!ann.IsCompleted && !slow.Loads.IsLoaded("key"), "nobody gets the first one");
+            AssertEqual(1, slow.Closed, "it is closed");
+            AssertEqual(2, slow.Loaded, "and it is loaded again");
+            slow.Comes("second");
+            AssertEqual("second and second", Wait(ann) + " and " + Wait(ben), "for those who waited before and since");
+            AssertEqual(1, slow.Closed, "that one stays");
+
+            // The first load fails, the second is outdated too, and the third finds nothing.
+            slow = new SlowThing();
+            ann = slow.Take("ann").GetAsync();
+            slow.Loads.SetAside(_ => true);
+            slow.Fails(new InvalidOperationException("the first one"));
+            slow.Loads.SetAside(_ => true);
+            slow.Comes(null);
+            AssertEqual(3, slow.Loaded, "as often as it takes");
+            AssertEqual(0, slow.Failures.Count, "nothing has failed yet");
+            slow.Comes(null);
+            AssertEqual(null, Wait(ann), "this one counts");
+            AssertEqual(1, slow.Failures.Count, "and is told");
+            AssertEqual(0, slow.Closed, "there was nothing to close");
+
+            // Nobody waits any more.
+            slow = new SlowThing();
+            var reference = slow.Take("ann");
+            ann = reference.GetAsync();
+            slow.Loads.SetAside(_ => true);
+            reference.GiveBack();
+            slow.Fails(new InvalidOperationException("the first one"));
+            AssertEqual(null, Wait(ann), "she has given it back, and hears no error either");
+            AssertEqual(1, slow.Loaded, "so it is not loaded again");
+            Assert(slow.Loads.CountOf("key") == 0 && slow.Failures.Count == 0, "nothing is left of it");
         }
 
         private static void SharedLoads_OldOneFirst()

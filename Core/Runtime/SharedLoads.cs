@@ -20,6 +20,7 @@ namespace PFound.ContentDelivery.Core
             public readonly Dictionary<TOwner, int> References = new Dictionary<TOwner, int>();
             public Task<T> Load;
             public T Thing; // null until it is there
+            public bool IsOutdated; // what the running load brings is not wanted any more
 
             public Entry(TKey key) { Key = key; }
         }
@@ -95,14 +96,21 @@ namespace PFound.ContentDelivery.Core
 
         /// <summary>
         /// Nobody gets these things any more: the next request for their key loads anew. Who holds one keeps it, and when he
-        /// gives it back, it is closed at once. Those that nobody holds are closed now. What still loads is not asked for.
+        /// gives it back, it is closed at once. Those that nobody holds are closed now.
+        /// <para>
+        /// A load that still runs has to begin again, because nobody knows yet whether it would bring one of these things. Those
+        /// who wait for it get what comes then, and never hear of an error of the first one.
+        /// </para>
         /// </summary>
         public void SetAside(Func<T, bool> which)
         {
             if (which == null) throw new ArgumentNullException(nameof(which));
             var leaving = new List<Entry>();
             foreach (var entry in _entries.Values)
-                if (entry.Thing != null && which(entry.Thing)) leaving.Add(entry);
+            {
+                if (entry.Thing == null) entry.IsOutdated = true;
+                else if (which(entry.Thing)) leaving.Add(entry);
+            }
             foreach (var entry in leaving)
             {
                 _entries.Remove(entry.Key);
@@ -158,7 +166,7 @@ namespace PFound.ContentDelivery.Core
             Exception reason = null;
             try
             {
-                entry.Thing = await load();
+                await FillAsync(entry, load);
             }
             catch (Exception e)
             {
@@ -177,6 +185,24 @@ namespace PFound.ContentDelivery.Core
             }
             if (IsUnused(entry)) _unused(entry.Key);
             return entry.Thing;
+        }
+
+        private async Task FillAsync(Entry entry, Func<Task<T>> load)
+        {
+            do
+            {
+                entry.IsOutdated = false;
+                T thing = null;
+                try
+                {
+                    thing = await load();
+                }
+                catch (Exception) when (entry.IsOutdated) { }
+
+                if (!entry.IsOutdated) entry.Thing = thing;
+                else if (thing != null) _close(entry.Key, thing);
+            }
+            while (entry.IsOutdated && entry.References.Count > 0);
         }
 
         private bool GiveBack(Entry entry, TOwner owner)
