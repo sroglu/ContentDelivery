@@ -568,8 +568,9 @@ AssetManager.LoadFailed += (address, reason) => ...;   // reason is null when no
 
 - It is raised once for each load, however many wait for it, and before they hear of it. They get what they always get:
   nothing for an address that nobody knows, else the error.
-- It is not raised for a load that was cancelled, for one that everybody gave back before it had ended, and for a
-  request with the wrong type (that is an error in the log, §4).
+- It is not raised for a load that was cancelled because its source was closed, for one that everybody gave back before it
+  had ended, and for a request with the wrong type (that is an error in the log, §4). A source that gives up by itself with
+  an `OperationCanceledException`, for example when a time of its own is over, has failed like any other.
 - When a listener throws, that is in the log. The other listeners and those who wait still get the reason of the load.
 - A listener that asks for the same address again at once can make a ring, because that load can fail at once too.
 

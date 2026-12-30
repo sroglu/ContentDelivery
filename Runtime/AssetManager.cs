@@ -56,9 +56,10 @@ namespace PFound.ContentDelivery
 
         /// <summary>
         /// A load has failed: its address and the reason, which is null when no source has such an asset. Raised once for each
-        /// load, however many wait for it, and before they hear of it. Not raised for a load that was cancelled, and not for
-        /// one that everybody gave back before it had ended. An error in a listener is in the log and changes nothing for the
-        /// others. A listener that asks for the address again at once can make a ring: that load can fail at once too.
+        /// load, however many wait for it, and before they hear of it. Not raised for a load that was cancelled because its
+        /// source was closed, and not for one that everybody gave back before it had ended. An error in a listener is in the
+        /// log and changes nothing for the others. A listener that asks for the address again at once can make a ring: that load
+        /// can fail at once too.
         /// </summary>
         public static event System.Action<AssetAddress, System.Exception> LoadFailed = (_, _) => { };
 
@@ -385,7 +386,7 @@ namespace PFound.ContentDelivery
                 while (content == s_contentNumber && TryGetNextSource(asked, out var source))
                 {
                     asked.Add(source);
-                    var asset = await source.LoadAsync<T>(address);
+                    var asset = await LoadFromAsync<T>(source, address, content);
                     if (asset != null) return new LoadedAsset(asset, source);
                 }
                 return null;
@@ -393,6 +394,20 @@ namespace PFound.ContentDelivery
             finally
             {
                 if (content == s_contentNumber) s_loadingAs.Remove(address); // else it is the mark of another load
+            }
+        }
+
+        private static async UniTask<T> LoadFromAsync<T>(IAssetSource source, AssetAddress address, int content) where T : Object
+        {
+            try
+            {
+                return await source.LoadAsync<T>(address);
+            }
+            catch (System.OperationCanceledException e) when (content == s_contentNumber && !(source is IClosableAssetSource { IsClosed: true }))
+            {
+                // Nobody here has cancelled it. The source has given up by itself, for example when a time of its own was over,
+                // and as a cancellation neither the log nor the game would hear of it.
+                throw new ContentDeliveryException($"{source.GetType().Name} has given up: {e.Message}", e, retryable: true);
             }
         }
 

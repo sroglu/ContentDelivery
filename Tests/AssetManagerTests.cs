@@ -6,6 +6,7 @@ using Cysharp.Threading.Tasks;
 using NUnit.Framework;
 using UnityEngine;
 using UnityEngine.TestTools;
+using PFound.ContentDelivery.Core;
 
 namespace PFound.ContentDelivery.Tests
 {
@@ -228,10 +229,31 @@ namespace PFound.ContentDelivery.Tests
             slow.Error = new System.IO.IOException("the line broke");
             AssetManager.LoadAssetAsync<TestAsset>("b").Release();
             gate.TrySetResult(); // and nothing in the log: an error there would fail the test
-            slow.Error = new System.OperationCanceledException();
-            Assert.AreEqual(AssetLoadingStatus.Failed, AssetManager.LoadAssetAsync<TestAsset>("b").Status, "it has ended");
+
+            var stops = new UniTaskCompletionSource();
+            var closed = new FakeClosableSource { Gate = stops.Task, Error = new System.OperationCanceledException() };
+            AssetManager.RegisterSource(closed);
+            var cancelled = Ask("b");
+            closed.CloseAsync().Forget(); // by the game itself, that waits for it
+            stops.TrySetResult();
+            Assert.AreEqual(AssetLoadingStatus.Failed, cancelled.Status, "it has ended");
             CollectionAssert.IsEmpty(told);
         }
+
+        // It has a time limit of its own, and what .NET throws then looks like a wish of somebody.
+        [UnityTest]
+        public IEnumerator ASourceThatGivesUpByItself_HasFailedLikeAnyOther([Values] bool canBeClosed) => UniTask.ToCoroutine(async () =>
+        {
+            var source = canBeClosed ? new FakeClosableSource() : new FakeAssetSource();
+            source.Error = new System.Threading.Tasks.TaskCanceledException("no answer in 5 seconds");
+            source.Gate = UniTask.DelayFrame(1); // of an error that comes at once UniTask keeps only that it was a cancellation
+            AssetManager.RegisterSource(source);
+            var told = new HeardFailures();
+            LogAssert.Expect(LogType.Error, new Regex("Load failed for 'a' as TestAsset: .*has given up: no answer in 5 seconds"));
+            var error = await ErrorOf(Ask("a"));
+            Assert.IsTrue(error is ContentDeliveryException { Retryable: true } && error.InnerException == source.Error, "no cancellation, which many swallow");
+            CollectionAssert.AreEqual(new[] { $"a: {source.GetType().Name} has given up: no answer in 5 seconds" }, told);
+        });
 
         [UnityTest]
         public IEnumerator LoadFailed_AListenerThatThrows_DisturbsNobody() => UniTask.ToCoroutine(async () =>
@@ -553,6 +575,19 @@ namespace PFound.ContentDelivery.Tests
             gate.TrySetResult();
             Assert.AreSame(next.Map["a"], await waits);
             CollectionAssert.IsEmpty(told);
+        });
+
+        [UnityTest]
+        public IEnumerator AChange_WhatIsCancelledWithIt_IsNotInTheLog() => UniTask.ToCoroutine(async () =>
+        {
+            var slow = SlowSource(out var gate);
+            slow.Error = new System.OperationCanceledException(); // a game stops its own source, which the module cannot close
+            var waits = Ask("a");
+            await AssetManager.ReplaceSourceAsync(slow, Source("a"));
+            using var log = new HeardInTheLog();
+            gate.TrySetResult();
+            CollectionAssert.IsEmpty(log.Texts);
+            Assert.IsNotNull(waits.Result);
         });
 
         [UnityTest]
