@@ -132,7 +132,7 @@ namespace PFound.ContentDelivery
             ContentDeliveryBootstrap.ConnectWithEngine();
             _nameInUse = CatalogFileName;
             _isInUse = true;
-            if (!IsFromServer) Works(); // that is certain since the installation, so no app has to say it
+            if (!IsFromServer) Works(); // the content of the app does, so nobody has to say it
             return true;
         }
 
@@ -154,7 +154,7 @@ namespace PFound.ContentDelivery
             try
             {
                 string given = CatalogFileName;
-                // A damaged file that was found when somebody needed it can have come again since, so the source is asked too.
+                // The source knows of a file that could not be opened when somebody needed it, and that has come again since.
                 bool isFileToBlame = await _installed.LookForDamageAsync() || _source.HasFoundDamage;
                 if (_inside.Found)
                 {
@@ -163,9 +163,10 @@ namespace PFound.ContentDelivery
                     _source = next;
                 }
                 _installed.Fails(isFileToBlame); // last: when the change is refused, nothing has happened
+                if (_inside.Found) Works(); // as in Use
                 Debug.LogWarning($"[ContentDelivery] '{given}' does not work. " +
                     (_inside.Found ? $"The app goes on with '{_inside.FileName}', which it has inside. " : "The app has nothing else. ") +
-                    (isFileToBlame ? "One of its files was damaged." : "Its files are whole."));
+                    (isFileToBlame ? "A file on this device was to blame." : "Its files are whole."));
                 return _inside.Found;
             }
             finally

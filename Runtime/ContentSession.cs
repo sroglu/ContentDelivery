@@ -78,7 +78,8 @@ namespace PFound.ContentDelivery
     {
         /// <summary>
         /// Looks what this device has: the content inside of the app, and what has come from the server before. Nobody is asked
-        /// on the network.
+        /// on the network. That takes some milliseconds. Only after a start that has not said <see cref="Works"/>, all files of
+        /// its content are read and compared with their hashes, beside the main thread.
         /// <para>
         /// When the fast path of the editor is on, the open project is the content. Then there is no server, nothing is written
         /// and nothing has to be registered.

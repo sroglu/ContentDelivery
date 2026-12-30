@@ -65,8 +65,8 @@ namespace PFound.ContentDelivery
         private readonly FailureLog<string> _failures = new FailureLog<string>();
 
         /// <summary>
-        /// A bundle could not be opened because of its file on this device: it was damaged or gone. The next request fetches it
-        /// again, so later nobody can see that any more.
+        /// A bundle could not be opened because of its file on this device: it was damaged, gone, or could not be read just then.
+        /// The next request sets that right, so later nobody can see it any more.
         /// </summary>
         public bool HasFoundDamage { get; private set; }
 

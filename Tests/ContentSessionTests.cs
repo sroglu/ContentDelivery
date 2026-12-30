@@ -553,8 +553,8 @@ namespace PFound.ContentDelivery.Tests
             Assert.AreEqual((_first.Name, false), (_session.CatalogFileName, _session.IsFromServer));
             Assert.AreEqual("forest1 lake1 sea1", await OnTheScreen());
             Assert.IsFalse(await _session.UseContentOfTheAppAsync(), "it has it already");
-            _session.Works();
-            Assert.AreEqual("note", Here(), "nobody needs its files");
+            Assert.AreEqual("note", Here(), "nobody needs its files, and nobody has to say that the content of the app works");
+            _session.Works(); // an app may say it all the same
 
             Asked();
             AssertOutcome(UpdateResult.KnownAsBad, _broken.Name, await StartAsync());
@@ -581,7 +581,7 @@ namespace PFound.ContentDelivery.Tests
                 if (hasComeAgain) Assert.AreEqual("lake2 lake2", await WordAsync("lake") + " " + Asked(), "the next one who needs it has fetched it");
                 _line = NetworkReachability.ReachableViaLocalAreaNetwork;
                 Assert.IsTrue(await _session.UseContentOfTheAppAsync());
-                StringAssert.Contains("One of its files was damaged.", log.Texts.Last());
+                StringAssert.Contains("A file on this device was to blame.", log.Texts.Last());
             }
             Assert.AreEqual("forest1 lake1 sea1", await OnTheScreen());
 
