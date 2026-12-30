@@ -193,12 +193,13 @@ namespace PFound.ContentDelivery.Tests
             using (PutContentOfTheGameAside())
             {
                 string ofAnEarlierVersion = Path.Combine(ContentDeliveryPaths.StreamingAssetsContentDirectory, "00aa");
-                string ofAnotherPlatform = ContentPlatform.GetEmbeddedAssetBundlePath("AnotherPlatform");
-                Directory.CreateDirectory(ofAnotherPlatform);
+                string ofAnotherPlatform = Path.Combine(ContentPlatform.GetEmbeddedAssetBundlePath("AnotherPlatform"), "00bb.bundle");
+                Directory.CreateDirectory(Path.GetDirectoryName(ofAnotherPlatform));
                 File.WriteAllText(ofAnEarlierVersion, "a Local bundle, where the build once put it");
+                File.WriteAllText(ofAnotherPlatform, "an empty folder would not do, Unity itself deletes one whose .meta is gone");
                 var report = CatalogEditorBuildRunner.Build(config, Start_Seaside_Village_Cards());
                 Assert.IsFalse(File.Exists(ofAnEarlierVersion), "it would ship as well, and nobody opens it");
-                Assert.IsTrue(Directory.Exists(ofAnotherPlatform), "that one belongs to another app");
+                Assert.IsTrue(File.Exists(ofAnotherPlatform), "that one belongs to another app");
 
                 var catalog = (await EmbeddedCatalogReader.TryReadEmbeddedCatalogAsync()).Catalog;
                 string downloads = Path.Combine(Root, "downloads_of_app_build" + isOffline);
