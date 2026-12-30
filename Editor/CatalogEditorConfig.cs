@@ -8,7 +8,7 @@ using PFound.ContentDelivery.Core;
 
 namespace PFound.ContentDelivery.Editor
 {
-    /// <summary>One content environment: a name and its CDN origin (may carry {PROJECT}/{persistentDataPath} tokens).</summary>
+    /// <summary>One content environment: a name and its CDN origin (may carry tokens, for example {PROJECT}).</summary>
     [System.Serializable]
     public struct ContentEnvironmentEntry
     {
@@ -50,7 +50,8 @@ namespace PFound.ContentDelivery.Editor
 
         [FoldoutGroup("Environments (shared source — no drift)"), ShowInInspector, ReadOnly]
         [DictionaryDrawerSettings(KeyLabel = "Token", ValueLabel = "Resolves To", IsReadOnly = true)]
-        [Tooltip("Tokens you can put in a BaseUrl above — shown with what they resolve to on THIS machine.")]
+        [Tooltip("Tokens you can put in a BaseUrl above — shown with what they resolve to on THIS machine. Behind {persistentDataPath} " +
+                 "write a folder of your own: every start of an app deletes the AssetBundles right in it.")]
         Dictionary<string, string> BaseUrlTokens => new Dictionary<string, string>
         {
             { "{PROJECT}",              ProjectRoot() },
@@ -365,6 +366,12 @@ namespace PFound.ContentDelivery.Editor
             string noHigherNumber = BuildNumberError();
             if (noHigherNumber != null) yield return AuthoringIssue.Error(noHigherNumber);
 
+            foreach (var env in Environments)
+            {
+                string noServer = DeletedServerError(env);
+                if (noServer != null) yield return AuthoringIssue.Error(noServer);
+            }
+
             if (Environments.Count == 0)
                 yield return AuthoringIssue.Warning("No environments defined — online builds have no CDN origin to target.");
             else if (!Environments.Any(e => string.Equals(e.Name, ActiveEnvironment, System.StringComparison.Ordinal)))
@@ -401,6 +408,18 @@ namespace PFound.ContentDelivery.Editor
             if (coming.AppVersion != inside.AppVersion || coming.Build > inside.Build) return null;
             return $"The next catalog gets the build number {next}, and the one inside of the app has {inside.Build} already: {fileInside}. " +
                    $"{Reason} Set 'Build # override' to {inside.Build + 1}.";
+        }
+
+        // A server of your own on this machine can lie where earlier versions had their downloads. Null = it does not.
+        string DeletedServerError(ContentEnvironmentEntry env)
+        {
+            string bundles = new RemoteContentConfig(ResolveTokens(env.BaseUrl), PlatformFolder(), catalogFileName: null).ResolveContentUrl();
+            bool isDeleted = System.Uri.TryCreate(bundles, System.UriKind.Absolute, out var server) &&
+                ContentPlatform.FoldersOfEarlierVersions(Application.persistentDataPath).Any(folder => new System.Uri(folder + "/").IsBaseOf(server));
+            return isDeleted
+                ? $"The bundles of the environment '{env.Name}' would lie in {bundles}. Every start of an app deletes this folder, because earlier " +
+                  "versions of the library had their downloads there. Take one of your own, for example file://{persistentDataPath}/server."
+                : null;
         }
 
         // A network/prod-looking origin: http(s) and not localhost. file:// and localhost read as local/dev; empty = offline.

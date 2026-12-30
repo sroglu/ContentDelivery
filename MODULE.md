@@ -308,7 +308,8 @@ apps that build without a complaint and then miss content: a **group whose asset
 named in a set, and a **missing or damaged catalog inside of the app** for the platform (in the manifest always,
 in the config while `OfflineBuild` is on). Both read it the way the app does and name the file that does not open.
 A third one is about a publish: the next catalog would **not get a higher build number** than the last one or than
-the one inside of the app.
+the one inside of the app. A fourth one is about a server of your own on this machine: its files would lie in a folder
+that **every start of an app deletes** (§2).
 
 **Authoring-inspector convention (Odin selector is broken on this Unity):** the Odin enum/dropdown
 selector window throws `MissingMethodException` when clicked on this Unity version. So EVERY dropdown in
@@ -411,7 +412,8 @@ device: Android stops backing up an app with more than 25 MB, and then the save 
 it lies in the folder for such files (`getNoBackupFilesDir()`), on iOS below `persistentDataPath` with the mark for it,
 elsewhere below `persistentDataPath`; in each of them `PFoundContent/<platform>/`. The two folders of earlier versions
 (`persistentDataPath/AssetBundles`, `persistentDataPath/PFoundContent/cache`) are deleted when they are found. So
-`file://{persistentDataPath}` is no address for a server of your own on this machine: its files would lie in the first.
+`file://{persistentDataPath}` is no address for a server of your own on this machine: its files would lie in the first,
+and the config shows it in red. `file://{persistentDataPath}/server` is one.
 
 **What an app in the store gets.** With a new catalog it downloads each bundle whose hash it does not have, a Local one
 like a Remote one. The list says how much that is: compare it with the one of the app. A bundle can have a new hash

@@ -66,14 +66,17 @@ namespace PFound.ContentDelivery
 #endif
         }
 
+        // They had their downloads there.
+        internal static string[] FoldersOfEarlierVersions(string persistentDataPath) => new[]
+        {
+            Path.Combine(persistentDataPath, AssetBundleLayout.AssetBundlesFolder),
+            Path.Combine(persistentDataPath, ContentDeliveryPaths.ContentFolderName, "cache"),
+        };
+
         // Nobody reads them any more, and they lie in the backup. An app also starts when they cannot be deleted.
         internal static void DeleteDownloadsOfEarlierVersions(string persistentDataPath)
         {
-            foreach (string folder in new[]
-            {
-                Path.Combine(persistentDataPath, AssetBundleLayout.AssetBundlesFolder),
-                Path.Combine(persistentDataPath, ContentDeliveryPaths.ContentFolderName, "cache"),
-            })
+            foreach (string folder in FoldersOfEarlierVersions(persistentDataPath))
             {
                 if (!Directory.Exists(folder)) continue;
                 try { Directory.Delete(folder, true); }

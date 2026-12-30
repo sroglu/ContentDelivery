@@ -200,6 +200,28 @@ namespace PFound.ContentDelivery.Tests
             Assert.AreEqual("", Errors(), "a new version of the app is newer in any case");
         }
 
+        // Earlier versions had their downloads in two folders below persistentDataPath.
+        [TestCase("file://{persistentDataPath}", true)]
+        [TestCase("file://{persistentDataPath}/AssetBundles/", true)]
+        [TestCase("file://{persistentDataPath}/PFoundContent/cache", true)]
+        [TestCase("file://{persistentDataPath}/server", false)]
+        [TestCase("file://{PROJECT}", false)]
+        [TestCase("https://cdn.example.com/game", false)]
+        [TestCase("", false)]
+        public void ServerInAFolderThatEveryStartDeletes_IsAnError(string baseUrl, bool isRed)
+        {
+            using var contentOfTheGame = SmallContent.PutContentOfTheGameAside();
+            var config = Make<CatalogEditorConfig>();
+            config.Environments.Add(new ContentEnvironmentEntry { Name = "prod", BaseUrl = "https://cdn.example.com" });
+            config.Environments.Add(new ContentEnvironmentEntry { Name = "mine", BaseUrl = baseUrl });
+            string errors = Join(config.Validate(), MessageType.Error);
+            Assert.AreEqual(isRed, errors.Contains("Every start of an app deletes"), errors);
+            if (isRed) StringAssert.Contains($"'mine' would lie in file://{Application.persistentDataPath}/", errors);
+
+            config.OfflineBuild = true;
+            StringAssert.DoesNotContain("Every start of an app deletes", Join(config.Validate(), MessageType.Error), "nobody asks a server");
+        }
+
         [Test]
         public void ReuseLastBuildNumber_KeepsTheNumber()
         {
