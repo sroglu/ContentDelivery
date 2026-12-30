@@ -266,22 +266,37 @@ namespace PFound.ContentDelivery.Tests
                 Assert.Throws<ArgumentOutOfRangeException>(() => new UnityWebRequestTransport(Milliseconds(milliseconds)));
         }
 
-        // An iPad sends 6 at once and says nothing about the others, which then look as if their server were silent.
+        /// <summary>As many as may ask a server at once. They wait there until they are cancelled.</summary>
+        private async Task<List<Task>> SixAtASilentServer(TestServer server, CancellationToken cancellationToken)
+        {
+            server.Put("silent", Noise(1000), silentAfter: 0);
+            var patient = new UnityWebRequestTransport(TimeSpan.FromHours(1));
+
+            // Of several requests that begin in the same moment, Unity sometimes connects only the first, and the others when
+            // something happens there. A silent server lets nothing happen, so each of them waits for the one before.
+            var six = new List<Task>();
+            for (int i = 0; i < 6; i++)
+            {
+                six.Add(patient.DownloadToFileAsync(server.Url + "silent", FilePath + i, cancellationToken));
+                await Until(() => server.Calls == six.Count, "6 ask at once");
+            }
+            return six;
+        }
+
+        // An iPad sends 6 at once to a server and says nothing about the others, which then look as if it were silent.
         [UnityTest]
         public IEnumerator ManyAtOnce_WaitForTheirTurn_AndThatIsNoSilence() => UniTask.ToCoroutine(async () =>
         {
             using var server = new TestServer();
-            server.Put("silent", Noise(1000), silentAfter: 0);
             server.Put("pack", Noise(1000));
             var patient = new UnityWebRequestTransport(TimeSpan.FromHours(1));
             var impatient = new UnityWebRequestTransport(Milliseconds(300));
             using var stopFirst = new CancellationTokenSource();
             using var stopOne = new CancellationTokenSource();
 
-            var first = Enumerable.Range(0, 6).Select(i => patient.DownloadToFileAsync(server.Url + "silent", FilePath + i, stopFirst.Token)).ToArray();
+            var first = await SixAtASilentServer(server, stopFirst.Token);
             var next = impatient.DownloadToFileAsync(server.Url + "silent", FilePath + "next");
             var gone = impatient.DownloadBytesAsync(server.Url + "silent", stopOne.Token);
-            await Until(() => server.Calls >= 6, "6 ask at once");
             await UniTask.Delay(600);
             Assert.IsFalse(next.IsCompleted || gone.IsCompleted, "they wait longer than a silence may last");
             Assert.AreEqual(6, server.Calls, "and have not asked yet");
@@ -297,11 +312,36 @@ namespace PFound.ContentDelivery.Tests
             Assert.Greater(clock.Elapsed, Milliseconds(299), "his clock begins with his turn");
             foreach (var one in first) Assert.IsInstanceOf<OperationCanceledException>(await ErrorOf(one));
 
-            var others = Task.WhenAll(Enumerable.Range(0, 12).Select(i => patient.DownloadToFileAsync(server.Url + "pack", FilePath + i)));
-            await Until(() => others.IsCompleted, "however a request ends, the next one gets its place");
-            await others;
+            for (int i = 0; i < 12; i++)
+            {
+                var one = patient.DownloadToFileAsync(server.Url + "pack", FilePath + i);
+                await Until(() => one.IsCompleted, "however a request ends, the next one gets its place");
+                await one;
+            }
             Assert.AreEqual(12, FilesInCache().Length);
             Assert.IsTrue(Directory.GetFiles(_cache).All(file => !file.EndsWith(".tmp") && new FileInfo(file).Length == 1000));
+        });
+
+        [UnityTest]
+        public IEnumerator BesideASilentServer_AFileAndAnotherServerAnswerAtOnce() => UniTask.ToCoroutine(async () =>
+        {
+            using var silent = new TestServer();
+            using var other = new TestServer();
+            var content = Noise(1000);
+            other.Put("pack", content);
+            using var stop = new CancellationTokenSource();
+            var six = await SixAtASilentServer(silent, stop.Token);
+
+            foreach (string url in new[] { OriginUrl() + "/" + PublishBytes(content), other.Url + "pack" })
+            {
+                var one = new UnityWebRequestTransport().DownloadBytesAsync(url);
+                await Until(() => one.IsCompleted, url + " does not wait for a server that it does not ask");
+                Assert.AreEqual(content, await one);
+            }
+            Assert.IsTrue(six.All(waiting => !waiting.IsCompleted), "these still wait");
+
+            stop.Cancel();
+            foreach (var waiting in six) Assert.IsInstanceOf<OperationCanceledException>(await ErrorOf(waiting));
         });
 
         [UnityTest]

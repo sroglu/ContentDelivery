@@ -30,8 +30,9 @@ namespace PFound.ContentDelivery.Core
         public TimeSpan IntegrityRetryBackoff = TimeSpan.FromSeconds(5); // fixed wait between integrity retries
 
         // Per-transfer stall watchdog: a single provision attempt for which no byte arrives within this window is
-        // cancelled and counted as a transient failure (then retried). A transport that is no IDownloadProgressTransport
-        // tells nothing before the end, so with it the whole attempt has to fit. Zero/negative disables the watchdog.
+        // cancelled and counted as a transient failure (then retried). When somebody else downloads the bundle just now,
+        // his bytes count. A transport that is no IDownloadProgressTransport tells nothing before the end, so with it the
+        // whole attempt has to fit. Zero/negative disables the watchdog.
         public TimeSpan StallTimeout = TimeSpan.Zero;
 
         // If > 0, a run without room for so much ends with a NotEnoughDiskCapacityException before downloading. For a
@@ -122,7 +123,8 @@ namespace PFound.ContentDelivery.Core
         /// <summary>
         /// Brings the bundles into the cache. One that fails does not stop the others, the result names it with its error. When
         /// all that is missing does not fit on the device together, nothing is downloaded and each of them has failed: what
-        /// comes to an end in the middle has filled the device for nothing.
+        /// comes to an end in the middle has filled the device for nothing. What earlier runs have left of them is deleted before
+        /// the room is measured, and of a bundle that somebody else downloads just now only the rest is counted.
         /// </summary>
         /// <exception cref="OperationCanceledException">The run was cancelled. By then all of its downloads have stopped.</exception>
         /// <exception cref="NotEnoughDiskCapacityException">
@@ -135,6 +137,7 @@ namespace PFound.ContentDelivery.Core
         {
             if (bundles == null) throw new ArgumentNullException(nameof(bundles));
 
+            _provisioner.DeleteLeftovers(bundles); // before the room is measured, they take some of it
             Exception tooLarge = _provisioner.FindLackOfRoom(_options.EstimatedTotalBytes, "The content");
             if (tooLarge != null) throw tooLarge;
             Exception noRoom = _provisioner.FindLackOfRoom(SizeOfMissing(bundles), "The missing content");
@@ -153,7 +156,10 @@ namespace PFound.ContentDelivery.Core
         {
             long bytes = 0;
             foreach (var bundle in bundles)
-                if (_provisioner.Places.IsMissing(bundle)) bytes += bundle.SizeBytes;
+            {
+                long written = _provisioner.LengthOfPiece(bundle); // the first question: a piece can become the bundle in between
+                if (_provisioner.Places.IsMissing(bundle)) bytes += Math.Max(0, bundle.SizeBytes - written);
+            }
             return bytes;
         }
 
@@ -238,7 +244,7 @@ namespace PFound.ContentDelivery.Core
             TimeSpan left = _options.StallTimeout;
             while (left > TimeSpan.Zero && !attempt.IsCompleted && !cancellationToken.IsCancellationRequested)
             {
-                await Task.WhenAny(attempt, Task.Delay(left, stop.Token));
+                await Task.WhenAny(attempt, TimedDownload.DelayAsync(left, stop.Token));
                 left = _options.StallTimeout - item.Silence;
             }
 
@@ -356,7 +362,7 @@ namespace PFound.ContentDelivery.Core
             {
                 lock (_items)
                 {
-                    // It was there already, or somebody else has brought it: then nothing was heard of its bytes.
+                    // Nothing was heard of its bytes when it was there already.
                     if (item.Bundle.SizeBytes > 0) Count(item, item.Bundle.SizeBytes);
                     item.Path = path;
                     _state.Completed++;

@@ -136,7 +136,8 @@ namespace PFound.ContentDelivery.Editor
         /// Makes <paramref name="embeddedDir"/> the package inside of the app: the bundles of
         /// this build that ship, the single binary .lzma catalog, its pointer, and nothing else. Online, the same catalog
         /// also goes into the publish/CDN dir. A bundle that ships and was not built stops this, before anything of the
-        /// last package is deleted: otherwise only the app would miss it.
+        /// last package is deleted: otherwise only the app would miss it. So does a catalog that no app would take from the
+        /// server.
         /// </summary>
         internal static void StagePackage(ContentBuildReport report, Catalog catalog, CatalogEditorConfig config, string embeddedDir)
         {
@@ -156,6 +157,9 @@ namespace PFound.ContentDelivery.Editor
                 if (!File.Exists(built)) throw new FileNotFoundException($"The build has no file of the Local bundle '{bundle.Name}': '{built}'.", built);
                 shipped.Add(file);
             }
+
+            // Opened as an app opens it. An app only says in its log that a catalog is wrong, and goes on with the one inside of it.
+            CatalogCodec.DecodeChecked(stored, catalogFileName, new XxHash3ContentHasher(), CatalogJson.ParseUtf8);
 
             // Bundles and catalogs are named after their content, so a build does not overwrite the files of the one before.
             // Left here, all of them would be shipped with the app, for nobody.

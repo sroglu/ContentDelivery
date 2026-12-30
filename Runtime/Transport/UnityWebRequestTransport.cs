@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Threading;
@@ -22,11 +23,12 @@ namespace PFound.ContentDelivery.Transport
     /// </summary>
     public sealed class UnityWebRequestTransport : IDownloadProgressTransport
     {
-        // iOS opens 6 connections to a server and lets more requests wait inside of it, without a word. That wait would count
-        // as silence of the server. So they wait here, and the clock of each begins when it is its turn. The file too is only
-        // opened then: an app may not have many open at once.
+        // iOS opens 6 connections to a server and lets more requests to it wait inside of it, without a word. That wait would
+        // count as silence of the server. So they wait here, and the clock of each begins when it is its turn. The file too is
+        // only opened then: an app may not have many open at once. Each server has a line of its own, and so have the files of
+        // the device: nobody waits for a server that he does not ask.
         private const int MostAtOnce = 6;
-        private static int s_running;
+        private static readonly Dictionary<string, Line> s_lines = new Dictionary<string, Line>();
 
         // Each system says in another way that a file does not fit any more. They agree in how much room is left then: less
         // than one more piece of a download.
@@ -46,7 +48,7 @@ namespace PFound.ContentDelivery.Transport
 
         // Without a reload of the domain, the requests of the last play mode never come back to give their places free.
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
-        private static void ForgetLastPlayMode() => s_running = 0;
+        private static void ForgetLastPlayMode() => s_lines.Clear();
 
         public Task<byte[]> DownloadBytesAsync(string url, CancellationToken cancellationToken = default) =>
             DownloadBytesAsync(url, null, cancellationToken);
@@ -56,7 +58,7 @@ namespace PFound.ContentDelivery.Transport
 
         public async Task<byte[]> DownloadBytesAsync(string url, IProgress<long> received, CancellationToken cancellationToken)
         {
-            using (await WaitForPlaceAsync(cancellationToken))
+            using (await WaitForPlaceAsync(url, cancellationToken))
             using (var request = UnityWebRequest.Get(url))
             {
                 await ReceiveAsync(request, received, cancellationToken);
@@ -73,7 +75,7 @@ namespace PFound.ContentDelivery.Transport
             // Stream straight to a temp file, then publish atomically so a cancelled/failed download
             // never leaves a partial file at the real path.
             string temp = destinationPath + ".tmp";
-            using (await WaitForPlaceAsync(cancellationToken))
+            using (await WaitForPlaceAsync(url, cancellationToken))
             try
             {
                 using (var request = new UnityWebRequest(url, UnityWebRequest.kHttpVerbGET, CreateFile(temp), null))
@@ -113,18 +115,32 @@ namespace PFound.ContentDelivery.Transport
         private bool IsDiskFull(string path) =>
             _diskSpace.TryGetFree(Path.GetDirectoryName(path), out long free) && free < LeftWhenFull;
 
-        private static async Task<Place> WaitForPlaceAsync(CancellationToken cancellationToken)
+        private static async Task<Place> WaitForPlaceAsync(string url, CancellationToken cancellationToken)
         {
-            while (s_running >= MostAtOnce && !cancellationToken.IsCancellationRequested) await UniTask.Yield();
+            string server = Uri.TryCreate(url, UriKind.Absolute, out var uri) ? uri.GetLeftPart(UriPartial.Authority) : ""; // also "" for a jar:
+            if (!s_lines.TryGetValue(server, out Line line)) s_lines.Add(server, line = new Line());
+            while (line.Running >= MostAtOnce && !cancellationToken.IsCancellationRequested) await UniTask.Yield();
             cancellationToken.ThrowIfCancellationRequested();
-            s_running++;
-            return new Place();
+            return new Place(line);
         }
 
-        /// <summary>One of the few that may run at once. Disposing gives it to the next one.</summary>
+        private sealed class Line
+        {
+            public int Running;
+        }
+
+        /// <summary>One of the few that may ask a server at once. Disposing gives it to the next one.</summary>
         private readonly struct Place : IDisposable
         {
-            public void Dispose() => s_running--;
+            private readonly Line _line;
+
+            public Place(Line line)
+            {
+                _line = line;
+                line.Running++;
+            }
+
+            public void Dispose() => _line.Running--;
         }
 
         // Throws when the request does not succeed. In every case it has ended by then, and nothing arrives any more.

@@ -17,7 +17,7 @@ namespace PFound.ContentDelivery
         public string CacheDirectory;          // where the downloads lie; null → ContentPlatform.DownloadsFolder(PlatformFolder)
 
         // How long the start of the app waits for the server. Then it opens with the catalog inside of it. With a limit of
-        // nothing or less the server is not asked.
+        // nothing or less the server is not asked, and TimeSpan.MaxValue is no limit.
         public TimeSpan? PointerTimeLimit;     // until the server says which catalog is the newest; null → 10 seconds
         public TimeSpan? CatalogTimeLimit;     // after that, until this catalog is there; null → 10 seconds
     }

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using NUnit.Framework;
@@ -12,14 +13,17 @@ namespace PFound.ContentDelivery.Tests
 {
     /// <summary>
     /// What a build leaves inside of the app: its own bundles, its catalog, the pointer, and nothing from an earlier build.
-    /// The app opens exactly that. The bundles are plain files here, the build itself is not run.
+    /// The app opens exactly that. And what stops a build before it leaves anything. The bundles are plain files here, except
+    /// in the tests that call the pipeline itself.
     /// </summary>
     public sealed class StagedPackageTests
     {
         private const string Pointer = AssetBundleLayout.EmbeddedCatalogPointerFileName;
 
+        private readonly List<AssetGroup> _groups = new List<AssetGroup>();
         private string _root, _built, _inside, _publish;
         private CatalogEditorConfig _config;
+        private ContentBuildManifest _manifest;
 
         [SetUp]
         public void SetUp()
@@ -30,6 +34,7 @@ namespace PFound.ContentDelivery.Tests
             _publish = Path.Combine(_root, "publish");
             foreach (string folder in new[] { _built, _inside, _publish }) Directory.CreateDirectory(folder);
             _config = ScriptableObject.CreateInstance<CatalogEditorConfig>();
+            _manifest = ScriptableObject.CreateInstance<ContentBuildManifest>();
 
             // An earlier build: Unity has laid a .meta beside every file.
             foreach (string name in new[] { "bundle_of_before", "catalog_of_before.lzma", Pointer })
@@ -43,7 +48,14 @@ namespace PFound.ContentDelivery.Tests
         public void TearDown()
         {
             Object.DestroyImmediate(_config);
+            Object.DestroyImmediate(_manifest);
             Directory.Delete(_root, true);
+            foreach (var group in _groups)
+            {
+                AssetDatabase.DeleteAsset(PathOf(group.Entries[0].Address));
+                Object.DestroyImmediate(group);
+            }
+            _groups.Clear();
         }
 
         private static string[] FilesIn(string folder) =>
@@ -115,6 +127,80 @@ namespace PFound.ContentDelivery.Tests
             StringAssert.Contains("never_written", stop.Message);
             CollectionAssert.IsSubsetOf(new[] { "bundle_of_before", "catalog_of_before.lzma", Pointer }, FilesIn(_inside), "the last build still opens");
         }
+
+        [Test]
+        public void CatalogThatNoAppWouldTake_StopsTheBuild()
+        {
+            File.WriteAllText(Path.Combine(_publish, "remote"), "remote");
+            var catalog = new Catalog(
+                new[] { new CatalogBundle { Name = "b", Hash = "remote" } }, Array.Empty<CatalogAsset>(), contentHash: "of_other_bundles");
+
+            var stop = Assert.Throws<ContentDeliveryException>(() => Stage(catalog));
+            StringAssert.Contains("other bundles", stop.Message);
+            CollectionAssert.IsSubsetOf(new[] { "bundle_of_before", "catalog_of_before.lzma", Pointer }, FilesIn(_inside), "the last build still opens");
+            Assert.AreEqual("before", File.ReadAllText(Path.Combine(_inside, Pointer)));
+            CollectionAssert.AreEqual(new[] { "remote" }, FilesIn(_publish), "and no pointer names this one for the apps");
+        }
+
+        // All groups of the build are still without an entry, or their files are gone.
+        [TestCase(false)]
+        [TestCase(true)]
+        public void BuildWithoutABundle_StopsBeforeItReplacesTheLastOne(bool offline)
+        {
+            var empty = ScriptableObject.CreateInstance<AssetGroup>();
+            var report = BundleBuildPipeline.Build(new[] { empty }, Path.Combine(_root, "build"));
+            Object.DestroyImmediate(empty);
+            _config.OfflineBuild = offline;
+
+            var stop = Assert.Throws<ContentDeliveryException>(() => CatalogEditorBuildRunner.StagePackage(
+                report, CatalogJson.Parse(report.CatalogJson), _config, _inside));
+            StringAssert.Contains("no bundle", stop.Message);
+            CollectionAssert.IsSubsetOf(new[] { "bundle_of_before", "catalog_of_before.lzma", Pointer }, FilesIn(_inside), "the last build still opens");
+        }
+
+        [TestCase("pf_cd_same", "pf_cd_same")]
+        [TestCase("pf_cd_same", "PF_CD_Same", Description = "the same file on many disks")]
+        [TestCase("", "", Description = "both have the name that the create menu gives")]
+        public void TwoGroupsWithOneName_StopTheBuild(string first, string second)
+        {
+            var groups = new[] { TextGroup(first, "one"), TextGroup(second, "two") };
+            string output = Path.Combine(_root, "build");
+
+            string stop = Assert.Throws<ContentDeliveryException>(() => BundleBuildPipeline.Build(groups, output)).Message;
+            StringAssert.Contains("Two bundles would have the name", stop);
+            StringAssert.Contains("another bundle name", stop, "it says what to do");
+            Assert.IsFalse(Directory.Exists(Path.Combine(output, "publish")), "nothing is there for an upload");
+        }
+
+        [Test]
+        public void TwoGroupsWithOneName_AreRedInTheManifest_WhenOneBuildHasBoth()
+        {
+            _manifest.Sets.Add(new ContentSet { Id = "one", Groups = { TextGroup("pf_cd_same", "one") } });
+            _manifest.Sets.Add(new ContentSet { Id = "two", Groups = { TextGroup("pf_cd_same", "two") } });
+            bool IsRed() => _manifest.Validate().Any(issue => issue.Severity == MessageType.Error && issue.Message.Contains("Two bundles would have the name 'pf_cd_same'"));
+
+            _manifest.Selection = BuildSelectionMode.AllSets;
+            Assert.IsTrue(IsRed());
+
+            _manifest.Selection = BuildSelectionMode.SingleSet;
+            _manifest.SelectedSetId = "one";
+            Assert.IsFalse(IsRed(), "each set is built alone");
+        }
+
+        private AssetGroup TextGroup(string bundleName, string address)
+        {
+            string path = PathOf(address);
+            File.WriteAllText(path, address);
+            AssetDatabase.ImportAsset(path);
+            var group = ScriptableObject.CreateInstance<AssetGroup>();
+            group.name = "AssetGroup";
+            group.BundleName = bundleName;
+            group.Entries.Add(new AssetEntry { Asset = AssetDatabase.LoadAssetAtPath<TextAsset>(path), Address = address });
+            _groups.Add(group);
+            return group;
+        }
+
+        private static string PathOf(string address) => "Assets/__pf_cd_staged_" + address + ".txt";
 
         [Test]
         public void ConfigUnloadedByTheBundleBuild_IsTakenFromItsFileAgain()

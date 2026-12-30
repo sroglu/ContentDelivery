@@ -32,10 +32,10 @@ namespace PFound.ContentDelivery.Core
         // Bounds how many bundles are checked and unpacked at once (CPU-bound + holds a working buffer each) — a
         // count-based mem/CPU guard; leaves a core for the main thread.
         private readonly SemaphoreSlim _storeGate = new SemaphoreSlim(Math.Max(1, Environment.ProcessorCount - 1));
-        // The cache files that are fetched or deleted just now, each with a task that ends when that is done. Its result is the
-        // download, for those who waited for it. Static, because a preload and a load can use two provisioners on the same
-        // cache.
-        private static readonly ConcurrentDictionary<string, Task<Task>> s_turns = new ConcurrentDictionary<string, Task<Task>>();
+        // The cache files that are fetched or deleted just now. Static, because a preload and a load can use two provisioners on
+        // the same cache.
+        private static readonly ConcurrentDictionary<string, Turn> s_turns = new ConcurrentDictionary<string, Turn>();
+        private static readonly IProgress<long> s_nobody = new Progress<long>(); // for those who do not want to know
 
         /// <param name="places">Where the bundles are, and where the downloads go.</param>
         /// <param name="baseUrl">The folder of the bundles on the server; empty = there is no server.</param>
@@ -86,8 +86,8 @@ namespace PFound.ContentDelivery.Core
             EnsureBundleAsync(bundle, null, cancellationToken);
 
         /// <param name="received">
-        /// Is told how many bytes of the stored object have arrived so far; a new attempt begins with none. While somebody
-        /// else downloads the bundle it hears nothing. Null when nobody wants to know.
+        /// Is told how many bytes of the stored object have arrived so far, also while somebody else downloads the bundle. A new
+        /// attempt begins with none. Null when nobody wants to know.
         /// </param>
         public async Task<string> EnsureBundleAsync(CatalogBundle bundle, IProgress<long> received, CancellationToken cancellationToken)
         {
@@ -97,9 +97,9 @@ namespace PFound.ContentDelivery.Core
                 throw new ContentDeliveryException(
                     "The bundle '" + bundle.Name + "' lies neither in the app nor among its downloads, and there is no server address.");
 
-            await InTurnAsync(loadable, isDownload: true, async () =>
+            await InTurnAsync(loadable, isDownload: true, received ?? s_nobody, async turn =>
             {
-                if (!File.Exists(loadable)) await DownloadAsync(bundle, loadable, received, cancellationToken);
+                if (!File.Exists(loadable)) await DownloadAsync(bundle, loadable, turn, cancellationToken);
             }, cancellationToken);
             return loadable;
         }
@@ -107,27 +107,72 @@ namespace PFound.ContentDelivery.Core
         // One after the other for each cache file. A SemaphoreSlim would wake the next one through another thread, and a browser
         // has none. A download that waited for another one ends with the error of that one. With attempts of its own it would
         // tell the same much later, and the last of many after all the attempts of the others.
-        private static async Task InTurnAsync(string loadablePath, bool isDownload, Func<Task> work, CancellationToken cancellationToken)
+        private static async Task InTurnAsync(
+            string loadablePath, bool isDownload, IProgress<long> received, Func<Turn, Task> work, CancellationToken cancellationToken)
         {
-            var turn = new TaskCompletionSource<Task>();
-            while (!s_turns.TryAdd(loadablePath, turn.Task))
+            var turn = new Turn(received);
+            while (!s_turns.TryAdd(loadablePath, turn))
             {
-                if (!s_turns.TryGetValue(loadablePath, out var before)) continue; // it is over just now
-                await Task.WhenAny(before, Task.Delay(Timeout.Infinite, cancellationToken));
-                cancellationToken.ThrowIfCancellationRequested();
-                if (isDownload && before.Result.IsFaulted) await before.Result;
+                if (!s_turns.TryGetValue(loadablePath, out Turn before)) continue; // it is over just now
+                Task end = await before.WaitAsync(received, cancellationToken);
+                if (isDownload && end.IsFaulted) await end;
             }
 
             Task running = Task.CompletedTask;
             try
             {
-                running = work();
+                running = work(turn);
                 await running;
             }
             finally
             {
                 s_turns.TryRemove(loadablePath, out _);
-                turn.SetResult(isDownload ? running : Task.CompletedTask);
+                turn.End(isDownload ? running : Task.CompletedTask);
+            }
+        }
+
+        /// <summary>
+        /// The work on one cache file, for all who want this file meanwhile. What arrives is told to it and not only to the one
+        /// who has begun the download: a bundle that comes is no stalled one for the others either.
+        /// </summary>
+        private sealed class Turn : IProgress<long>
+        {
+            private readonly IProgress<long> _received; // of the one who has begun
+            private readonly TaskCompletionSource<Task> _end = new TaskCompletionSource<Task>();
+            private TaskCompletionSource<bool> _more = new TaskCompletionSource<bool>(); // a new one each time that bytes arrive
+            private long _arrived;
+
+            public Turn(IProgress<long> received) { _received = received; }
+
+            public void Report(long bytes)
+            {
+                _received.Report(bytes);
+                Volatile.Write(ref _arrived, bytes);
+                Interlocked.Exchange(ref _more, new TaskCompletionSource<bool>()).SetResult(true);
+            }
+
+            /// <param name="download">For those who waited for it: its error is theirs too.</param>
+            public void End(Task download) => _end.SetResult(download);
+
+            /// <summary>
+            /// Waits for the end and returns the download. Everybody who waits is woken and then looks for himself. So he hears
+            /// of the bytes on his own thread, and nothing any more when he has left.
+            /// </summary>
+            public async Task<Task> WaitAsync(IProgress<long> received, CancellationToken cancellationToken)
+            {
+                Task left = Task.Delay(Timeout.Infinite, cancellationToken);
+                while (true)
+                {
+                    // Both are asked before the number: what comes a moment later is told in the next round.
+                    Task more = Volatile.Read(ref _more).Task;
+                    bool hasEnded = _end.Task.IsCompleted;
+                    long arrived = Volatile.Read(ref _arrived);
+                    if (arrived > 0) received.Report(arrived);
+                    if (hasEnded) return _end.Task.Result;
+
+                    await Task.WhenAny(_end.Task, more, left);
+                    cancellationToken.ThrowIfCancellationRequested();
+                }
             }
         }
 
@@ -161,7 +206,7 @@ namespace PFound.ContentDelivery.Core
                 }
                 catch (IOException e) when (DiskFull.IsReasonFor(e))
                 {
-                    throw new NotEnoughDiskCapacityException("The device is full, the bundle '" + bundle.Name + "' does not fit: " + e.Message, e);
+                    throw new NotEnoughDiskCapacityException("The device is full, the bundle '" + bundle.Name + "' does not fit.", e);
                 }
                 catch (Exception e)
                 {
@@ -180,11 +225,11 @@ namespace PFound.ContentDelivery.Core
             CatalogBundle bundle, string url, string loadablePath, IProgress<long> received, CancellationToken cancellationToken)
         {
             string file = UnfinishedFile.NameOf(loadablePath);
-            if (received != null && _transport is IDownloadProgressTransport watched)
+            if (_transport is IDownloadProgressTransport watched)
                 await watched.DownloadToFileAsync(url, file, received, cancellationToken);
             else
                 await _transport.DownloadToFileAsync(url, file, cancellationToken);
-            if (received != null) received.Report(new FileInfo(file).Length);
+            received.Report(new FileInfo(file).Length);
 
             await StoreBesideCallerAsync(() =>
             {
@@ -198,10 +243,10 @@ namespace PFound.ContentDelivery.Core
         private async Task FetchPackedAsync(
             CatalogBundle bundle, string url, string loadablePath, IProgress<long> received, CancellationToken cancellationToken)
         {
-            byte[] stored = received != null && _transport is IDownloadProgressTransport watched
+            byte[] stored = _transport is IDownloadProgressTransport watched
                 ? await watched.DownloadBytesAsync(url, received, cancellationToken)
                 : await _transport.DownloadBytesAsync(url, cancellationToken);
-            if (received != null) received.Report(stored.Length);
+            received.Report(stored.Length);
 
             // The room is asked here, because Android only answers the caller's thread.
             if (!_diskSpace.TryGetFree(Places.DownloadsFolder, out long free)) free = long.MaxValue;
@@ -240,6 +285,32 @@ namespace PFound.ContentDelivery.Core
         }
 
         /// <summary>
+        /// Takes away the pieces of these bundles whose download was cut off, also when none of them can be downloaded now. They
+        /// take room, and nobody goes on with them. A piece that is written just now is none of them.
+        /// </summary>
+        internal void DeleteLeftovers(IReadOnlyList<CatalogBundle> bundles)
+        {
+            foreach (var bundle in bundles)
+            {
+                string path = GetCachePath(bundle);
+                var turn = new Turn(s_nobody);
+                if (!s_turns.TryAdd(path, turn)) continue; // somebody works on it, so the piece is his
+                try
+                {
+                    UnfinishedFile.Delete(path);
+                }
+                finally
+                {
+                    s_turns.TryRemove(path, out _);
+                    turn.End(Task.CompletedTask);
+                }
+            }
+        }
+
+        /// <summary>The room that the unfinished file of a bundle has already.</summary>
+        internal long LengthOfPiece(CatalogBundle bundle) => UnfinishedFile.LengthOf(GetCachePath(bundle));
+
+        /// <summary>
         /// The error for something that does not fit on the device, so that it can be told before the download. Null when it fits,
         /// and when the size (0) or the free room is not known.
         /// </summary>
@@ -263,8 +334,8 @@ namespace PFound.ContentDelivery.Core
                                "or its content has to be built again.");
             string path = GetCachePath(bundle);
             (bool, string) end = default;
-            await InTurnAsync(path, isDownload: false,
-                () => RunBesideCaller(() => end = DeleteWhenDamaged(path), CancellationToken.None), CancellationToken.None);
+            await InTurnAsync(path, isDownload: false, s_nobody,
+                _ => RunBesideCaller(() => end = DeleteWhenDamaged(path), CancellationToken.None), CancellationToken.None);
             return end;
         }
 

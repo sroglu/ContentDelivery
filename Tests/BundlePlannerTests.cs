@@ -334,6 +334,40 @@ namespace PFound.ContentDelivery.Tests
             StringAssert.EndsWith("Give the group another bundle name.", StopOf(Files(), local, Group("forest", "tree.prefab"), Group("seaside", "boat.prefab")));
         }
 
+        // The inspector looks for mistakes every time it is drawn, and the answer of Unity takes too long for that.
+        private sealed class FilesWithoutAnswers : IPlanFiles
+        {
+            public FileKind KindOf(string file) => Files().KindOf(file);
+            public string NameOf(string file) => Files().NameOf(file);
+            public IReadOnlyDictionary<string, IReadOnlyCollection<string>> NeedsOf(IReadOnlyCollection<string> placed) =>
+                throw new AssertionException("Unity was asked");
+        }
+
+        [Test]
+        public void BundlesWithOneName_AreSeenBeforeAnybodyAsksUnity()
+        {
+            string[] MistakesOf(params PlanGroup[] groups) => BundlePlanner.FindMistakes(groups, new FilesWithoutAnswers()).ToArray();
+
+            CollectionAssert.AreEqual(
+                new[]
+                {
+                    "Two bundles would have the name 'Forest': the bundle of Group 'Forest' and the bundle of Group 'forest'. " +
+                    "Give one of the two groups another bundle name.",
+                },
+                MistakesOf(Group("Forest", "tree.prefab"), Group("forest", "boat.prefab"), Group("forest"))); // the last one is empty, so it makes none
+
+            var pictures = Group("forest", "postcard.png");
+            pictures.MediaApart = true;
+            StringAssert.StartsWith("Two bundles would have the name 'forest_media'", MistakesOf(pictures, Group("forest_media", "tree.prefab")).Single());
+
+            var separate = Group("forest", "tree.prefab", "boat.prefab");
+            separate.Separate = true;
+            separate.Entries[1] = new PlanEntry { File = "boat.prefab", Address = "Tree" };
+            StringAssert.EndsWith(
+                "the bundle of 'Tree' in Group 'forest' and the bundle of 'tree' in Group 'forest'. Give one of the two another address.",
+                MistakesOf(separate).Single());
+        }
+
         [Test]
         public void BundleWhoseNameIsTheFolderOfAnother_StopsTheBuild()
         {

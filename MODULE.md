@@ -83,7 +83,7 @@ All shipped assemblies are `autoReferenced: false` — a consumer references the
 - `ContentMemoryReporter` → `ContentMemoryReport` (`AssetMemoryRow` / `BundleMemoryRow` / `LoaderRef`) — residency diagnostics.
 - `ContentServiceOptions`, `CatalogLoadResult` — `ContentCatalogService` init/acquire types. `PointerTimeLimit` and `CatalogTimeLimit` say how long the start waits for the server (§2).
 - `ContentDeliveryInitResult` — outcome of `ContentDeliveryBootstrap.InitializeWithFallbackAsync` (async, fail-soft boot with catalog fallback).
-- `UnityWebRequestTransport` (in `Transport/`) — the default transport: tells what arrives, stops a request of a silent server, sends 6 at once (§6).
+- `UnityWebRequestTransport` (in `Transport/`) — the default transport: tells what arrives, stops a request of a silent server, sends 6 at once to each server (§6).
 - `DeviceDiskSpace` — the free room of the device (`IDiskSpace`).
 - `IBundleMemorySource`, `LoadedBundleRegistry` (internal), `SyncBundleRegistry`, `EmbeddedCatalogReader`, `CatalogJson`.
 
@@ -279,8 +279,9 @@ anywhere under `Assets` — the pipeline finds them via `AssetDatabase`):
   free-form `Labels`). `Distribution` says what an app has from the store: a `Local` group ships inside of it, a
   `Remote` one lies only on the server. Both are published, so both can change without a new app. `Phase` says when
   a preload brings the bundle (a Local one only to an app that does not have it inside), and what this one needs
-  comes along: a bundle of common files comes with the earliest phase that needs one of them. Two switches decide
-  where files lie (§2):
+  comes along: a bundle of common files comes with the earliest phase that needs one of them. A build stops when two
+  of its bundles would have the same name, and capitals make no difference; with `PackSeparately` the name of a bundle
+  is `<BundleName>/<Address>`. Two switches decide where files lie (§2):
   - `CollectsShared`: the bundle of this group also takes the common files, for a Local group those that Local
     groups need, for a Remote one the others. Only one group of a build can do that.
   - `MediaApart`: pictures and sounds go into a second bundle `<name>_media`. After a change of a prefab the app
@@ -468,7 +469,8 @@ The pointer of the server may only name a file, never a path: the app looks for 
 writes it there. A pointer with a path (`../save.dat`) counts as one that names no catalog.
 
 The app says how long its start waits for the pointer and then for the catalog: `ContentServiceOptions.PointerTimeLimit`
-and `CatalogTimeLimit`, 10 seconds each without a value. With a limit of nothing or less the server is not asked.
+and `CatalogTimeLimit`, 10 seconds each without a value. With a limit of nothing or less the server is not asked, and
+`TimeSpan.MaxValue` is no limit.
 
 A catalog from the server or the cache opens only when it is the one that was built, also one that the app names itself
 (`InitializeAsync` with a `catalogUrl`). The hash in its name is of all its bytes, and its `ContentHash` is of the
@@ -477,6 +479,9 @@ its own, also in JSON. A damaged download counts as no answer and is never kept.
 download, and it gets its name when all of it is written. A damaged copy is fetched again in the same start, and when
 the new one cannot be written (a full disk), the catalog opens all the same. Both are a warning. A damaged catalog
 inside of the app counts as "not there". Every miss inside of the app is a warning with the path.
+
+The build opens its own catalog like that too, before it replaces the last one: a catalog that no app would take stops
+the build. So does a build whose groups are all empty.
 
 ### 3. Initialize once at startup
 
@@ -565,11 +570,11 @@ A download has its name only when all of it is there and its hash is right. Unti
 
 | What happens | What follows |
 | --- | --- |
-| The server takes the request and says nothing, or falls silent in the middle | `UnityWebRequestTransport` stops a request for which no byte has arrived for 10 seconds (its constructor takes another limit). A slow server that sends something is not stopped |
+| The server takes the request and says nothing, or falls silent in the middle | `UnityWebRequestTransport` stops a request for which no byte has arrived for 10 seconds (its constructor takes another limit). A slow server that sends something is not stopped. Neither is a request that waits for its turn: 6 at once ask one server, as on iOS |
 | That, a line that breaks, a missing file, wrong bytes | A failed attempt. The unfinished file is deleted and the download begins again, as often as `BundleProvisioner` and the `DownloadSchedulerOptions` say |
-| The app is closed in the middle | The next download of this bundle deletes what is left and begins again |
+| The app is closed in the middle | What is left is never used. The next preload or load of this bundle deletes it before it looks for room, and begins again |
 | A bundle is missing and there is no server address | An error that says so, without further attempts |
-| There is no room for all that is missing | Nothing is downloaded, and each missing bundle has failed with a `NotEnoughDiskCapacityException` |
+| There is no room for all that is missing | Nothing is downloaded, and each missing bundle has failed with a `NotEnoughDiskCapacityException`. A bundle that is on its way already needs room only for the rest of it |
 | The device gets full in the middle | The unfinished file is deleted. The same error, without further attempts |
 | Some bundles of a run fail | The others come. The result names the failed ones with their last error, `PreloadAsync` also in a warning |
 | The caller cancels | `OperationCanceledException`, as soon as all downloads of the run have stopped. Nothing unfinished stays |
@@ -662,11 +667,11 @@ Both source files are wrapped in `#if PFOUND_BESTHTTP`. Assign `DefaultTransport
 `DownloadScheduler` and `BundleProvisioner` call the transport only on the thread of their caller, because
 `UnityWebRequest` works on Unity's main thread and nowhere else. Several downloads still run at once: a download is
 waiting, not work. One bundle has one download at a time, also when a preload and a load want it together: the second
-one waits, and then finds the file or gets the error of the first. Only when the first was cancelled, the second
-downloads it. The work on the downloaded bytes (hash check, LZMA decompression, writing the cache file) runs on
-worker threads, under a concurrency gate that doubles as a memory guard. Progress is told on the thread of the
-caller. WebGL has no worker threads, there the work runs on the main thread too. The Core layer is BCL-only and free
-of Unity types, so its logic is unit-testable off-engine.
+one waits, hears of the bytes too, and then finds the file or gets the error of the first. Only when the first was
+cancelled, the second downloads it. The work on the downloaded bytes (hash check, LZMA decompression, writing the
+cache file) runs on worker threads, under a concurrency gate that doubles as a memory guard. Progress is told on the
+thread of the caller. WebGL has no worker threads, there the work runs on the main thread too. The Core layer is
+BCL-only and free of Unity types, so its logic is unit-testable off-engine.
 
 ## Downstream Dependents
 

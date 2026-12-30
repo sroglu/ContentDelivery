@@ -88,6 +88,7 @@ namespace PFound.ContentDelivery.Editor
         /// For an app without a server: every bundle is Local, whatever its group says, and nothing is published. Each file lies
         /// in the same bundle as in a build for a server.
         /// </param>
+        /// <exception cref="ContentDeliveryException">Two bundles would have the same name, or Unity cannot build them.</exception>
         public static ContentBuildReport Build(
             IReadOnlyList<AssetGroup> groups, string outputDirectory, BuildTarget target,
             Core.IContentHasher hasher = null, Core.BundleCompression compression = Core.BundleCompression.Lzma, bool isOffline = false)

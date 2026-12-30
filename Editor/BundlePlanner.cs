@@ -204,12 +204,18 @@ namespace PFound.ContentDelivery.Editor
             } while (PlaceCommonFiles());
 
             foreach (var file in _placed.Values) file.Bundle.Files.Add(file);
-            var bundles = _bundles.Where(b => b.Files.Count > 0).OrderBy(b => b.Name, StringComparer.Ordinal).ToList();
-            StopAt("The content cannot be built", FindDoubleNames(bundles));
+            var bundles = BundlesWithFiles();
+            StopAt("The content cannot be built", FindDoubleNames(bundles)); // once more, now with the common files
             StopAt("These bundles need each other in a circle, so the app could open none of them", FindCircles(bundles));
 
             Connect(from user in _placed.Values from file in _needs[user.File] where _placed.ContainsKey(file) select (user, _placed[file]));
             return new BundlePlan(bundles, _needs);
+        }
+
+        private List<PlannedBundle> BundlesWithFiles()
+        {
+            var used = new HashSet<PlannedBundle>(_placed.Values.Select(f => f.Bundle));
+            return _bundles.Where(used.Contains).OrderBy(b => b.Name, StringComparer.Ordinal).ToList();
         }
 
         // Gives a place to every file that would be packed twice, or that has to leave its bundle because it is a picture. The
@@ -363,8 +369,18 @@ namespace PFound.ContentDelivery.Editor
 
         /// <summary>
         /// Everything in these groups that a build cannot work with. Each one names the group and the file and says what to do.
+        /// Nobody asks here who needs what, so what only the common files bring is found by the plan itself.
         /// </summary>
-        public static IEnumerable<string> FindMistakes(IReadOnlyList<PlanGroup> groups, IPlanFiles files)
+        public static IReadOnlyList<string> FindMistakes(IReadOnlyList<PlanGroup> groups, IPlanFiles files)
+        {
+            List<string> mistakes = FindMistakesInGroups(groups, files).ToList();
+            if (mistakes.Count > 0) return mistakes; // such a file has no place yet, and so no bundle with a name
+
+            var planner = new BundlePlanner(groups, files);
+            return planner.FindDoubleNames(planner.BundlesWithFiles()).ToList();
+        }
+
+        private static IEnumerable<string> FindMistakesInGroups(IReadOnlyList<PlanGroup> groups, IPlanFiles files)
         {
             foreach (var group in groups)
             {
@@ -449,7 +465,7 @@ namespace PFound.ContentDelivery.Editor
 
             string Who(PlannedBundle bundle) =>
                 IsMade(bundle) ? "the bundle for the common files" :
-                bundle.Group.Separate ? $"the bundle of '{bundle.Files[0].NameInBundle}' in {Title(bundle.Group)}" : $"the bundle of {Title(bundle.Group)}";
+                bundle.Group.Separate ? $"the bundle of '{_placed.Values.First(f => f.Bundle == bundle).NameInBundle}' in {Title(bundle.Group)}" : $"the bundle of {Title(bundle.Group)}";
 
             string WhatToDo(PlannedBundle one, PlannedBundle other)
             {

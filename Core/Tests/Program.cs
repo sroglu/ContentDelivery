@@ -79,8 +79,11 @@ namespace PFound.ContentDelivery.Core.Tests
                 Run("Scheduler counts bundles for a loading bar when a size is not known", () => Scheduler_UnknownSizes(temp));
                 Run("Scheduler names the bundles that failed and their last errors", () => Scheduler_NamesFailures(temp));
                 Run("Scheduler downloads all that is missing or nothing when there is no room", () => Scheduler_NoRoom(temp));
+                Run("Scheduler: what a run that was cut off has left is gone before the room is measured", () => Scheduler_LeftoversMakeRoom(temp));
+                Run("Scheduler: a bundle that is on its way needs room only for the rest of it", () => Scheduler_RoomForTheRest(temp));
                 Run("Scheduler: a cancelled run ends when all its downloads have stopped", () => Scheduler_Cancelled(temp));
                 Run("Scheduler: a slow download is not a stalled one, and a stalled one has ended before the next attempt", () => Scheduler_StallIsSilence(temp));
+                Run("Scheduler: a bundle that somebody else downloads is no stalled one as long as its bytes come", () => Scheduler_HearsTheOtherDownload(temp));
                 Run("The content of a catalog is downloaded, without what the app has inside, and the result names what failed", () => Content_OfACatalog(temp));
                 Run("SpeedMeter raises only on Good/Bad transitions (direct rate)", () => SpeedMeter_DirectTransitions());
                 Run("SpeedMeter cumulative sampling honours the check interval", () => SpeedMeter_IntervalGating());
@@ -96,6 +99,7 @@ namespace PFound.ContentDelivery.Core.Tests
                 Run("EnsureBundle of one bundle by many at once fetches it once and fails nobody", () => Ensure_SameBundleAtOnce(temp));
                 Run("EnsureBundle waits for the download that runs, and takes over when that one is cancelled", () => Ensure_TakesTurns(temp));
                 Run("EnsureBundle of one bundle by many at once: an error reaches all, and the next request tries again", () => Ensure_ErrorReachesAll(temp));
+                Run("EnsureBundle tells what arrives also to those who wait, on their own thread and until they leave", () => Ensure_TellsThoseWhoWait(temp));
                 Run("CatalogCodec says of every damaged file that it is damaged", () => CatalogCodec_DamagedFile());
                 Run("A downloaded catalog opens only with the bytes and the bundles it was built with", () => CatalogCodec_ChecksBothHashes());
                 Run("A downloaded catalog gives its bundles file names and never a path", () => CatalogCodec_NamesNoPath());
@@ -695,6 +699,7 @@ namespace PFound.ContentDelivery.Core.Tests
                         cancellationToken.ThrowIfCancellationRequested();
                         int count = Math.Min(BytesAtOnce, all.Length - sent);
                         into.Write(all, sent, count);
+                        into.Flush(); // it takes room now, and not when the file is closed
                         sent += count;
                         if (received != null) received.Report(sent);
                         if (Pause > TimeSpan.Zero) await Task.Delay(Pause, cancellationToken);
@@ -721,10 +726,48 @@ namespace PFound.ContentDelivery.Core.Tests
             }
         }
 
+        /// <summary>A device with nothing on it but one folder. Every file takes room, also a half one.</summary>
+        private sealed class SmallDisk : IDiskSpace
+        {
+            private readonly string _folder;
+            private readonly long _size;
+
+            public SmallDisk(string folder, long size)
+            {
+                _folder = folder;
+                _size = size;
+            }
+
+            public long Free
+            {
+                get
+                {
+                    long free = _size;
+                    foreach (string path in Directory.GetFiles(_folder)) free -= new FileInfo(path).Length;
+                    return free;
+                }
+            }
+
+            public bool TryGetFree(string folder, out long bytes)
+            {
+                bytes = Free;
+                return true;
+            }
+        }
+
         private sealed class Heard : IProgress<long>
         {
             public readonly List<long> All = new List<long>();
-            public void Report(long bytes) { lock (All) All.Add(bytes); }
+            public readonly HashSet<int> Threads = new HashSet<int>();
+
+            public void Report(long bytes)
+            {
+                lock (All)
+                {
+                    All.Add(bytes);
+                    Threads.Add(Thread.CurrentThread.ManagedThreadId);
+                }
+            }
         }
 
         private static string FilesIn(string folder)
@@ -756,6 +799,13 @@ namespace PFound.ContentDelivery.Core.Tests
             if (Task.WaitAny(new Task[] { task }, s_longestWait) < 0) throw new TimeoutException("it does not end");
             try { return task.GetAwaiter().GetResult(); }
             catch (AggregateException e) when (e.InnerException != null) { throw e.InnerException; }
+        }
+
+        // For what happens on its own while a test goes on. A few steps of a test need far less.
+        private static async Task Until(Func<bool> isSo, string what)
+        {
+            for (var clock = System.Diagnostics.Stopwatch.StartNew(); !isSo(); await Task.Delay(1))
+                Assert(clock.Elapsed < TimeSpan.FromSeconds(10), "never came: " + what);
         }
 
         private static void Run(string name, Action test)
@@ -1315,6 +1365,74 @@ namespace PFound.ContentDelivery.Core.Tests
             AssertEqual(4, result.Succeeded, "as soon as there is room, the rest comes");
         }
 
+        private static void Scheduler_LeftoversMakeRoom(string root)
+        {
+            // The app was closed when 60 of 80 bytes were there. The device has room for the bundle, but not beside this piece.
+            foreach (string ending in new[] { ".part", ".part.tmp", ".tmp" })
+                foreach (long estimate in new[] { 0, 90 })
+                {
+                    var dir = Fresh(root);
+                    var server = new FakeTransport();
+                    var bundles = PublishWithSizes(server, 80);
+                    File.WriteAllBytes(Path.Combine(dir, bundles[0].Hash + ending), new byte[60]);
+                    var provisioner = new BundleProvisioner(server, dir, "https://cdn/", diskSpace: new SmallDisk(dir, 100));
+
+                    var result = OneThread.Run(() =>
+                        new DownloadScheduler(provisioner, new DownloadSchedulerOptions { EstimatedTotalBytes = estimate }).ProvisionAsync(bundles));
+                    AssertEqual("1 0", result.Succeeded + " " + result.Failed, "it comes: " + string.Join(", ", result.Failures));
+                    AssertEqual(1, server.Calls, "with one download");
+                    AssertEqual(bundles[0].Hash, FilesIn(dir), "and nothing else is there");
+                }
+
+            // Also when there is no room for all of it: a full device does not keep what nobody can use.
+            var folder = Fresh(root);
+            var asked = new FakeTransport();
+            var both = PublishWithSizes(asked, 80, 30);
+            File.WriteAllBytes(Path.Combine(folder, both[0].Hash + ".part.tmp"), new byte[60]);
+            File.WriteAllBytes(Path.Combine(folder, both[1].Hash), new byte[30]); // this one is there, and so is a piece of it
+            File.WriteAllBytes(Path.Combine(folder, both[1].Hash + ".part"), new byte[5]);
+            File.WriteAllBytes(Path.Combine(folder, "of-another-content.part"), new byte[1]);
+            var full = new DownloadScheduler(new BundleProvisioner(asked, folder, "https://cdn/", diskSpace: new SmallDisk(folder, 100)));
+            var refused = OneThread.Run(() => full.ProvisionAsync(both));
+            AssertEqual("1 1", refused.Succeeded + " " + refused.Failed, "80 are missing, 69 are free");
+            AssertEqual("b0: The missing content needs 80 bytes, and only 69 are free.", refused.Failures[0].ToString(), "it says so");
+            AssertEqual(0, asked.Calls, "nothing was asked for");
+            string left = both[1].Hash + ", of-another-content.part";
+            AssertEqual(left, FilesIn(folder), "only the pieces of this content are gone");
+        }
+
+        private static void Scheduler_RoomForTheRest(string root)
+        {
+            // A load has 50 of 60 bytes when a run asks for the same bundle and another one. The device has room for 100.
+            foreach (var (other, fits) in new[] { (40, true), (41, false) })
+            {
+                var dir = Fresh(root);
+                var server = new FakeTransport();
+                var bundles = PublishWithSizes(server, 60, other);
+                var disk = new SmallDisk(dir, 100);
+                var goesOn = new TaskCompletionSource<bool>();
+                var line = new BadLine(server).Trouble(50, _ => goesOn.Task);
+                var provisioner = new BundleProvisioner(line, dir, "https://cdn/", diskSpace: disk);
+
+                OneThread.Run(async () =>
+                {
+                    var load = provisioner.EnsureBundleAsync(bundles[0]);
+                    await Until(() => disk.Free == 50, "50 bytes of it");
+                    var run = new DownloadScheduler(provisioner).ProvisionAsync(bundles);
+                    AssertEqual(!fits, run.IsCompleted, "only what does not fit has failed at once");
+                    AssertEqual(1, line.Running - (fits ? 1 : 0), "the load goes on");
+                    goesOn.SetResult(true);
+
+                    Assert(File.Exists(await load), "and brings it");
+                    var result = await run;
+                    AssertEqual(fits ? "2 0" : "0 2", result.Succeeded + " " + result.Failed, "with the other one: " + string.Join(", ", result.Failures));
+                    AssertEqual(fits ? 2 : 1, server.Calls, "each is fetched once, and nothing that does not fit");
+                    if (!fits) AssertEqual("b1: The missing content needs 51 bytes, and only 50 are free.", result.Failures[1].ToString(), "10 of the one and 41 of the other");
+                    return true;
+                });
+            }
+        }
+
         private static void Scheduler_Cancelled(string root)
         {
             // In the middle of three downloads, and in the wait before the next attempt.
@@ -1376,11 +1494,60 @@ namespace PFound.ContentDelivery.Core.Tests
                 finally { await Task.Delay(30); }
             }
             silent = new BadLine(server).Trouble(50, FallsSilent).Trouble(70, FallsSilent);
+            var dir = Fresh(root);
             result = OneThread.Run(() =>
-                new DownloadScheduler(new BundleProvisioner(silent, Fresh(root), "https://cdn/"), options).ProvisionAsync(bundles));
+                new DownloadScheduler(new BundleProvisioner(silent, dir, "https://cdn/"), options).ProvisionAsync(bundles));
+            AssertEqual("0, ", silent.Running + ", " + FilesIn(dir), "the run ends when its last download has stopped and its piece is gone");
             AssertEqual("1 3", result.Failed + " " + server.Calls, "both attempts fell silent");
             Assert(result.Failures[0].Error is NetworkException && result.Failures[0].Error.Message.Contains("'b0' stalled"), "it says so, and not: " + result.Failures[0]);
             AssertEqual(1, mostAtOnce, "the second one began when the first had ended");
+
+            // All of these say that there is no limit. A timer only counts up to 24 days.
+            foreach (var none in new[] { TimeSpan.Zero, TimeSpan.FromDays(25), TimeSpan.MaxValue })
+            {
+                options.StallTimeout = none;
+                int calls = server.Calls;
+                result = OneThread.Run(() =>
+                    new DownloadScheduler(new BundleProvisioner(new BadLine(server), Fresh(root), "https://cdn/"), options).ProvisionAsync(bundles));
+                AssertEqual("1 1", result.Succeeded + " " + (server.Calls - calls), "a limit of " + none + ": " + string.Join(", ", result.Failures));
+            }
+        }
+
+        private static void Scheduler_HearsTheOtherDownload(string root)
+        {
+            var server = new FakeTransport();
+            var bundles = PublishWithSizes(server, 400);
+            var slow = new BadLine(server) { Pause = TimeSpan.FromMilliseconds(20) }; // 40 times
+            var provisioner = new BundleProvisioner(slow, Fresh(root), "https://cdn/");
+            var options = new DownloadSchedulerOptions { StallTimeout = TimeSpan.FromMilliseconds(600), MaxItemRetries = 1 };
+            OneThread.Run(async () =>
+            {
+                var progress = new AllProgress();
+                var clock = System.Diagnostics.Stopwatch.StartNew();
+                var load = provisioner.EnsureBundleAsync(bundles[0]); // does not want to know how much has arrived
+                var result = await new DownloadScheduler(provisioner, options).ProvisionAsync(bundles, progress);
+                Assert(clock.Elapsed > options.StallTimeout, "it takes longer than the limit");
+                AssertEqual("1 0 1", result.Succeeded + " " + result.Failed + " " + server.Calls, "but its bytes come all the time: " + string.Join(", ", result.Failures));
+                Assert(File.Exists(await load), "and it is one download for both");
+                Assert(progress.All.Exists(p => p.Completed == 0 && p.Fraction > 0.2f && p.Fraction < 0.8f), "a loading bar moves meanwhile");
+                return true;
+            });
+
+            // It does not wait for ever when the other one falls silent, and does not stop it either.
+            var goesOn = new TaskCompletionSource<bool>();
+            var silent = new BadLine(server).Trouble(200, _ => goesOn.Task);
+            provisioner = new BundleProvisioner(silent, Fresh(root), "https://cdn/");
+            options.StallTimeout = TimeSpan.FromMilliseconds(100);
+            OneThread.Run(async () =>
+            {
+                var load = provisioner.EnsureBundleAsync(bundles[0]);
+                var result = await new DownloadScheduler(provisioner, options).ProvisionAsync(bundles);
+                Assert(result.Failed == 1 && result.Failures[0].Error.Message.Contains("'b0' stalled"), "nothing arrives any more: " + string.Join(", ", result.Failures));
+                AssertEqual("1 2", silent.Running + " " + server.Calls, "the other one still tries");
+                goesOn.SetResult(true);
+                Assert(File.Exists(await load), "and has it in the end");
+                return true;
+            });
         }
 
         private static void Ensure_ChecksBesideTheCaller(string root)
@@ -1492,6 +1659,48 @@ namespace PFound.ContentDelivery.Core.Tests
                 AssertEqual(4, transport.Calls, "with a download of its own");
                 return true;
             });
+        }
+
+        private static void Ensure_TellsThoseWhoWait(string root)
+        {
+            foreach (int i in new[] { 0, 1 })
+            {
+                var server = new FakeTransport();
+                var bundle = PublishBothKinds(server)[i];
+                var goesOn = new TaskCompletionSource<bool>();
+                var line = new BadLine(server) { BytesAtOnce = 100, Pause = TimeSpan.FromMilliseconds(1) }
+                    .Trouble(300, LineBreaks).Trouble(200, _ => goesOn.Task);
+                var provisioner = new BundleProvisioner(line, Fresh(root), "https://cdn/");
+
+                OneThread.Run(async () =>
+                {
+                    // This one has no thread of its own to come back to, so its bytes arrive on any.
+                    var first = Task.Run(() => provisioner.EnsureBundleAsync(bundle));
+                    await Until(() => server.Calls == 2, "the second attempt");
+
+                    using var cancelled = new CancellationTokenSource();
+                    Heard waits = new Heard(), leaves = new Heard();
+                    var waiting = provisioner.EnsureBundleAsync(bundle, waits, CancellationToken.None);
+                    var leaving = provisioner.EnsureBundleAsync(bundle, leaves, cancelled.Token);
+                    await Until(() => leaves.All.Contains(200), "200 bytes, told to one who waits");
+                    cancelled.Cancel();
+                    Assert(await IsCancelled(leaving), "who waits can leave");
+                    int told = leaves.All.Count;
+
+                    goesOn.SetResult(true);
+                    AssertEqual(await first, await waiting, "one file for both");
+                    AssertEqual(2, server.Calls, "of the second attempt");
+                    AssertEqual((long)bundle.SizeBytes, waits.All[waits.All.Count - 1], "it was told all of it");
+                    var ascending = new List<long>(waits.All);
+                    ascending.RemoveAll(bytes => bytes == 300); // what the first attempt had, when it came before the second one began
+                    ascending.Sort();
+                    AssertEqual(string.Join(" ", ascending), string.Join(" ", waits.All.FindAll(bytes => bytes != 300)), "one number after the other");
+                    AssertEqual(1, waits.Threads.Count, "on one thread");
+                    Assert(waits.Threads.Contains(Thread.CurrentThread.ManagedThreadId), "it is the one that asked");
+                    AssertEqual(told, leaves.All.Count, "who has left hears nothing any more");
+                    return true;
+                });
+            }
         }
 
         // A plain bundle and a packed one: they come in two ways, and the same can happen to both.
@@ -1611,7 +1820,8 @@ namespace PFound.ContentDelivery.Core.Tests
                     int calls = server.Calls;
                     line.Trouble(100, DiskIsFull);
                     var during = Catch<NotEnoughDiskCapacityException>(() => Wait(provisioner.EnsureBundleAsync(bundle)), "full in the middle");
-                    Assert(during.Message.Contains("'" + bundle.Name + "'") && during.Message.Contains("Disk full"), "it says so, and not: " + during.Message);
+                    AssertEqual(bundle.Name + ": The device is full, the bundle '" + bundle.Name + "' does not fit. Disk full. Path /cache/x",
+                        new BundleFailure(bundle, during).ToString(), "a line in the log says so, and the reason once");
                     AssertEqual(calls + 1, server.Calls, "a second attempt would not find more room");
                     AssertEqual("", FilesIn(dir), "the room that it took is free again");
                 }
@@ -2393,8 +2603,12 @@ namespace PFound.ContentDelivery.Core.Tests
             TaskScheduler.UnobservedTaskException -= hear;
             AssertEqual(0, forgotten.Count, "nobody hears of it");
 
-            var inTime = new BadLine(server) { Pause = TimeSpan.FromMilliseconds(1) };
-            AssertNewestOpens(Acquire(inTime, Fresh(root), pointerTimeLimit: never, catalogTimeLimit: never), CatalogSource.Download, "slow, but in time");
+            // "Without a limit" is a very long one. A timer only counts up to 24 days.
+            foreach (var limit in new[] { never, TimeSpan.FromDays(25), TimeSpan.MaxValue })
+            {
+                var inTime = new BadLine(server) { Pause = TimeSpan.FromMilliseconds(1) };
+                AssertNewestOpens(Acquire(inTime, Fresh(root), pointerTimeLimit: limit, catalogTimeLimit: limit), CatalogSource.Download, "slow, but in time: " + limit);
+            }
 
             using (var cancelled = new CancellationTokenSource(20))
                 AssertThrows<OperationCanceledException>(
