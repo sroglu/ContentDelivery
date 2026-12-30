@@ -409,7 +409,8 @@ before you use them once more.
 device: Android stops backing up an app with more than 25 MB, and then the save of the player is lost with it. On Android
 it lies in the folder for such files (`getNoBackupFilesDir()`), on iOS below `persistentDataPath` with the mark for it,
 elsewhere below `persistentDataPath`; in each of them `PFoundContent/<platform>/`. The two folders of earlier versions
-(`persistentDataPath/AssetBundles`, `persistentDataPath/PFoundContent/cache`) are deleted when they are found.
+(`persistentDataPath/AssetBundles`, `persistentDataPath/PFoundContent/cache`) are deleted when they are found. So
+`file://{persistentDataPath}` is no address for a server of your own on this machine: its files would lie in the first.
 
 **What an app in the store gets.** With a new catalog it downloads each bundle whose hash it does not have, a Local one
 like a Remote one. The list says how much that is: compare it with the one of the app. A bundle can have a new hash
