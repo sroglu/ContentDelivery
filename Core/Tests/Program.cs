@@ -1338,8 +1338,10 @@ namespace PFound.ContentDelivery.Core.Tests
                 finally { await Task.Delay(30); }
             }
             silent = new BadLine(server).Trouble(50, FallsSilent).Trouble(70, FallsSilent);
+            var dir = Fresh(root);
             result = OneThread.Run(() =>
-                new DownloadScheduler(new BundleProvisioner(silent, Fresh(root), "https://cdn/"), options).ProvisionAsync(bundles));
+                new DownloadScheduler(new BundleProvisioner(silent, dir, "https://cdn/"), options).ProvisionAsync(bundles));
+            AssertEqual("0, ", silent.Running + ", " + FilesIn(dir), "the run ends when its last download has stopped and its piece is gone");
             AssertEqual("1 3", result.Failed + " " + server.Calls, "both attempts fell silent");
             Assert(result.Failures[0].Error is NetworkException && result.Failures[0].Error.Message.Contains("'b0' stalled"), "it says so, and not: " + result.Failures[0]);
             AssertEqual(1, mostAtOnce, "the second one began when the first had ended");
