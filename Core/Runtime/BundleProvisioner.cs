@@ -302,16 +302,8 @@ namespace PFound.ContentDelivery.Core
             }
         }
 
-        /// <summary>
-        /// How much room the bundle still needs: none when it is there, and only the rest of it while it is on its way. 0 also
-        /// when its size is not known.
-        /// </summary>
-        internal long BytesToCome(CatalogBundle bundle)
-        {
-            string path = GetCachePath(bundle);
-            long written = UnfinishedFile.LengthOf(path); // before the next question: it can get its name in between
-            return File.Exists(path) ? 0 : Math.Max(0, bundle.SizeBytes - written);
-        }
+        /// <summary>The room that the unfinished file of a bundle has already.</summary>
+        internal long LengthOfPiece(CatalogBundle bundle) => UnfinishedFile.LengthOf(GetCachePath(bundle));
 
         /// <summary>
         /// The error for something that does not fit on the device, so that it can be told before the download. Null when it fits,

@@ -141,9 +141,7 @@ namespace PFound.ContentDelivery.Core
             _provisioner.DeleteLeftovers(bundles); // before the room is measured, they take some of it
             Exception tooLarge = _provisioner.FindLackOfRoom(_options.EstimatedTotalBytes, "The content");
             if (tooLarge != null) throw tooLarge;
-            long toCome = 0;
-            foreach (var bundle in bundles) toCome += _provisioner.BytesToCome(bundle);
-            Exception noRoom = _provisioner.FindLackOfRoom(toCome, "The missing content");
+            Exception noRoom = _provisioner.FindLackOfRoom(SizeOfMissing(bundles), "The missing content");
 
             var run = new Run(bundles, progress, _options.SpeedMeter);
             int atOnce = _options.Concurrency == SchedulerConcurrency.Sequential ? 1 : Math.Max(1, _options.MaxConcurrency);
@@ -153,6 +151,17 @@ namespace PFound.ContentDelivery.Core
 
             cancellationToken.ThrowIfCancellationRequested();
             return run.GetResult();
+        }
+
+        private long SizeOfMissing(IReadOnlyList<CatalogBundle> bundles)
+        {
+            long bytes = 0;
+            foreach (var bundle in bundles)
+            {
+                long written = _provisioner.LengthOfPiece(bundle); // the first question: a piece can become the bundle in between
+                if (IsMissing(bundle)) bytes += Math.Max(0, bundle.SizeBytes - written);
+            }
+            return bytes;
         }
 
         private bool IsMissing(CatalogBundle bundle) => !File.Exists(_provisioner.GetCachePath(bundle));
