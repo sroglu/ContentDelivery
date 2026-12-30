@@ -40,6 +40,7 @@ namespace PFound.ContentDelivery.Core.Tests
             Program.Run("InstalledContent: only what the clean-up knows as a catalog is ever loaded", Judge_OddNames);
             Program.Run("InstalledContent: the server goes back, to each place in the line and to what is not known", Judge_GoesBack);
             Program.Run("InstalledContent: what the server takes back while it runs does not become good", Judge_WhileItRuns);
+            Program.Run("InstalledContent: the chosen content can have lost a file when the server names it", Judge_LostAFile);
             Program.Run("InstalledContent: what is ready is taken at once, after the beginning at the next start", Ready_NowOrNext);
             Program.Run("InstalledContent: what is ready too late, or was not asked for, is not taken", Ready_NotAskedFor);
             Program.Run("InstalledContent: what is not complete is not ready, and says so", Ready_NotComplete);
@@ -1004,6 +1005,43 @@ namespace PFound.ContentDelivery.Core.Tests
 
                 AssertEqual(back == "app" ? tablet.InTheApp.Name : good.Name, tablet.Open().Chosen, "the next one goes back to: " + back);
                 AssertEqual(0, tablet.Note.DoubtOf(trial.Name), "it has worked, so nothing is held against it");
+            }
+        }
+
+        private static void Judge_LostAFile()
+        {
+            foreach (bool isRunning in new[] { false, true })
+            {
+                string what = "the session runs: " + isRunning;
+                var tablet = new Tablet();
+                Content good = tablet.Make(4, "lake", "river");
+                tablet.StartThatWorks(good);
+                CatalogBundle lake = Bundle("lake");
+                lake.SizeBytes++;
+                Content next = tablet.Make("catalog_camp_v1.0_b5_prod_50.lzma", new[] { lake });
+
+                // Nobody sees the damage before the next content is loaded, whose catalog has another size of the same bundle.
+                tablet.Disk.Stored[HashOf("lake")] = BytesOf("l?ke");
+                InstalledContent session = tablet.Open();
+                AssertEqual(good.Name, session.Chosen, what + ": it looks whole");
+                if (isRunning) session.Begin();
+                session.Judge(next.Name);
+                tablet.Disk.Stored[next.Name] = next.File;
+                AssertEqual("lake", Missing(session, next), what + ": the damaged one is deleted");
+
+                // The owner goes back while it is loaded.
+                AssertEqual(ContentVerdict.Load, session.Judge(good.Name), what + ": the good one has no lake now");
+                AssertEqual("lake", Missing(session, good), what);
+                Assert(tablet.Load(session, good), what + ": it is whole again");
+                AssertEqual(good.Name, tablet.StartWithoutInternet().Chosen, what + ", and the next start has it");
+
+                // Somebody clears the folder between two words of the server.
+                session = tablet.Open();
+                if (isRunning) session.Begin();
+                AssertEqual(ContentVerdict.NothingNew, session.Judge(good.Name), what);
+                tablet.Disk.Stored.Remove(HashOf("river"));
+                AssertEqual(ContentVerdict.Load, session.Judge(good.Name), what + ": the river is gone");
+                AssertEqual(isRunning, session.Chosen == good.Name, what + ": before it is taken it can still be left out");
             }
         }
 

@@ -168,14 +168,11 @@ namespace PFound.ContentDelivery.Core
             bool isOlder = IsNewer(CatalogNameVersion.Parse(_note.CatalogInTheApp), named);
             bool hasGoneBack = isInTheApp || isOlder ? ForgetAll() : ForgetWhatCameAfter(catalog, named);
 
-            // The chosen one was complete when it was chosen, that saves a look at its files in every start.
-            NotedContent noted = _note.Find(catalog);
-            bool isChosen = !noted.IsNone && catalog == _chosen.Catalog;
-            bool isHere = isInTheApp || isOlder || isChosen || _files.IsComplete(noted);
+            bool isHere = isInTheApp || isOlder || _files.IsComplete(_note.Find(catalog));
             _loading = isHere ? string.Empty : catalog;
 
-            // It can also be here and not chosen because its last file has come a moment ago.
-            if (!_hasBegun && (hasGoneBack || (isHere && !isChosen))) Choose();
+            // The chosen one can have lost a file since it was chosen, and the last file of another one can have come a moment ago.
+            if (!_hasBegun && (hasGoneBack || isHere != (catalog == _chosen.Catalog))) Choose();
             if (hasGoneBack) _file.TryWrite(_note);
 
             if (!isHere) return ContentVerdict.Load;
