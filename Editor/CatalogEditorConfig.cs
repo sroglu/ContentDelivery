@@ -76,7 +76,8 @@ namespace PFound.ContentDelivery.Editor
                  "clamped to ≥ the last built # so it never regresses (min = last build). Ignored while 'Reuse last build #' is on.")]
         public string BuildNumberOverride = "";
         [FoldoutGroup("Catalog Version"), LabelText("Reuse last build # (no increment)")]
-        [Tooltip("Build again under the SAME number as the last build, whatever 'Build # override' says. Never built = 0.")]
+        [Tooltip("Build again under the SAME number as the last build, whatever 'Build # override' says. Never built = 0. Not for " +
+                 "content that is published: apps tell by the number which content is newer.")]
         public bool ReuseLastBuildNumber = false;
         [FoldoutGroup("Catalog Version"), GUIColor(0.9f, 0.5f, 0.4f)]
         [Button("Reset build number -> 0")]
@@ -360,6 +361,13 @@ namespace PFound.ContentDelivery.Editor
             if (noCatalog != null) yield return AuthoringIssue.Error(noCatalog);
 
             if (OfflineBuild) yield break; // env/upload ignored offline
+
+            // With the same number, an app that has the newer content inside would still take the older one from the server.
+            if (ResolveNextBuildNumber() <= _catalogBuildNumber)
+                yield return AuthoringIssue.Error(
+                    $"The next catalog gets the build number {ResolveNextBuildNumber()} again. Apps tell by this number which content is " +
+                    "newer, so a catalog that is published needs a higher one than the catalog inside of the newest app. " +
+                    (ReuseLastBuildNumber ? "Turn 'Reuse last build #' off." : "Raise 'Build # override' or leave it empty."));
 
             if (Environments.Count == 0)
                 yield return AuthoringIssue.Warning("No environments defined — online builds have no CDN origin to target.");

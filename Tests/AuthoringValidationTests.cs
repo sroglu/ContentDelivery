@@ -134,14 +134,43 @@ namespace PFound.ContentDelivery.Tests
             StringAssert.Contains("Embedded catalog not found for platform 'StandaloneWindows64'", Join(manifest.Validate(), MessageType.Error));
         }
 
-        [Test]
-        public void ReuseLastBuildNumber_KeepsTheNumber()
+        private CatalogEditorConfig ConfigAfterBuild(int number)
         {
             var config = Make<CatalogEditorConfig>();
             var fields = new SerializedObject(config);
-            fields.FindProperty("_catalogBuildNumber").intValue = 7;
+            fields.FindProperty("_catalogBuildNumber").intValue = number;
             fields.ApplyModifiedPropertiesWithoutUndo();
+            return config;
+        }
 
+        [Test]
+        public void PublishedCatalogWithoutAHigherNumber_IsAnError()
+        {
+            var config = ConfigAfterBuild(7);
+            string Errors() => Join(config.Validate(), MessageType.Error);
+            Assert.AreEqual("", Errors(), "the next one is 8");
+
+            foreach (string notHigher in new[] { "7", "5" })
+            {
+                config.BuildNumberOverride = notHigher;
+                StringAssert.Contains("the build number 7 again", Errors());
+                StringAssert.Contains("Raise 'Build # override'", Errors());
+            }
+            config.BuildNumberOverride = "8";
+            Assert.AreEqual("", Errors());
+
+            config.ReuseLastBuildNumber = true;
+            StringAssert.Contains("the build number 7 again", Errors());
+            StringAssert.Contains("Turn 'Reuse last build #' off", Errors());
+
+            config.OfflineBuild = true;
+            StringAssert.DoesNotContain("again", Errors(), "nothing is published");
+        }
+
+        [Test]
+        public void ReuseLastBuildNumber_KeepsTheNumber()
+        {
+            var config = ConfigAfterBuild(7);
             Assert.AreEqual(8, config.ResolveNextBuildNumber(), "the next one");
             config.BuildNumberOverride = "no number";
             StringAssert.Contains("no number", Join(config.Validate(), MessageType.Warning));
