@@ -235,6 +235,40 @@ namespace PFound.ContentDelivery.Core
         }
 
         /// <summary>
+        /// Takes away the pieces of these bundles whose download was cut off, also when none of them can be downloaded now. They
+        /// take room, and nobody goes on with them. A piece that is written just now is none of them.
+        /// </summary>
+        internal void DeleteLeftovers(IReadOnlyList<CatalogBundle> bundles)
+        {
+            foreach (var bundle in bundles)
+            {
+                string path = GetCachePath(bundle);
+                var turn = new TaskCompletionSource<Task>();
+                if (!s_turns.TryAdd(path, turn.Task)) continue; // somebody works on it, so the piece is his
+                try
+                {
+                    UnfinishedFile.Delete(path);
+                }
+                finally
+                {
+                    s_turns.TryRemove(path, out _);
+                    turn.SetResult(Task.CompletedTask);
+                }
+            }
+        }
+
+        /// <summary>
+        /// How much room the bundle still needs: none when it is there, and only the rest of it while it is on its way. 0 also
+        /// when its size is not known.
+        /// </summary>
+        internal long BytesToCome(CatalogBundle bundle)
+        {
+            string path = GetCachePath(bundle);
+            long written = UnfinishedFile.LengthOf(path); // before the next question: it can get its name in between
+            return File.Exists(path) ? 0 : Math.Max(0, bundle.SizeBytes - written);
+        }
+
+        /// <summary>
         /// The error for something that does not fit on the device, so that it can be told before the download. Null when it fits,
         /// and when the size (0) or the free room is not known.
         /// </summary>

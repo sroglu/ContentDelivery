@@ -452,8 +452,8 @@ A file in the cache has its name only when all of it is there and its hash is ri
 | --- | --- |
 | The server takes the request and says nothing, or falls silent in the middle | `UnityWebRequestTransport` stops a request for which no byte has arrived for 10 seconds (its constructor takes another limit). A slow server that sends something is not stopped |
 | That, a line that breaks, a missing file, wrong bytes | A failed attempt. The unfinished file is deleted and the download begins again, as often as `BundleProvisioner` and the `DownloadSchedulerOptions` say |
-| The app is closed in the middle | The next download of this bundle deletes what is left and begins again |
-| There is no room for all that is missing | Nothing is downloaded, and each missing bundle has failed with a `NotEnoughDiskCapacityException` |
+| The app is closed in the middle | What is left is never used. The next preload or load of this bundle deletes it before it looks for room, and begins again |
+| There is no room for all that is missing | Nothing is downloaded, and each missing bundle has failed with a `NotEnoughDiskCapacityException`. A bundle that is on its way already needs room only for the rest of it |
 | The device gets full in the middle | The unfinished file is deleted. The same error, without further attempts |
 | Some bundles of a run fail | The others come. The result names the failed ones with their last error, `PreloadAsync` also in a warning |
 | The caller cancels | `OperationCanceledException`, as soon as all downloads of the run have stopped. Nothing unfinished stays |

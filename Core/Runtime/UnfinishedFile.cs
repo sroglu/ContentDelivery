@@ -11,9 +11,9 @@ namespace PFound.ContentDelivery.Core
     {
         private const string Ending = ".part";
 
-        // What an app that was closed in the middle can leave: ours, the one that a transport has made of it, and the one of
-        // earlier versions.
-        private static readonly string[] s_leftovers = { Ending, Ending + ".tmp", ".tmp" };
+        // The names that a piece can have: the one that a transport makes of ours, ours, and the one of earlier versions. In the
+        // order in which a file gets them, so that LengthOf finds a file that is just being renamed.
+        private static readonly string[] s_endings = { Ending + ".tmp", Ending, ".tmp" };
 
         /// <summary>The name of the file while it is written.</summary>
         public static string NameOf(string path) => path + Ending;
@@ -29,13 +29,25 @@ namespace PFound.ContentDelivery.Core
             File.Move(NameOf(path), path);
         }
 
+        /// <summary>How many bytes of the file have been written so far. 0 when nothing of it is there.</summary>
+        public static long LengthOf(string path)
+        {
+            long bytes = 0;
+            foreach (string ending in s_endings)
+            {
+                var piece = new FileInfo(path + ending); // asked once for both, it can be gone a moment later
+                if (piece.Exists) bytes += piece.Length;
+            }
+            return bytes;
+        }
+
         /// <summary>
         /// Takes away what is there of the unfinished file. What cannot be deleted does no harm: nobody reads it, and the next
         /// download writes over it or says why it cannot.
         /// </summary>
         public static void Delete(string path)
         {
-            foreach (string ending in s_leftovers)
+            foreach (string ending in s_endings)
             {
                 try
                 {

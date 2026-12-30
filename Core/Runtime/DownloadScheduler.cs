@@ -123,7 +123,8 @@ namespace PFound.ContentDelivery.Core
         /// <summary>
         /// Brings the bundles into the cache. One that fails does not stop the others, the result names it with its error. When
         /// all that is missing does not fit on the device together, nothing is downloaded and each of them has failed: what
-        /// comes to an end in the middle has filled the device for nothing.
+        /// comes to an end in the middle has filled the device for nothing. What earlier runs have left of them is deleted before
+        /// the room is measured, and of a bundle that somebody else downloads just now only the rest is counted.
         /// </summary>
         /// <exception cref="OperationCanceledException">The run was cancelled. By then all of its downloads have stopped.</exception>
         /// <exception cref="NotEnoughDiskCapacityException">
@@ -136,9 +137,12 @@ namespace PFound.ContentDelivery.Core
         {
             if (bundles == null) throw new ArgumentNullException(nameof(bundles));
 
+            _provisioner.DeleteLeftovers(bundles); // before the room is measured, they take some of it
             Exception tooLarge = _provisioner.FindLackOfRoom(_options.EstimatedTotalBytes, "The content");
             if (tooLarge != null) throw tooLarge;
-            Exception noRoom = _provisioner.FindLackOfRoom(SizeOfMissing(bundles), "The missing content");
+            long toCome = 0;
+            foreach (var bundle in bundles) toCome += _provisioner.BytesToCome(bundle);
+            Exception noRoom = _provisioner.FindLackOfRoom(toCome, "The missing content");
 
             var run = new Run(bundles, progress, _options.SpeedMeter);
             int atOnce = _options.Concurrency == SchedulerConcurrency.Sequential ? 1 : Math.Max(1, _options.MaxConcurrency);
@@ -148,14 +152,6 @@ namespace PFound.ContentDelivery.Core
 
             cancellationToken.ThrowIfCancellationRequested();
             return run.GetResult();
-        }
-
-        private long SizeOfMissing(IReadOnlyList<CatalogBundle> bundles)
-        {
-            long bytes = 0;
-            foreach (var bundle in bundles)
-                if (IsMissing(bundle)) bytes += bundle.SizeBytes;
-            return bytes;
         }
 
         private bool IsMissing(CatalogBundle bundle) => !File.Exists(_provisioner.GetCachePath(bundle));

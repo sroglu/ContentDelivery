@@ -71,6 +71,8 @@ namespace PFound.ContentDelivery.Core.Tests
                 Run("Scheduler counts bundles for a loading bar when a size is not known", () => Scheduler_UnknownSizes(temp));
                 Run("Scheduler names the bundles that failed and their last errors", () => Scheduler_NamesFailures(temp));
                 Run("Scheduler downloads all that is missing or nothing when there is no room", () => Scheduler_NoRoom(temp));
+                Run("Scheduler: what a run that was cut off has left is gone before the room is measured", () => Scheduler_LeftoversMakeRoom(temp));
+                Run("Scheduler: a bundle that is on its way needs room only for the rest of it", () => Scheduler_RoomForTheRest(temp));
                 Run("Scheduler: a cancelled run ends when all its downloads have stopped", () => Scheduler_Cancelled(temp));
                 Run("Scheduler: a slow download is not a stalled one, and a stalled one has ended before the next attempt", () => Scheduler_StallIsSilence(temp));
                 Run("The content of a catalog is downloaded, without what the app has inside, and the result names what failed", () => Content_OfACatalog(temp));
@@ -545,6 +547,7 @@ namespace PFound.ContentDelivery.Core.Tests
                         cancellationToken.ThrowIfCancellationRequested();
                         int count = Math.Min(BytesAtOnce, all.Length - sent);
                         into.Write(all, sent, count);
+                        into.Flush(); // it takes room now, and not when the file is closed
                         sent += count;
                         if (received != null) received.Report(sent);
                         if (Pause > TimeSpan.Zero) await Task.Delay(Pause, cancellationToken);
@@ -568,6 +571,35 @@ namespace PFound.ContentDelivery.Core.Tests
             {
                 bytes = Free ?? 0;
                 return Free.HasValue;
+            }
+        }
+
+        /// <summary>A device with nothing on it but one folder. Every file takes room, also a half one.</summary>
+        private sealed class SmallDisk : IDiskSpace
+        {
+            private readonly string _folder;
+            private readonly long _size;
+
+            public SmallDisk(string folder, long size)
+            {
+                _folder = folder;
+                _size = size;
+            }
+
+            public long Free
+            {
+                get
+                {
+                    long free = _size;
+                    foreach (string path in Directory.GetFiles(_folder)) free -= new FileInfo(path).Length;
+                    return free;
+                }
+            }
+
+            public bool TryGetFree(string folder, out long bytes)
+            {
+                bytes = Free;
+                return true;
             }
         }
 
@@ -1157,6 +1189,74 @@ namespace PFound.ContentDelivery.Core.Tests
 
             result = OneThread.Run(() => scheduler.ProvisionAsync(bundles));
             AssertEqual(3, result.Succeeded, "as soon as there is room, the rest comes");
+        }
+
+        private static void Scheduler_LeftoversMakeRoom(string root)
+        {
+            // The app was closed when 60 of 80 bytes were there. The device has room for the bundle, but not beside this piece.
+            foreach (string ending in new[] { ".part", ".part.tmp", ".tmp" })
+                foreach (long estimate in new[] { 0, 90 })
+                {
+                    var dir = Fresh(root);
+                    var server = new FakeTransport();
+                    var bundles = PublishWithSizes(server, 80);
+                    File.WriteAllBytes(Path.Combine(dir, bundles[0].Hash + ending), new byte[60]);
+                    var provisioner = new BundleProvisioner(server, dir, "https://cdn/", diskSpace: new SmallDisk(dir, 100));
+
+                    var result = OneThread.Run(() =>
+                        new DownloadScheduler(provisioner, new DownloadSchedulerOptions { EstimatedTotalBytes = estimate }).ProvisionAsync(bundles));
+                    AssertEqual("1 0", result.Succeeded + " " + result.Failed, "it comes: " + string.Join(", ", result.Failures));
+                    AssertEqual(1, server.Calls, "with one download");
+                    AssertEqual(bundles[0].Hash, FilesIn(dir), "and nothing else is there");
+                }
+
+            // Also when there is no room for all of it: a full device does not keep what nobody can use.
+            var folder = Fresh(root);
+            var asked = new FakeTransport();
+            var both = PublishWithSizes(asked, 80, 30);
+            File.WriteAllBytes(Path.Combine(folder, both[0].Hash + ".part.tmp"), new byte[60]);
+            File.WriteAllBytes(Path.Combine(folder, both[1].Hash), new byte[30]); // this one is there, and so is a piece of it
+            File.WriteAllBytes(Path.Combine(folder, both[1].Hash + ".part"), new byte[5]);
+            File.WriteAllBytes(Path.Combine(folder, "of-another-content.part"), new byte[1]);
+            var full = new DownloadScheduler(new BundleProvisioner(asked, folder, "https://cdn/", diskSpace: new SmallDisk(folder, 100)));
+            var refused = OneThread.Run(() => full.ProvisionAsync(both));
+            AssertEqual("1 1", refused.Succeeded + " " + refused.Failed, "80 are missing, 69 are free");
+            AssertEqual("b0: The missing content needs 80 bytes, and only 69 are free.", refused.Failures[0].ToString(), "it says so");
+            AssertEqual(0, asked.Calls, "nothing was asked for");
+            string left = both[1].Hash + ", of-another-content.part";
+            AssertEqual(left, FilesIn(folder), "only the pieces of this content are gone");
+        }
+
+        private static void Scheduler_RoomForTheRest(string root)
+        {
+            // A load has 50 of 60 bytes when a run asks for the same bundle and another one. The device has room for 100.
+            foreach (var (other, fits) in new[] { (40, true), (41, false) })
+            {
+                var dir = Fresh(root);
+                var server = new FakeTransport();
+                var bundles = PublishWithSizes(server, 60, other);
+                var disk = new SmallDisk(dir, 100);
+                var goesOn = new TaskCompletionSource<bool>();
+                var line = new BadLine(server).Trouble(50, _ => goesOn.Task);
+                var provisioner = new BundleProvisioner(line, dir, "https://cdn/", diskSpace: disk);
+
+                OneThread.Run(async () =>
+                {
+                    var load = provisioner.EnsureBundleAsync(bundles[0]);
+                    while (disk.Free > 50) await Task.Delay(1);
+                    var run = new DownloadScheduler(provisioner).ProvisionAsync(bundles);
+                    AssertEqual(!fits, run.IsCompleted, "only what does not fit has failed at once");
+                    AssertEqual(1, line.Running - (fits ? 1 : 0), "the load goes on");
+                    goesOn.SetResult(true);
+
+                    Assert(File.Exists(await load), "and brings it");
+                    var result = await run;
+                    AssertEqual(fits ? "2 0" : "0 2", result.Succeeded + " " + result.Failed, "with the other one: " + string.Join(", ", result.Failures));
+                    AssertEqual(fits ? 2 : 1, server.Calls, "each is fetched once, and nothing that does not fit");
+                    if (!fits) AssertEqual("b1: The missing content needs 51 bytes, and only 50 are free.", result.Failures[1].ToString(), "10 of the one and 41 of the other");
+                    return true;
+                });
+            }
         }
 
         private static void Scheduler_Cancelled(string root)
