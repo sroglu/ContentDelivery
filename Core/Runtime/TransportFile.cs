@@ -29,7 +29,7 @@ namespace PFound.ContentDelivery.Core
             }
             catch
             {
-                if (File.Exists(unfinished)) File.Delete(unfinished);
+                FileTrouble.DeleteOrTell(unfinished); // the error of the download is the one that counts
                 throw;
             }
         }

@@ -101,6 +101,7 @@ All shipped assemblies are `autoReferenced: false` — a consumer references the
 - `CatalogContentDownloader` (`CatalogContentResult`) — downloads every missing bundle of the active catalog.
 - `IDownloadTransport` — the thin HTTP fetch boundary; `IDownloadProgressTransport` also tells how many bytes have arrived while a download runs. `ContentDeliveryException` (`Retryable`) + typed subclasses.
 - `TransportFile` — writes the file of a transport under another name until all of it is there. A transport of your own calls it too, so that it leaves no half file.
+- `FileTrouble` — says what the disk has refused where the app goes on all the same, once for each file. The Unity layer writes it into the log. `TellTo` gives it another log.
 - `IDiskSpace` — how much room is free: `DriveDiskSpace` asks .NET (a computer), `DeviceDiskSpace` of the Unity layer asks the device. `DiskFull` — the one definition of the error of a full disk.
 - `RemoteContentConfig` — (origin, platform folder, catalog file name) coordinates; `IsOffline`, `IsUsable`, URL resolvers.
 - `ContentEnvironments` — dev/staging/prod → CDN origin selection.
@@ -605,6 +606,7 @@ A download has its name only when all of it is there and its hash is right. Unti
 | The device gets full in the middle | The unfinished file is deleted. The same error, without further attempts |
 | Some bundles of a run fail | The others come. The result names the failed ones with their last error, `PreloadAsync` also in a warning |
 | The caller cancels | `OperationCanceledException`, as soon as all downloads of the run have stopped. Nothing unfinished stays |
+| The device refuses to delete a file that nobody needs, or to read or write the note about its contents | The app goes on without it. One warning with the path and the reason, once for each file while the app runs (`FileTrouble`). A damaged bundle that stays is not used: its content does not count as complete |
 
 Whether there is room is only known beforehand when the catalog knows the sizes and the device says how much is
 free. Otherwise the download begins, and a full device is noticed in the middle. Of an LZMA bundle the catalog knows the
@@ -715,6 +717,7 @@ ContentDelivery/
 │  │  ├─ BundleProvisioner.cs        # the file of a bundle; a missing one: download → verify → decompress
 │  │  ├─ UnfinishedFile.cs           # the other name of a file that is not whole and checked yet
 │  │  ├─ TransportFile.cs            # the same for a file that a transport writes
+│  │  ├─ FileTrouble.cs              # what the disk has refused, told once for each file
 │  │  ├─ DiskSpace.cs                # how much room is free (IDiskSpace), the error of a full disk (DiskFull)
 │  │  ├─ DownloadScheduler.cs        # concurrent provisioning + split retry (network/integrity) + stall watchdog
 │  │  ├─ DownloadSpeedMeter.cs       # Good/Bad throughput classification + transition events
@@ -740,6 +743,7 @@ ContentDelivery/
 │  ├─ IClosableAssetSource.cs        # a source that keeps files open and can be closed for good
 │  ├─ RemoteBundleAssetSource.cs · LoadedBundleRegistry.cs · IBundleMemorySource.cs
 │  ├─ FailureLog.cs                  # writes what has failed, ever more seldom when it is always the same
+│  ├─ FileTroubleLog.cs              # writes the FileTrouble of the core into the log
 │  ├─ ContentSceneLoader.cs          # scene-from-bundle load (SceneBundleTicket, LoadedContentScene)
 │  ├─ SpriteAtlasBinder.cs           # late-bind bundle-packed SpriteAtlases (atlasRequested)
 │  ├─ ContentDeliveryRuntime.cs      # optional host: deferred-unload pump + Application.lowMemory hook

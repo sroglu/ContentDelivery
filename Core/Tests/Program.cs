@@ -109,6 +109,8 @@ namespace PFound.ContentDelivery.Core.Tests
                 Run("A downloaded catalog gives its bundles file names and never a path", () => CatalogCodec_NamesNoPath());
                 Run("A catalog name says its version, whatever its game and its hash look like", () => CatalogName_SaysItsVersion());
                 Run("A catalog is newer by the version of the app first, then by its number", () => CatalogName_Order());
+                Run("A leftover that cannot be deleted is told once for each file, with the reason", () => FileTrouble_ToldOnce(temp));
+                Run("A download that fails is told with its own error, also when its piece cannot be deleted", () => TransportFile_StuckPiece(temp));
                 Run("Each name of an unfinished file leads to the name of the finished one", () => UnfinishedFile_Names());
                 Run("A pointer names a file in its folder and never a path", () => Pointer_NamesNoPath());
                 Run("Newest catalog is downloaded, then opened from the cache", () => Acquire_DownloadsThenOpensCached(temp));
@@ -622,6 +624,20 @@ namespace PFound.ContentDelivery.Core.Tests
 
         private static string Url(string hash) => "https://cdn/" + hash;
         private static byte[] Payload(string s) => System.Text.Encoding.UTF8.GetBytes(s);
+
+        /// <summary>Nobody can make or delete files in it until this is disposed.</summary>
+        internal sealed class ReadOnlyFolder : IDisposable
+        {
+            private readonly string _folder;
+
+            public ReadOnlyFolder(string folder)
+            {
+                _folder = folder;
+                File.SetAttributes(folder, FileAttributes.ReadOnly);
+            }
+
+            public void Dispose() => File.SetAttributes(_folder, FileAttributes.Normal);
+        }
 
         private static string Fresh(string root)
         {
@@ -2007,6 +2023,55 @@ namespace PFound.ContentDelivery.Core.Tests
             }
         }
 
+        /// <summary>What <see cref="FileTrouble"/> tells from now on, like in an app that has just begun.</summary>
+        internal static ConcurrentQueue<string> HearFileTrouble()
+        {
+            var told = new ConcurrentQueue<string>();
+            FileTrouble.TellTo(told.Enqueue);
+            return told;
+        }
+
+        private static void FileTrouble_ToldOnce(string root)
+        {
+            string folder = Fresh(root), lake = Path.Combine(folder, "lake"), sea = Path.Combine(folder, "sea");
+            var told = HearFileTrouble();
+            foreach (string piece in new[] { lake + ".part", lake + ".part.tmp", sea + ".tmp" }) File.WriteAllText(piece, "half");
+
+            using (new ReadOnlyFolder(folder))
+            {
+                for (int time = 1; time <= 3; time++) UnfinishedFile.Delete(lake);
+                AssertEqual("lake.part.tmp, lake.part", string.Join(", ", told.Select(text => Path.GetFileName(text.Split('\'')[1]))), "each file once");
+                Assert(told.All(text => text.Contains("' cannot be deleted: Access to the path")), "with its reason, and not: " + told.First());
+                UnfinishedFile.Delete(sea);
+                AssertEqual(3, told.Count, "another file is news");
+
+                told = HearFileTrouble();
+                UnfinishedFile.Delete(sea);
+                AssertEqual(1, told.Count, "and so is the same one when the app runs anew");
+            }
+            UnfinishedFile.Delete(lake);
+            UnfinishedFile.Delete(sea);
+            AssertEqual("", FilesIn(folder), "now they can go");
+            UnfinishedFile.Delete(Path.Combine(folder, "not there", "lake"));
+            AssertEqual(1, told.Count, "what is not there is no trouble");
+        }
+
+        private static void TransportFile_StuckPiece(string root)
+        {
+            string folder = Fresh(root), path = Path.Combine(folder, "pack");
+            var told = HearFileTrouble();
+            ReadOnlyFolder locked = null;
+            AssertThrows<NetworkException>(() => Wait(TransportFile.WriteAsync(path, given =>
+            {
+                File.WriteAllText(given, "half");
+                locked = new ReadOnlyFolder(folder);
+                throw new NetworkException("the line broke");
+            })), "who has asked hears why there is no file");
+            locked.Dispose();
+            AssertEqual("pack.tmp", FilesIn(folder), "the piece could not be deleted");
+            Assert(told.Single().StartsWith("'" + path + ".tmp' cannot be deleted: ", StringComparison.Ordinal), "and that is told too");
+        }
+
         private static void DiskSpace_OfTheFolder(string root)
         {
             Assert(new DriveDiskSpace().TryGetFree(Path.Combine(Fresh(root), "not", "there", "yet"), out long free) && free > 0, "a computer says it");
@@ -2104,14 +2169,12 @@ namespace PFound.ContentDelivery.Core.Tests
             string path = Wait(provisioner.EnsureBundleAsync(bundle));
             File.WriteAllBytes(path, Payload("half a bun"));
 
-            File.SetAttributes(dir, FileAttributes.ReadOnly); // takes the right to delete in it
-            try
+            using (new ReadOnlyFolder(dir))
             {
                 var (retryable, why) = Wait(provisioner.DeleteDamagedAsync(bundle));
                 Assert(!retryable && File.Exists(path), "it is still there");
                 Assert(why.Contains("has wrong bytes and cannot be deleted: Access to the path"), "the reason is told, and not: " + why);
             }
-            finally { File.SetAttributes(dir, FileAttributes.Normal); }
 
             Assert(Wait(provisioner.DeleteDamagedAsync(bundle)).Retryable, "the next one who cannot open it tries again");
         }

@@ -77,6 +77,7 @@ namespace PFound.ContentDelivery.Core.Tests
             Program.Run("InstalledContent, real files: every state in which an end can leave the note", () => RealFiles_NoteAfterAnEnd(temp));
             Program.Run("InstalledContent, real files: a folder that must not be written", () => RealFiles_NotWritable(temp));
             Program.Run("InstalledContent, real files: a damaged file that cannot be deleted", () => RealFiles_StuckFile(temp));
+            Program.Run("InstalledContent, real files: what the disk refuses is told, each file once", () => RealFiles_WhatIsRefused(temp));
         }
 
         // ---- a tablet without files --------------------------------------------------------------
@@ -2915,6 +2916,7 @@ namespace PFound.ContentDelivery.Core.Tests
 
         private static void RealFiles_NewContent(string temp)
         {
+            var told = HearFileTrouble();
             var app = new RealApp(temp);
             InstalledContent session = app.Start(app.InTheApp);
             session.Works();
@@ -2976,6 +2978,7 @@ namespace PFound.ContentDelivery.Core.Tests
             app.Server.Asked.Clear();
             AssertEqual(fourth, app.Start(fourth).Chosen, "its catalog says a wrong size for the sea");
             AssertEqual(1, app.Server.Asked.Count, "but the sea is here, so only the catalog was loaded");
+            AssertEqual("", string.Join("\n", told), "the disk has refused nothing");
         }
 
         private static void AssertFolder(RealApp app, string what, params string[] expected) =>
@@ -3053,20 +3056,6 @@ namespace PFound.ContentDelivery.Core.Tests
             AssertEqual(second, app.Start(second).Chosen, "as soon as it can be written");
         }
 
-        /// <summary>Nobody can make or delete files in it until this is disposed.</summary>
-        private sealed class ReadOnlyFolder : IDisposable
-        {
-            private readonly string _folder;
-
-            public ReadOnlyFolder(string folder)
-            {
-                _folder = folder;
-                File.SetAttributes(folder, FileAttributes.ReadOnly);
-            }
-
-            public void Dispose() => File.SetAttributes(_folder, FileAttributes.Normal);
-        }
-
         private static void RealFiles_StuckFile(string temp)
         {
             var app = new RealApp(temp);
@@ -3079,12 +3068,45 @@ namespace PFound.ContentDelivery.Core.Tests
                 byte[] bytes = File.ReadAllBytes(file);
                 bytes[0] ^= 1;
                 File.WriteAllBytes(file, bytes);
+                var told = HearFileTrouble();
                 using (new ReadOnlyFolder(app.Folder))
                     for (int start = 1; start <= 9; start++)
                         AssertEqual(app.InTheApp, app.Open().Begin(), bundle + " is damaged and stays, start " + start);
+                AssertEqual(1, told.Count(text => text.StartsWith("'" + file + "' cannot be deleted: ", StringComparison.Ordinal)), "told once");
                 Assert(File.Exists(file), bundle + " could not be deleted");
                 AssertEqual(content, app.Start(content).Chosen, "now it can, and " + bundle + " has come again");
             }
+        }
+
+        private static void RealFiles_WhatIsRefused(string temp)
+        {
+            string folder = Path.Combine(temp, Guid.NewGuid().ToString("N"));
+            var disk = new DownloadsFolder(folder);
+            var hasher = new Sha256ContentHasher();
+            var told = HearFileTrouble();
+            disk.Delete("no folder yet");
+            Assert(!disk.TryRead("no folder yet", out _) && !disk.TryHash("no folder yet", hasher, out _) && disk.Files().Count == 0, "nothing is there");
+            AssertEqual(0, told.Count, "and that is no trouble");
+
+            Assert(disk.TryWriteUnfinished("unfinished", new byte[1]), "it can still be written");
+            foreach (string file in new[] { "leftover", "read", "hashed" }) File.WriteAllText(Path.Combine(folder, file), "x");
+            using (new ReadOnlyFolder(folder))
+            using (Lock("read"))
+            using (Lock("hashed"))
+                for (int time = 1; time <= 2; time++)
+                {
+                    disk.Delete("leftover");
+                    disk.MakeEmpty("marker");
+                    Assert(!disk.TryWriteUnfinished("note", new byte[1]) && !disk.TryFinish("unfinished"), "the folder must not be written");
+                    Assert(!disk.TryRead("read", out _) && !disk.TryHash("hashed", hasher, out _), "somebody else has these files");
+                }
+
+            AssertNames(
+                new[] { "'leftover' cannot be deleted", "'marker' cannot be written", "'note' cannot be written", "'unfinished' cannot be written", "'read' cannot be read", "'hashed' cannot be read" },
+                told.Select(text => text.Replace(folder + Path.DirectorySeparatorChar, "")).Select(text => text.Substring(0, text.IndexOf(": ", StringComparison.Ordinal))),
+                "each file once");
+
+            FileStream Lock(string file) => new FileStream(Path.Combine(folder, file), FileMode.Open, FileAccess.Read, FileShare.None);
         }
     }
 }

@@ -51,18 +51,11 @@ namespace PFound.ContentDelivery.Core
 
         /// <summary>
         /// Takes away what is there of the unfinished file. What cannot be deleted does no harm: nobody reads it, and the next
-        /// download writes over it or says why it cannot.
+        /// download writes over it or says why it cannot. <see cref="FileTrouble"/> tells it.
         /// </summary>
         public static void Delete(string path)
         {
-            foreach (string ending in s_endings)
-            {
-                try
-                {
-                    if (File.Exists(path + ending)) File.Delete(path + ending);
-                }
-                catch (Exception e) when (FileError.Is(e)) { }
-            }
+            foreach (string ending in s_endings) FileTrouble.DeleteOrTell(path + ending);
         }
     }
 }
