@@ -62,6 +62,7 @@ All shipped assemblies are `autoReferenced: false` — a consumer references the
 ## Key Types
 
 **`PFound.ContentDelivery` (Runtime)**
+- `ContentSession` (+ `ContentSessionOptions`) — the content of an app from its start to its end: opens what the device has, brings what the server names, and goes back to the content of the app when the new one does not work (§3).
 - `AssetManager` — static, process-wide async resolution + a ref-counted asset cache over the source chain. All who ask for an address share one load (§4). `LoadFailed` tells of each load that has failed (§7), `ReplaceSourceAsync` goes on with other content (§8).
 - `IAssetSource` — the resolve seam; `ResourcesAssetSource` is the built-in fallback. `AssetSourcePlace` — where a source stands in the chain (§4). `IClosableAssetSource` — a source that keeps files open and can be closed for good (§8).
 - `RemoteBundleAssetSource` — the primary source: resolves through the catalog, provisions and loads bundles, phased preload. `CloseAsync` gives back all its bundles.
@@ -74,8 +75,8 @@ All shipped assemblies are `autoReferenced: false` — a consumer references the
 - `AssetAddress` — string-key load address (implicit from `string`); `AssetReference<T>` — its serializable, inspector-friendly form.
 - `UnmanagedAssetAddress` — Burst-friendly `FixedString128Bytes` address (`ToManaged()`).
 - `AssetPhase` — `Essential` / `Early` / `Standard` / `Deferred` phased-delivery bands.
-- `ContentDeliveryBootstrap` — the wiring entry point; `DefaultTransport` seam. Installs `ContentDeliveryRuntime` + enables `SpriteAtlasBinder`.
-- `ContentDeliveryRuntime` — optional `MonoBehaviour` host (hidden, `DontDestroyOnLoad`): pumps the deferred-unload queue each frame and forwards `Application.lowMemory` to `AssetManager.HandleLowMemory`. `Install()` / `Uninstall()`.
+- `ContentDeliveryBootstrap` — the older ways to start (§3); `DefaultTransport` seam. Installs `ContentDeliveryRuntime` + enables `SpriteAtlasBinder`, as a session does.
+- `ContentDeliveryRuntime` — `MonoBehaviour` host (hidden, `DontDestroyOnLoad`): pumps the deferred-unload queue each frame, forwards `Application.lowMemory` to `AssetManager.HandleLowMemory`, and tells the session that the app goes into the background. `Install()` / `Uninstall()`.
 - `SpriteAtlasBinder` — late-binds bundle-packed `SpriteAtlas`es (Include-in-Build off) by hooking `SpriteAtlasManager.atlasRequested` and loading the atlas from its bundle. `Enable(resolver)` / `Disable()`.
 - `ContentSceneLoader` (+ `SceneBundleTicket`, `LoadedContentScene`) — loads a scene packed in a content bundle: makes the bundle resident, drives `SceneManager` by the in-bundle scene path, and unloads scene + bundle together.
 - `ContentDeliveryPaths` — the name of the library's own folder, and where that lies in StreamingAssets.
@@ -88,6 +89,8 @@ All shipped assemblies are `autoReferenced: false` — a consumer references the
 - `IBundleMemorySource`, `LoadedBundleRegistry` (internal), `SyncBundleRegistry`, `EmbeddedCatalogReader`, `CatalogJson`.
 
 **`PFound.ContentDelivery.Core`**
+- `InstalledContent` (`ContentVerdict`) — decides which content a start takes: what the device has, what is on trial, what did not work here, and what can be deleted (§3). Its memory is a note among the downloads.
+- `ContentUpdate` (+ `ContentUpdateOptions`, `UpdateResult`, `UpdateOutcome`, `DeviceConnection`) — brings what the server names within two time limits. Whatever goes wrong becomes the outcome.
 - `Catalog` — in-memory address→asset→bundle graph; `TryResolveAsset`, `GetBundleClosure`, `GetPackClosure`, `AssetsUpToPhase`, `AssetsInPhase`, `PhasesUpTo`, `AssetsWithLabel`. Carries build metadata: `ContentHash` (content-integrity id, formerly `Version`), `AppVersion`, `BuildNumber`, `Platform`, `Mode` — mirrored by the catalog file-name tokens, both filled from one config source. `ComputeContentHash` makes the `ContentHash`, for the build and for the check of a download.
 - `CatalogBundle` / `CatalogAsset` / `CatalogPack` / `BundleCompression` — catalog records. `CatalogBundle.SizeBytes` = what a download of the bundle brings, 0 = not known (earlier builds do not say it).
 - `BundlePlaces` (`BundlePlace`) — where a bundle is: in the app, among the downloads, or missing (§2). Everybody who needs a bundle asks it.
@@ -95,7 +98,7 @@ All shipped assemblies are `autoReferenced: false` — a consumer references the
 - `SharedLoads<TKey, TOwner, T>` — things that many ask for and that are loaded once: one load, a reference for each request, one release. `AssetManager` keeps the assets in it and `LoadedBundleRegistry` the open bundles (§4). `SetAside` is for a change of the content: who holds a thing keeps it, and the next request loads anew.
 - `ClosableWork` — the work that runs on something that can be closed: asks it to stop, lets nothing new begin, waits for the last of it.
 - `GrowingPause<TKey>` — how often something that happens again and again is worth a word (§7).
-- `DownloadScheduler` (+ `DownloadSchedulerOptions`, `SchedulerProgress`, `SchedulerResult`, `BundleFailure`, `SchedulerConcurrency`) — concurrent multi-bundle provisioning with a **split retry policy** (distinct transient-network vs integrity/corrupt budgets + backoffs), a per-transfer **stall watchdog** (`StallTimeout`), disk precheck, and an optional `DownloadSpeedMeter` feed. The progress counts the bytes that have arrived, the result names what failed and why.
+- `DownloadScheduler` (+ `DownloadSchedulerOptions`, `SchedulerProgress`, `SchedulerResult`, `BundleFailure`, `SchedulerConcurrency`) — concurrent multi-bundle provisioning with a **split retry policy** (distinct transient-network vs integrity/corrupt budgets + backoffs), a per-transfer **stall watchdog** (`StallTimeout`), disk precheck, and an optional `DownloadSpeedMeter` feed. The progress counts the bytes that have arrived, the result names what failed and why. `SlowDown` is for the time when the app is in use already, `FindObstacle` for what must not be loaded just now.
 - `DownloadSpeedMeter` (`DownloadSpeedRating`) — classifies throughput Good/Bad against a byte/sec threshold and raises transition events (`RatingChanged` / `GoodDetected` / `BadDetected`).
 - `DeferredUnloadQueue<TKey>` — frame-delayed release queue (grace window before unload; `Enqueue` / `Cancel` / `Pump` / `Flush`); backs `AssetManager.DeferredUnloadFrames`.
 - `CatalogContentDownloader` (`CatalogContentResult`) — downloads every missing bundle of the active catalog.
@@ -107,7 +110,7 @@ All shipped assemblies are `autoReferenced: false` — a consumer references the
 - `CatalogCodec` — decodes catalog bytes (binary or JSON); damaged bytes are always a `ContentDeliveryException`. `DecodeChecked` also compares the hashes that a catalog carries (§2).
 - `CatalogAcquirer` (`AcquiredCatalog`) — opens the newest catalog, with the one inside of the app as the fallback (the decisions behind `RemoteCatalogResolver`); `CatalogAcquisitionPlan` / `CatalogSource` — embedded-vs-cached-vs-download decision.
 - `RemoteCatalogPointerReader` (`RemoteCatalogPointer`: the name, or `Error` = why there is none).
-- `AssetBundleLayout` — the names of folders and files. A bundle has one on the server, one in the app and one among the downloads: `NameOnServer`, `NameInTheApp`, `NameOfDownload`.
+- `AssetBundleLayout` — the names of folders and files. A bundle has one on the server, one in the app and one among the downloads: `NameOnServer`, `NameInTheApp`, `NameOfDownload`. The pointer of one version of the app: `RemoteCatalogPointerFileNameFor`.
 - `FolderSweep` — makes a folder hold exactly the named files and folders (and their `.meta`), for the package inside of the app.
 
 **`PFound.ContentDelivery.Editor`**
@@ -124,6 +127,21 @@ All shipped assemblies are `autoReferenced: false` — a consumer references the
 - `AssetReferenceDrawer` — the `AssetReference<T>` inspector dropdown.
 
 ## Public API
+
+**A whole start — `ContentSession` (main-thread):**
+```csharp
+static UniTask<ContentSession> OpenAsync(ContentSessionOptions, CancellationToken = default);  // what the device has, without the network
+UniTask<UpdateOutcome> UpdateAsync(IProgress<float> = null, CancellationToken = default);      // what the server has, within two time limits
+bool Use();                                 // from now on addresses are loaded from it; false = there is no content
+void Works();                               // the first screen stands
+UniTask<bool> UseContentOfTheAppAsync();    // it does not work: go on with the content inside of the app
+UniTask CloseAsync();                       // for an app that begins anew without ending, and for tests
+bool HasContent { get; }   bool IsFromServer { get; }   string CatalogFileName { get; }   Task<UpdateOutcome> Loading { get; }
+
+// ContentSessionOptions: Origin (empty = no server), AnswerLimit (5 seconds), TotalLimit (15 seconds), MayUseMobileData (off).
+//   The others (version, platform, folders, transport, hasher, disk, reachability) are for tests: null = what the app and the device say.
+// UpdateOutcome: Result (UpdateResult), Message (one sentence), Bytes (what has come); ToString() is a line for the log.
+```
 
 **Async loads — `AssetManager` (static, main-thread):**
 ```csharp
@@ -243,6 +261,8 @@ static void Disable();                                                 // defaul
 int      MaxItemRetries;         TimeSpan RetryBackoff;          // transient (timeout/reset/5xx), exponential
 int      MaxIntegrityRetries;    TimeSpan IntegrityRetryBackoff; // corrupt bytes (hash mismatch / decompress), fixed
 TimeSpan StallTimeout;           // per-attempt watchdog: no byte arrives in the window → cancel + retry as transient
+Func<Exception> FindObstacle;    // asked before each attempt, null = nothing is in the way. For example: the device has left its Wi-Fi
+scheduler.SlowDown();            // from now on one bundle after the other
 DownloadSpeedMeter SpeedMeter;   // fed the aggregate bytes/sec each time that a bundle is finished or has failed
 
 // SchedulerProgress: Completed, Failed, Total (bundles); BytesProvisioned (also of bundles on their way), TotalBytes (0 =
@@ -256,7 +276,7 @@ meter.Sample(bytesPerSecond);              // or meter.Sample(elapsedSeconds, cu
 
 **Residency under memory pressure — `AssetManager` + `ContentDeliveryRuntime`:**
 ```csharp
-ContentDeliveryRuntime.Install();          // idempotent host (bootstrap calls it): frame pump + Application.lowMemory
+ContentDeliveryRuntime.Install();          // idempotent host (session and bootstrap call it): frame pump + Application.lowMemory
 AssetManager.DeferredUnloadFrames = 2;     // opt into a grace window before unload
 // On Application.lowMemory the host calls AssetManager.HandleLowMemory() → flush deferred residency + sweep + GC.
 ```
@@ -270,14 +290,14 @@ static ContentMemoryReport Capture(bool deep = false);   // deep also measures r
 ## Setup / wiring
 
 `AssetManager` is a static seam and `ContentCatalogService` is a plain C# singleton — the core needs
-**no MonoBehaviour**. The lifecycle is: author + build content in the editor, then call **one
-initialize** at app startup before the first load.
+**no MonoBehaviour**. The lifecycle is: author + build content in the editor, then open **one
+`ContentSession`** at app startup before the first load (§3).
 
-There is one **optional** engine-lifecycle host, `ContentDeliveryRuntime` (a hidden `DontDestroyOnLoad`
-`MonoBehaviour`, installed idempotently by `ContentDeliveryBootstrap.InitializeAsync`): it pumps the
-deferred-unload queue each frame and forwards `Application.lowMemory` to `AssetManager.HandleLowMemory`.
-It is only needed when you set `AssetManager.DeferredUnloadFrames > 0` or want the low-memory hook —
-immediate-unload use (the default) needs nothing. `ContentCatalogService`-only apps can call
+There is one engine-lifecycle host, `ContentDeliveryRuntime` (a hidden `DontDestroyOnLoad`
+`MonoBehaviour`, installed idempotently by the session and by `ContentDeliveryBootstrap`): it pumps the
+deferred-unload queue each frame, forwards `Application.lowMemory` to `AssetManager.HandleLowMemory`, and tells
+the session that the app goes into the background. Without a session it is only needed when you set
+`AssetManager.DeferredUnloadFrames > 0` or want the low-memory hook. `ContentCatalogService`-only apps can call
 `ContentDeliveryRuntime.Install()` themselves.
 
 ### 1. Author content (editor)
@@ -436,17 +456,24 @@ though nobody has changed the assets of its group:
 - a group uses a shader of a shared bundle in a new way: Unity packs it with the variants of all its users
 - a group goes from Local to Remote, or back: only a Remote bundle is packed with LZMA, so the two are different files
 
-Three things to know before a publish:
+Before a publish:
 - **The number.** An app tells by the app version and the build number in the name of a catalog which one is newer, and
   it does not take an older one than its own. So a catalog that is published without a new app must have a higher number
   than the one inside of the newest app. Each build raises it, unless `ReuseLastBuildNumber` is on or a
   `BuildNumberOverride` is not higher. It lies in the config, so a button or an older file out of git can set it back. The
   config says all of this in red, except for an offline build. It compares with the last build and with the catalog in the
   folder inside of the app. What the app in the store has it does not know.
-- **New code needs a new app.** A bundle only names the scripts that its prefabs use, the app has to bring them. All apps
-  that ask one server address get the same catalog.
+- **New code needs a new app.** A bundle only names the scripts that its prefabs use, the app has to bring them. So a
+  publish is for the apps of one version, the one in the Player Settings: each version has a pointer of its own on the
+  server, and a session asks for the one of its app. The apps of other versions keep what they have. With the older ways
+  to start (§3) all apps that ask one server address get the same catalog, whatever their version is.
+- **Going back.** When a publish was a mistake, put the pointers of the one before it on the server again. The devices follow
+  in their next start, and what they have of the mistake is deleted. Older than the app itself they never go.
+- **Nothing is deleted on the server.** An upload only adds files. Those of an earlier publish are still wanted: by the
+  pointers of other versions, and for going back.
 - **Apps from before this version of the module** must never get a catalog of this one, for example because the new app
-  asks another server address. They look for every Local bundle inside of themselves and never on the server.
+  asks another server address. They ask for the general pointer, and they look for every Local bundle inside of themselves
+  and never on the server.
 
 **The catalog is a single binary `.lzma` file.** `CatalogEditorBuildRunner` is the one and only catalog
 producer (`BundleBuildPipeline` builds the document in-memory but writes no catalog file). Its name
@@ -472,11 +499,17 @@ them along. So a build deletes them, and so does "App Clear Embedded Package": a
 `StreamingAssets/PFoundContent/`, and each folder in `StreamingAssets/AssetBundles/` that holds an
 `embedded-catalog-pointer.txt`, for all platforms. Other folders there are not touched.
 
-**Pointer-driven resolution** (embedded + remote): each staged catalog is named by a pointer file, so the
-runtime never predicts the hash-stamped name — `embedded-catalog-pointer.txt` (StreamingAssets) and
-`remote-catalog-pointer.txt` (publish/CDN, uploaded LAST). `RemoteCatalogResolver` reads the catalog
-inside of the app first (`EmbeddedCatalogReader`) and then asks the server which one is the newest
-(`CatalogAcquirer`):
+**Pointer files** name the catalog, so the runtime never predicts the hash-stamped name:
+
+| File | Lies | Who asks for it |
+| --- | --- | --- |
+| `embedded-catalog-pointer.txt` | In the app | Every way to start |
+| `remote-catalog-pointer-<app version>.txt` | On the server | The sessions of the apps with this `Application.version` (§3) |
+| `remote-catalog-pointer.txt` | On the server | The older ways to start, whatever the version of the app is |
+
+A build writes both remote ones into `publish/`, and they are uploaded LAST. What a session does with the answer stands in
+§3. The older ways go through `RemoteCatalogResolver`: it reads the catalog inside of the app first
+(`EmbeddedCatalogReader`) and then asks the server which one is the newest (`CatalogAcquirer`):
 
 | What happens | What opens |
 | --- | --- |
@@ -490,9 +523,9 @@ inside of the app first (`EmbeddedCatalogReader`) and then asks the server which
 The pointer of the server may only name a file, never a path: the app looks for that file in its cache and
 writes it there. A pointer with a path (`../save.dat`) counts as one that names no catalog.
 
-The app says how long its start waits for the pointer and then for the catalog: `ContentServiceOptions.PointerTimeLimit`
-and `CatalogTimeLimit`, 10 seconds each without a value. With a limit of nothing or less the server is not asked, and
-`TimeSpan.MaxValue` is no limit.
+The app says how long such a start waits for the pointer and then for the catalog:
+`ContentServiceOptions.PointerTimeLimit` and `CatalogTimeLimit`, 10 seconds each without a value. With a limit of nothing or
+less the server is not asked, and `TimeSpan.MaxValue` is no limit.
 
 A catalog from the server or the cache opens only when it is the one that was built, also one that the app names itself
 (`InitializeAsync` with a `catalogUrl`). The hash in its name is of all its bytes, and its `ContentHash` is of the
@@ -505,11 +538,70 @@ inside of the app counts as "not there". Every miss inside of the app is a warni
 The build opens its own catalog like that too, before it replaces the last one: a catalog that no app would take stops
 the build. So does a build whose groups are all empty.
 
-### 3. Initialize once at startup
+### 3. What one start does
 
-Call from your bootstrap flow (a startup MonoBehaviour `Awake` / an async init step) **before** any
-`AssetManager` / `ContentCatalogService` load. Both ways register a `RemoteBundleAssetSource` as the content of the
-app (§4), and what the app has inside is opened there:
+An app opens one `ContentSession`, behind its loading page and **before** anything is loaded by address:
+
+```csharp
+ContentSession session = await ContentSession.OpenAsync(new ContentSessionOptions { Origin = "https://cdn.example.com/game" }, ct);
+UpdateOutcome outcome = await session.UpdateAsync(loadingBar, ct);   // ct: Application.exitCancellationToken
+Debug.Log(outcome);
+session.Use();                                  // from now on addresses can be loaded
+
+// Later, in every start with content from the server (session.IsFromServer), one of these two:
+session.Works();                                // the first screen stands
+await session.UseContentOfTheAppAsync();        // it does not. Behind the loading page, then open the first screen again
+```
+
+`OpenAsync` looks what this device has: the content inside of the app, and what has come from the server before.
+`UpdateAsync` asks the server and loads what is missing. The server has 5 seconds to name a content (`AnswerLimit`), and the
+app waits 15 seconds in all (`TotalLimit`). `Use` takes the newest content that is whole. The session stays with it, and what
+comes later is for the next start. The two that wait only throw when they are cancelled.
+
+| What happens | `outcome.Result` | What the app opens with |
+| --- | --- | --- |
+| The server names the content that is here | `NothingNew` | That one, after one request |
+| It names another one, and all of it comes in time | `Loaded` | The new one. Only its catalog and the bundles that are missing have come |
+| It does not come in time | `NotInTime` | What the device has. The rest comes quietly, one bundle after the other (`session.Loading`), for the next start |
+| It names one that is older than the app | `TooOld` | The content of the app |
+| It names one that has not worked on this device | `KnownAsBad` | The last one that has worked |
+| It names one for another version of the app or another platform, or no catalog | `Refused` | What the device has |
+| It does not answer in time, or nobody has published for this version of the app | `NoAnswer` | What the device has |
+| There is no connection, or only mobile data and that is not allowed (`MayUseMobileData`) | `NoConnection`, `MobileData` | What the device has, at once |
+| There is no room, or something else goes wrong | `NoRoom`, `Failed` | What the device has. The bundles that have come stay, so the next start has less to load |
+| There is no server address, or the open project is the content (§5) | `NotAsked` | What the device has, or the project |
+
+A file gets five attempts, and two when its bytes are wrong. An attempt is over when no byte has arrived for 10 seconds.
+Before each one the session looks whether the device is still on its Wi-Fi. The bar goes from 0 to 1 by the bytes and never
+back. It stands still while only the server is asked. In the address `{PROJECT}` (the name of the product),
+`{persistentDataPath}` and `{streamingAssetsPath}` are replaced.
+
+**New content has to show that it works.** With a mistake in it the first screen may not open, or the app even ends, and the
+player cannot repair that. So a start with content from the server counts against it until the app says `Works()`:
+
+- After two starts without the word the device gives the content up. It takes the last one that has worked, or the one of the
+  app, and never loads the other one again. A content that has worked before has four starts, because then something else is
+  to blame more often. A start that ends in the background counts half. The session hears of that itself.
+- Often only a file on this device is damaged. So the start after one without the word compares all files of the content with
+  their hashes, and a damaged one comes again.
+- `UseContentOfTheAppAsync()` gives the content up at once. When a file was to blame, it gets another start with a new one. The
+  game calls it when a load has failed (`AssetManager.LoadFailed`) or the first screen does not come for a long time. What has
+  to be given back before it, and what it refuses: §8.
+- For the content of the app nobody has to say anything. An update of the app brings its own, and all others are forgotten.
+- An app without content inside has nothing to go back to. So it gives nothing up as long as there is nothing else to take. Its
+  first start has no content yet (`HasContent`): then `UpdateAsync` waits for all of it, however long that takes, and when it
+  fails `Use` returns false and the log says why. Show a page that says so, and call `UpdateAsync` again.
+
+`Works()` also deletes the downloads that no start needs any more, but only when the server has answered in this session: a
+part of what it wants can have come in an earlier one. What the device knows about its contents stands in a small file among
+the downloads, `installed-content.txt`. A start without news does not write it. With a download that has worked before, an
+empty file `installed-content.begun` lies beside it from `Use` to `Works`.
+
+An app has one session at a time. `CloseAsync` ends it, for an app that begins anew without ending.
+
+**The older ways to start** know nothing of all this. A new content is in use as soon as its catalog is here, its bundles come
+when somebody needs them, and the next start takes it again, also when it is broken. Both ways register a
+`RemoteBundleAssetSource` as the content of the app (§4), and what the app has inside is opened there:
 
 ```csharp
 var server = new RemoteContentConfig("https://cdn.example.com/game", ContentPlatform.ActivePlatformFolder(), catalogFileName: null);
@@ -528,13 +620,13 @@ Texture2D tex = await handle;
 handle.Release();
 ```
 
-An overload takes a `ContentEnvironments`: the origins by name, and which one is active. It makes the folder on the server
-out of the origin by itself. For app-owned catalog control,
+An overload of `InitializeAsync` takes a `ContentEnvironments`: the origins by name, and which one is active. It makes the
+folder on the server out of the origin by itself. For app-owned catalog control,
 `ContentCatalogService.Initialize(name, catalog, options)` (you deserialize the `Catalog`), or
 `ContentCatalogService.AcquireCatalogAsync(remoteConfig, options)` (fail-soft, §2), then
 `DownloadCatalogContentAsync(...)` to provision the missing bundles up front.
 
-The `IContentHasher` you pass must match the hasher the catalog was **built** with (default
+The `IContentHasher` you pass, to them or to a session, must match the hasher the catalog was **built** with (default
 `XxHash3ContentHasher`).
 
 ### 4. The IAssetSource chain (resolution order)
@@ -547,7 +639,7 @@ retryable). `AssetManager` alone decides the order, by the **place** a source is
 ```
 Override  ← tools and tests that swap or slow down single assets; nobody in an app
 Project   ← EditorAssetSource, the open project, while the editor fast-path is on (§5)
-Content   ← RemoteBundleAssetSource (ContentDeliveryBootstrap), and every source registered without a place
+Content   ← RemoteBundleAssetSource (ContentSession, ContentDeliveryBootstrap), and every source registered without a place
 Fallback  ← ResourcesAssetSource, built in (Resources.LoadAsync by address)
 ```
 
@@ -584,7 +676,8 @@ assertion. Load the `GameObject` and take the component from the instance.
 `EditorAssetSource` (built from `EditorAddressMap.Build()`) for the place `Project`, so Play mode
 loads live project assets instead of yesterday's built bundles, also when the app registers its content
 later. It re-syncs on domain load, on entering Play, and on toggle. Turn it **off** to validate the true
-built-bundle path before shipping.
+built-bundle path before shipping, and do it before you press Play: a session that finds the open project when it opens
+stays with it. Such a session asks no server and writes nothing.
 
 ### 6. When the network or the device does not help
 
@@ -643,7 +736,9 @@ behind each address, it was 1.4 million letters.
 
 ### 8. Changing the content while the app runs
 
-A game finds out that its new content is broken and goes on with the one of the app, without a new start:
+A game finds out that its new content is broken and goes on with the one of the app, without a new start. With a session
+that is one call, `UseContentOfTheAppAsync` (§3), and the table and the points below are true for it too. Whoever has
+registered a source himself does it like this:
 
 ```csharp
 void OnLoadFailed(AssetAddress address, Exception reason)
@@ -701,6 +796,9 @@ ContentDelivery/
 │  │  ├─ Catalog.cs                  # address→asset→bundle graph + closures/phases/labels
 │  │  ├─ CatalogBinary.cs · CatalogCodec.cs     # binary/JSON catalog decode
 │  │  ├─ ContentCatalogIndex.cs      # resolution index (alias/sub-asset)
+│  │  ├─ InstalledContent.cs         # which content a start takes: trial, going back, clean-up
+│  │  ├─ ContentNote.cs              # what a device remembers about its contents, as a file
+│  │  ├─ ContentUpdate.cs            # asks the server while an app starts, and loads within two time limits
 │  │  ├─ BundlePlaces.cs             # where a bundle is: in the app, among the downloads, missing
 │  │  ├─ BundleProvisioner.cs        # the file of a bundle; a missing one: download → verify → decompress
 │  │  ├─ UnfinishedFile.cs           # the other name of a file that is not whole and checked yet
@@ -709,6 +807,7 @@ ContentDelivery/
 │  │  ├─ DownloadSpeedMeter.cs       # Good/Bad throughput classification + transition events
 │  │  ├─ SharedLoads.cs              # one load and one release for all who ask (assets, open bundles)
 │  │  ├─ ClosableWork.cs             # work on something that can be closed: stop it, wait for the last of it
+│  │  ├─ BesideCaller.cs             # work on another thread, where there is one
 │  │  ├─ GrowingPause.cs             # how often the same trouble is told again
 │  │  ├─ DeferredUnloadQueue.cs      # frame-delayed release queue (grace window before unload)
 │  │  ├─ CatalogContentDownloader.cs # download all missing bundles of a catalog
@@ -723,6 +822,8 @@ ContentDelivery/
 │  │  └─ PFound.ContentDelivery.Core.asmdef
 │  └─ Tests/                         # standalone csc/mono runner (Program.cs)
 ├─ Runtime/                          # PFound.ContentDelivery — the Unity layer
+│  ├─ ContentSession.cs              # one start of an app, and its options
+│  ├─ InstalledContentSession.cs · OpenProjectSession.cs     # with builds, with the editor fast-path
 │  ├─ AssetManager.cs · AssetLoader.cs · AssetLoaderId.cs · AssetOwner.cs
 │  ├─ AsyncAssetLoadHandle.cs · IAssetSource.cs (+ ResourcesAssetSource) · AssetSourcePlace.cs
 │  ├─ IClosableAssetSource.cs        # a source that keeps files open and can be closed for good
@@ -730,7 +831,7 @@ ContentDelivery/
 │  ├─ FailureLog.cs                  # writes what has failed, ever more seldom when it is always the same
 │  ├─ ContentSceneLoader.cs          # scene-from-bundle load (SceneBundleTicket, LoadedContentScene)
 │  ├─ SpriteAtlasBinder.cs           # late-bind bundle-packed SpriteAtlases (atlasRequested)
-│  ├─ ContentDeliveryRuntime.cs      # optional host: deferred-unload pump + Application.lowMemory hook
+│  ├─ ContentDeliveryRuntime.cs      # host object: deferred-unload pump, Application.lowMemory, into the background
 │  ├─ ContentCatalogService.cs · SyncBundleRegistry.cs · EmbeddedCatalogReader.cs · CatalogJson.cs
 │  ├─ ContentDeliveryBootstrap.cs · ContentDeliveryPaths.cs · ContentPlatform.cs
 │  ├─ AssetAddress.cs · UnmanagedAssetAddress.cs · AssetReference.cs · AssetPhase.cs
@@ -771,20 +872,21 @@ Both source files are wrapped in `#if PFOUND_BESTHTTP`. Assign `DefaultTransport
 
 ## Threading
 
-`AssetManager`, `AssetLoader`, `ContentCatalogService` and the sources are **main-thread only**.
+`ContentSession`, `AssetManager`, `AssetLoader`, `ContentCatalogService` and the sources are **main-thread only**.
 `DownloadScheduler` and `BundleProvisioner` call the transport only on the thread of their caller, because
 `UnityWebRequest` works on Unity's main thread and nowhere else. Several downloads still run at once: a download is
 waiting, not work. One bundle has one download at a time, also when a preload and a load want it together: the second
 one waits, hears of the bytes too, and then finds the file or gets the error of the first. Only when the first was
 cancelled, the second downloads it. The work on the downloaded bytes (hash check, LZMA decompression, writing the
-cache file) runs on worker threads, under a concurrency gate that doubles as a memory guard. Progress is told on the
-thread of the caller. WebGL has no worker threads, there the work runs on the main thread too. The Core layer is
-BCL-only and free of Unity types, so its logic is unit-testable off-engine.
+cache file) runs on worker threads, under a concurrency gate that doubles as a memory guard, and so does the comparison of
+all files after a start that did not end well. Progress is told on the thread of the caller. WebGL has no worker
+threads, there the work runs on the main thread too. The Core layer is BCL-only and free of Unity types, so its logic is
+unit-testable off-engine.
 
 ## Downstream Dependents
 
 None within PFound today — ContentDelivery is a leaf capability a game project consumes directly
-(author groups, build, initialize at startup, load by address). A game's own bootstrap/startup flow is
+(author groups, build, open a session at startup, load by address). A game's own bootstrap/startup flow is
 the natural caller.
 
 ## Limitations / Known Gaps
@@ -803,8 +905,9 @@ the natural caller.
   sizes in the editor / development builds; elsewhere it reports unmeasured (`-1`).
 - **BestHTTP tells no progress** (`BestHttpTransport` is a plain `IDownloadTransport`) and keeps the time limits of
   that library. A bundle is in memory as a whole while it comes.
-- **WebGL was not tried with the time limits.** A browser has no timers for `Task.Delay`, so the limits for pointer
-  and catalog and the stall watchdog do nothing there. The silence limit of `UnityWebRequestTransport` needs none.
+- **WebGL was not tried with the time limits, nor with a session.** A browser has no timers for `Task.Delay`, so the limits
+  for pointer and catalog, those of a session and the stall watchdog do nothing there. The silence limit of
+  `UnityWebRequestTransport` needs none.
   The build makes no package for WebGL, so such an app has nothing inside and downloads everything.
 - **A missing/failed resolve is not cached** — repeated loads of an unknown address re-walk the chain
   each time (intentional: keeps misses retryable). Only those that ask while it runs share it.
@@ -819,5 +922,8 @@ The engine-free catalog/provisioning/scheduling core has a standalone csc/mono r
 EditMode/PlayMode suites under `Tests/`. `BundlePlannerTests` checks the rules of the plan with names only;
 `SharedPackTests`, `SharedPackAppTests` and `AppFirstTests` make small prefabs, pictures, sounds and scenes, build them
 and open the finished bundles as an app does (`SmallContent`). The last one also lets an app in the store take newer
-content. `ContentChangeTests` builds two contents with the same names, one with red pictures and one with blue ones, and
+content. `ContentSessionTests` runs whole starts against such a server: no news, new content, trouble on the way, content that
+does not work, going back, an update of the app. Two of them press Play. The rules behind them have their tests in the core
+(`InstalledContentTests`, `ContentUpdateTests`), also with thousands of random lives of a device. `ContentChangeTests` builds
+two contents with the same names, one with red pictures and one with blue ones, and
 changes from one to the other. `MissingBundleTests` counts what is in the log.

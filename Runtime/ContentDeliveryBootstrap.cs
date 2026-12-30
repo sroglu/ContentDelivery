@@ -33,6 +33,8 @@ namespace PFound.ContentDelivery
     /// <c>BestHttpTransport</c> here at startup, making BestHTTP the default — without the foundation taking a
     /// hard reference to the optional library.
     /// </para>
+    /// An app that takes new content from a server better opens a <see cref="ContentSession"/>: here nobody notices that a
+    /// content does not work, and every start takes it again.
     /// </summary>
     public static class ContentDeliveryBootstrap
     {
