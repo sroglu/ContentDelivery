@@ -36,16 +36,16 @@ namespace PFound.ContentDelivery
     /// </summary>
     public static class ContentDeliveryBootstrap
     {
-        private static IDownloadTransport s_defaultTransport;
+        private static IDownloadTransport s_defaultTransport = new UnityWebRequestTransport();
 
         /// <summary>
         /// The transport new sources use when none is passed. Defaults to <see cref="UnityWebRequestTransport"/>;
-        /// the BestHTTP adapter overrides it at startup when present.
+        /// the BestHTTP adapter overrides it at startup when present. Null goes back to the <see cref="UnityWebRequestTransport"/>.
         /// </summary>
         public static IDownloadTransport DefaultTransport
         {
-            get => s_defaultTransport ?? (s_defaultTransport = new UnityWebRequestTransport());
-            set => s_defaultTransport = value;
+            get => s_defaultTransport;
+            set => s_defaultTransport = value ?? new UnityWebRequestTransport();
         }
 
         /// <summary>
@@ -90,7 +90,12 @@ namespace PFound.ContentDelivery
             }
 
             var places = ContentPlatform.PlacesOf(embedded.Catalog, options.PlatformFolder, options.CacheDirectory);
-            var source = new RemoteBundleAssetSource(catalog, options.Transport, places, remoteBaseUrl, options.Hasher);
+            return Start(catalog, places, remoteBaseUrl, options);
+        }
+
+        private static RemoteBundleAssetSource Start(Catalog catalog, BundlePlaces places, string serverUrl, ContentServiceOptions options)
+        {
+            var source = new RemoteBundleAssetSource(catalog, options.Transport, places, serverUrl, options.Hasher);
             AssetManager.RegisterSource(source);
 
             // Engine-lifecycle wiring: the frame pump for deferred unload + the Application.lowMemory hook, and
@@ -137,15 +142,7 @@ namespace PFound.ContentDelivery
             // RemoteContentConfig is the one place that knows it — the catalog fetch above already goes through
             // it (GetCatalogUrl). Handing the provisioner the bare origin drops those two segments and every
             // missing bundle 404s, which the provisioner reports as a retry-exhausted null far from here.
-            var source = new RemoteBundleAssetSource(
-                result.Catalog, options.Transport, result.Places, remoteConfig.ResolveContentUrl(), options.Hasher);
-            AssetManager.RegisterSource(source);
-
-            // Engine-lifecycle wiring: the frame pump for deferred unload + the Application.lowMemory hook, and
-            // late-binding of bundle-packed SpriteAtlases. Both are idempotent.
-            ContentDeliveryRuntime.Install();
-            SpriteAtlasBinder.Enable();
-
+            var source = Start(result.Catalog, result.Places, remoteConfig.ResolveContentUrl(), options);
             return new ContentDeliveryInitResult(true, source, result.Source, null);
         }
     }

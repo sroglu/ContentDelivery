@@ -95,6 +95,8 @@ namespace PFound.ContentDelivery.Tests
                 new RemoteContentConfig("https://nobody.invalid", "Android", catalogFileName: null),
                 new ContentServiceOptions { PlatformFolder = inside, CacheDirectory = _cache, Transport = server });
             Assert.IsTrue(start.Success, start.Error);
+            CollectionAssert.Contains(AssetManager.Sources, start.Source, "the app loads from it");
+            Assert.IsTrue(SpriteAtlasBinder.IsEnabled, "and Unity gets the atlases out of it");
             server.Asked.Clear(); // the pointer, which is not there
             await start.Source.PreloadPhasesSequentialAsync(AssetPhase.Essential);
 

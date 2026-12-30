@@ -23,6 +23,9 @@ namespace PFound.ContentDelivery.Tests
                 IDownloadTransport replacement = new UnityWebRequestTransport();
                 ContentDeliveryBootstrap.DefaultTransport = replacement;
                 Assert.AreSame(replacement, ContentDeliveryBootstrap.DefaultTransport, "the default must be overridable (BestHTTP uses this)");
+
+                ContentDeliveryBootstrap.DefaultTransport = null;
+                Assert.IsNotNull(ContentDeliveryBootstrap.DefaultTransport, "and nobody can take it away");
             }
             finally
             {

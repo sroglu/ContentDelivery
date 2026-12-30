@@ -189,7 +189,7 @@ Catalog Catalog { get; }   string CatalogFileName { get; }
 
 **Bootstrap — `ContentDeliveryBootstrap` (static):**
 ```csharp
-static IDownloadTransport DefaultTransport { get; set; }   // lazily UnityWebRequestTransport
+static IDownloadTransport DefaultTransport { get; set; }   // UnityWebRequestTransport, also after null was set
 static UniTask<RemoteBundleAssetSource> InitializeAsync(
     string remoteBaseUrl, string catalogUrl = null, string cacheDirectory = null,
     IDownloadTransport transport = null, IContentHasher hasher = null);
@@ -748,8 +748,8 @@ ContentDelivery/
 
 ## Conditional Compilation
 
-The default download transport is `UnityWebRequestTransport` (dependency-free) — lazily assigned to
-`ContentDeliveryBootstrap.DefaultTransport` the first time it is read.
+The default download transport is `UnityWebRequestTransport` (dependency-free): `ContentDeliveryBootstrap.DefaultTransport`
+is one from the start.
 
 Adding **`PFOUND_BESTHTTP`** to the project's Scripting Define Symbols compiles the
 `PFound.ContentDelivery.BestHttp` assembly (define-constrained). Its `BestHttpDefaultTransport` runs a

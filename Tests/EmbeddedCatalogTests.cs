@@ -282,7 +282,9 @@ namespace PFound.ContentDelivery.Tests
                 Assert.Fail(catalog + " was opened");
             }
 
-            Assert.IsNotNull(await Start(built + "?token=1"), "what stands behind the file is no part of its name");
+            var source = await Start(built + "?token=1"); // what stands behind the file is no part of its name
+            CollectionAssert.Contains(AssetManager.Sources, source, "the app loads from it");
+            Assert.IsTrue(SpriteAtlasBinder.IsEnabled, "and Unity gets the atlases out of it");
 
             server.Put(ServerFolder + built, CatalogBytes());
             await AssertRefused(built, "other bytes than its name says");
