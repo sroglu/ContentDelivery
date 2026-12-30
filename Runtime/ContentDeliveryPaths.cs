@@ -4,9 +4,9 @@ using UnityEngine;
 namespace PFound.ContentDelivery
 {
     /// <summary>
-    /// Well-known on-device locations the build pipeline and the runtime must agree on: one folder of its own in
-    /// StreamingAssets for what ships inside of the app, and one under persistentDataPath for the disk cache of
-    /// provisioned bundles.
+    /// Well-known on-device locations the build pipeline and the runtime must agree on: a folder of its own in
+    /// StreamingAssets for what ships inside of the app, and one with the same name for the downloads
+    /// (<see cref="ContentPlatform.DownloadsFolder"/>).
     /// </summary>
     public static class ContentDeliveryPaths
     {
@@ -17,9 +17,5 @@ namespace PFound.ContentDelivery
         /// <see cref="ContentPlatform.GetEmbeddedAssetBundlePath"/>.</summary>
         public static string StreamingAssetsContentDirectory =>
             Path.Combine(Application.streamingAssetsPath, ContentFolderName);
-
-        /// <summary>Default disk cache for provisioned bundles (content-addressed by hash).</summary>
-        public static string DefaultCacheDirectory =>
-            Path.Combine(Application.persistentDataPath, ContentFolderName, "cache");
     }
 }

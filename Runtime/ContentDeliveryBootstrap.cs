@@ -54,7 +54,7 @@ namespace PFound.ContentDelivery
         /// </summary>
         /// <param name="remoteBaseUrl">The folder of the bundles on the server; empty = there is no server.</param>
         /// <param name="catalogUrl">Catalog location; null = the catalog shipped in StreamingAssets.</param>
-        /// <param name="cacheDirectory">Disk cache for provisioned bundles; null = the default under persistentDataPath.</param>
+        /// <param name="cacheDirectory">Where the downloads lie; null = <see cref="ContentPlatform.DownloadsFolder"/>.</param>
         /// <param name="transport">Download transport; null = <see cref="DefaultTransport"/>.</param>
         /// <param name="hasher">Content hasher; null = xxHash3. MUST match the hasher the catalog was built with.</param>
         public static async UniTask<RemoteBundleAssetSource> InitializeAsync(
@@ -64,18 +64,17 @@ namespace PFound.ContentDelivery
             IDownloadTransport transport = null,
             IContentHasher hasher = null)
         {
-            transport = transport ?? DefaultTransport;
-            string platform = ContentPlatform.ActivePlatformFolder();
-            cacheDirectory = cacheDirectory ?? ContentDeliveryPaths.DefaultCacheDirectory;
+            var options = RemoteCatalogResolver.Normalize(
+                new ContentServiceOptions { Transport = transport, CacheDirectory = cacheDirectory, Hasher = hasher });
 
             // Catalog: an explicit URL is fetched + decoded (any PFound form); otherwise the SINGLE embedded catalog
             // (pointer-named .lzma, inside of the app) — the same source the fail-soft path uses. That one is read in both
             // cases, because it says what the app has inside.
-            var embedded = await EmbeddedCatalogReader.TryReadEmbeddedCatalogAsync(platform);
+            var embedded = await EmbeddedCatalogReader.TryReadEmbeddedCatalogAsync(options.PlatformFolder);
             Catalog catalog;
             if (catalogUrl != null)
             {
-                byte[] bytes = await transport.DownloadBytesAsync(catalogUrl).AsUniTask();
+                byte[] bytes = await options.Transport.DownloadBytesAsync(catalogUrl).AsUniTask();
                 catalog = CatalogCodec.Decode(bytes, CatalogJson.ParseUtf8);
             }
             else
@@ -86,8 +85,8 @@ namespace PFound.ContentDelivery
                 catalog = embedded.Catalog;
             }
 
-            var source = new RemoteBundleAssetSource(
-                catalog, transport, ContentPlatform.PlacesOf(embedded.Catalog, platform, cacheDirectory), remoteBaseUrl, hasher);
+            var places = ContentPlatform.PlacesOf(embedded.Catalog, options.PlatformFolder, options.CacheDirectory);
+            var source = new RemoteBundleAssetSource(catalog, options.Transport, places, remoteBaseUrl, options.Hasher);
             AssetManager.RegisterSource(source);
 
             // Engine-lifecycle wiring: the frame pump for deferred unload + the Application.lowMemory hook, and

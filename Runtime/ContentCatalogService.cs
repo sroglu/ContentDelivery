@@ -14,7 +14,7 @@ namespace PFound.ContentDelivery
         public IDownloadTransport Transport;   // null → the ContentDelivery default transport
         public IContentHasher Hasher;          // MUST match the hasher the catalog was built with
         public string PlatformFolder;          // null → ContentPlatform.ActivePlatformFolder()
-        public string CacheDirectory;          // null → persistentDataPath/AssetBundles/<platform> (downloaded root)
+        public string CacheDirectory;          // where the downloads lie; null → ContentPlatform.DownloadsFolder(PlatformFolder)
 
         // How long the start of the app waits for the server. Then it opens with the catalog inside of it. With a limit of
         // nothing or less the server is not asked.

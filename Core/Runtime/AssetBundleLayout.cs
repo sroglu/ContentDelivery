@@ -12,7 +12,7 @@ namespace PFound.ContentDelivery.Core
     /// </summary>
     public static class AssetBundleLayout
     {
-        /// <summary>Root folder (under StreamingAssets, persistentDataPath, or a CDN origin) holding per-platform content.</summary>
+        /// <summary>Root folder (under StreamingAssets or a CDN origin) holding per-platform content.</summary>
         public const string AssetBundlesFolder = "AssetBundles";
 
         /// <summary>

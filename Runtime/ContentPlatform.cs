@@ -1,3 +1,4 @@
+using System;
 using System.IO;
 using UnityEngine;
 using PFound.ContentDelivery.Core;
@@ -6,7 +7,7 @@ namespace PFound.ContentDelivery
 {
     /// <summary>
     /// The Unity side of the <c>AssetBundles/&lt;platform&gt;/</c> layout: it resolves the active platform folder,
-    /// builds the embedded (StreamingAssets) and downloaded (persistentDataPath) roots for it, detects whether
+    /// says where its content lies inside of the app and where its downloads lie, detects whether
     /// real bundles ship embedded, and expands the configured base-URL tokens with the live <c>Application.*</c>
     /// paths. All the string decisions live in the engine-free <see cref="AssetBundleLayout"/>; this type only
     /// supplies Unity's paths and the directory scan around them.
@@ -26,9 +27,59 @@ namespace PFound.ContentDelivery
 #endif
         }
 
-        /// <summary>persistentDataPath/AssetBundles/&lt;platform&gt; — where downloaded (remote) bundles are cached.</summary>
-        public static string GetRemoteAssetBundlePath(string platformFolder = null) =>
-            Path.Combine(Application.persistentDataPath, AssetBundleLayout.AssetBundlesFolder, platformFolder ?? ActivePlatformFolder());
+        /// <summary>
+        /// Where the downloads lie, the bundles and the catalogs from the server. This is the ONE definition of that folder.
+        /// It stays out of the backup of the device: the server has these files anyway, and Android no longer backs up an app
+        /// with more than 25 MB, so that the save of the player would be lost with them.
+        /// <para>
+        /// On iOS the call makes the folder, because only a folder that is there can be kept out of the backup. Everywhere it
+        /// deletes the folders in which earlier versions had their downloads. Main-thread only: Android does not answer any
+        /// other one.
+        /// </para>
+        /// </summary>
+        public static string DownloadsFolder(string platformFolder = null)
+        {
+            DeleteDownloadsOfEarlierVersions(Application.persistentDataPath);
+            string folder = Path.Combine(RootOfDownloads(), ContentDeliveryPaths.ContentFolderName, platformFolder ?? ActivePlatformFolder());
+#if UNITY_IOS && !UNITY_EDITOR
+            // On a full device it cannot be made. The app opens all the same, with what it has inside.
+            try
+            {
+                Directory.CreateDirectory(folder);
+                UnityEngine.iOS.Device.SetNoBackupFlag(folder);
+            }
+            catch (Exception e) { Debug.LogWarning($"[ContentDelivery] The folder for downloads, '{folder}', cannot be made: {e.Message}"); }
+#endif
+            return folder;
+        }
+
+        // Android has a folder of its own for what does not belong into a backup.
+        private static string RootOfDownloads()
+        {
+#if UNITY_ANDROID && !UNITY_EDITOR
+            using (var player = new AndroidJavaClass("com.unity3d.player.UnityPlayer"))
+            using (var activity = player.GetStatic<AndroidJavaObject>("currentActivity"))
+            using (var folder = activity.Call<AndroidJavaObject>("getNoBackupFilesDir"))
+                return folder.Call<string>("getAbsolutePath");
+#else
+            return Application.persistentDataPath;
+#endif
+        }
+
+        // Nobody reads them any more, and they lie in the backup. An app also starts when they cannot be deleted.
+        internal static void DeleteDownloadsOfEarlierVersions(string persistentDataPath)
+        {
+            foreach (string folder in new[]
+            {
+                Path.Combine(persistentDataPath, AssetBundleLayout.AssetBundlesFolder),
+                Path.Combine(persistentDataPath, ContentDeliveryPaths.ContentFolderName, "cache"),
+            })
+            {
+                if (!Directory.Exists(folder)) continue;
+                try { Directory.Delete(folder, true); }
+                catch (Exception e) { Debug.LogWarning($"[ContentDelivery] The downloads of an earlier version stay in '{folder}': {e.Message}"); }
+            }
+        }
 
         /// <summary>
         /// streamingAssetsPath/PFoundContent/AssetBundles/&lt;platform&gt; — the content inside of the app: its catalog and

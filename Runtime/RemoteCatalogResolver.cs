@@ -62,7 +62,7 @@ namespace PFound.ContentDelivery
 
         /// <summary>
         /// Fills the optional slots of <paramref name="o"/> with the ContentDelivery defaults: the default transport,
-        /// xxHash3, the active platform folder and the downloaded-bundle cache root. Shared by the async runtime and
+        /// xxHash3, the active platform folder and the folder for downloads. Shared by the async runtime and
         /// the sync service so both resolve wiring identically.
         /// </summary>
         internal static ContentServiceOptions Normalize(ContentServiceOptions o)
@@ -73,7 +73,7 @@ namespace PFound.ContentDelivery
                 Transport = o.Transport ?? ContentDeliveryBootstrap.DefaultTransport,
                 Hasher = o.Hasher ?? new XxHash3ContentHasher(),
                 PlatformFolder = platform,
-                CacheDirectory = o.CacheDirectory ?? ContentPlatform.GetRemoteAssetBundlePath(platform),
+                CacheDirectory = o.CacheDirectory ?? ContentPlatform.DownloadsFolder(platform),
                 PointerTimeLimit = o.PointerTimeLimit,
                 CatalogTimeLimit = o.CatalogTimeLimit,
             };
