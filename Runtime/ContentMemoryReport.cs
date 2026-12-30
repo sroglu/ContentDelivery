@@ -22,9 +22,10 @@ namespace PFound.ContentDelivery
         public readonly string Source;                   // resolving IAssetSource (type name)
         public readonly IReadOnlyList<LoaderRef> ByLoader; // per-owner breakdown
         public readonly long RuntimeMemorySize;          // bytes from a deep pass; -1 when not measured
+        public readonly bool IsReplaced;                 // of content that is not in use any more; it stays until its owners give it back
 
         public AssetMemoryRow(string address, string typeName, int refCount, string source,
-            IReadOnlyList<LoaderRef> byLoader, long runtimeMemorySize)
+            IReadOnlyList<LoaderRef> byLoader, long runtimeMemorySize, bool isReplaced = false)
         {
             Address = address;
             TypeName = typeName;
@@ -32,6 +33,7 @@ namespace PFound.ContentDelivery
             Source = source;
             ByLoader = byLoader;
             RuntimeMemorySize = runtimeMemorySize;
+            IsReplaced = isReplaced;
         }
     }
 
@@ -145,6 +147,7 @@ namespace PFound.ContentDelivery
                 var a = Assets[i];
                 sb.Append("  asset ").Append(a.Address).Append(" [").Append(a.TypeName).Append("] x")
                   .Append(a.RefCount).Append(" via ").Append(a.Source);
+                if (a.IsReplaced) sb.Append(" (replaced)");
                 if (a.RuntimeMemorySize >= 0) sb.Append(" (").Append(a.RuntimeMemorySize).Append(" B)");
                 for (int j = 0; j < a.ByLoader.Count; j++)
                     sb.Append(' ').Append(a.ByLoader[j].Loader).Append('=').Append(a.ByLoader[j].RefCount);
@@ -187,6 +190,7 @@ namespace PFound.ContentDelivery
                   .Append(",\"refCount\":").Append(a.RefCount)
                   .Append(",\"source\":").Append(Quote(a.Source))
                   .Append(",\"runtimeMemorySize\":").Append(a.RuntimeMemorySize)
+                  .Append(",\"isReplaced\":").Append(a.IsReplaced ? "true" : "false")
                   .Append(",\"byLoader\":[");
                 for (int j = 0; j < a.ByLoader.Count; j++)
                 {

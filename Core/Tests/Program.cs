@@ -134,6 +134,15 @@ namespace PFound.ContentDelivery.Core.Tests
                 Run("SharedLoads: who holds two gives back one of them, by its reference a certain one", () => SharedLoads_OneOfTwo());
                 Run("SharedLoads: nobody gives back more than he holds", () => SharedLoads_OnlyWhatIsHeld());
                 Run("SharedLoads: an unused thing waits for its closing and can be asked for again", () => SharedLoads_ClosedLater());
+                Run("SharedLoads: a load that fails is told once, before those who wait hear of it", () => SharedLoads_FailureIsToldOnce());
+                Run("SharedLoads: what was cancelled or is not waited for any more has not failed", () => SharedLoads_NoFailure());
+                Run("SharedLoads: what is set aside is loaded anew, and who holds it keeps it until he gives it back", () => SharedLoads_SetAside());
+                Run("SharedLoads: what is set aside and not held is closed", () => SharedLoads_SetAsideUnused());
+                Run("SharedLoads: a load that runs when others are set aside begins again, and nobody hears of the first one", () => SharedLoads_BeginsAgain());
+                Run("SharedLoads: who holds the old and the new one gives back the old one first, or all of them, or a certain one", () => SharedLoads_OldOneFirst());
+                Run("GrowingPause: what happens in every frame is told ever more seldom, and each word counts the silent ones", () => GrowingPause_EveryFrame());
+                Run("GrowingPause: each key has its own, and a new trouble is told at once", () => GrowingPause_Forgets());
+                Run("ClosableWork: closing asks all work to stop, waits for the last of it and lets nothing new begin", () => ClosableWork_Closes());
                 InstalledContentTests.RunAll(temp);
             }
             finally
@@ -2666,6 +2675,13 @@ namespace PFound.ContentDelivery.Core.Tests
             AssertEqual("project again", line[1], "readable by index");
             AssertEqual(5, line.Count, "none is lost");
 
+            line.Add("server", 9); // a second place, by mistake
+            Assert(line.Replace("server", "other server"), "it was there");
+            AssertEqual("first, project again, newer server, other server, other server, last", string.Join(", ", line), "in every place of the old one");
+            Assert(!line.Replace("server", "third server"), "and is nowhere any more");
+            line.Add("newest server", 5);
+            AssertEqual("newest server", line[2], "the ranks have stayed: " + string.Join(", ", line));
+
             line.Clear();
             line.Add("only", 3);
             AssertEqual("only", string.Join(", ", line), "empty after a clear");
@@ -2696,12 +2712,13 @@ namespace PFound.ContentDelivery.Core.Tests
             Assert(File.Exists(Path.Combine(dir, "Kept", "deep", "pack1")), "and a folder keeps all that is in it");
         }
 
-        /// <summary>A thing that comes when the test says so. Counts how often it was loaded and closed.</summary>
+        /// <summary>A thing that comes when the test says so. Counts how often it was loaded and closed, and hears of failures.</summary>
         private sealed class SlowThing
         {
             private TaskCompletionSource<string> _comes = new TaskCompletionSource<string>();
             public readonly SharedLoads<string, string, string> Loads;
             public readonly List<string> Unused = new List<string>();
+            public readonly List<Exception> Failures = new List<Exception>();
             public int Loaded, Closed;
 
             public SlowThing(bool isClosedLater = false)
@@ -2710,7 +2727,7 @@ namespace PFound.ContentDelivery.Core.Tests
             }
 
             public SharedLoads<string, string, string>.Reference Take(string owner) =>
-                Loads.Take("key", owner, () => { Loaded++; return _comes.Task; });
+                Loads.Take("key", owner, () => { Loaded++; return _comes.Task; }, Failures.Add);
 
             public void Comes(string thing) => Next().SetResult(thing);
             public void Fails(Exception e) => Next().SetException(e);
@@ -2906,6 +2923,281 @@ namespace PFound.ContentDelivery.Core.Tests
             slow.Loads.CloseUnused("key");
             slow.Loads.CloseUnused("key");
             AssertEqual(1, slow.Closed, "closed, once");
+        }
+
+        private static void SharedLoads_FailureIsToldOnce()
+        {
+            var slow = new SlowThing();
+            int toldBefore = -1;
+            async Task<string> Listen(Task<string> load)
+            {
+                try { return await load; }
+                finally { toldBefore = slow.Failures.Count; }
+            }
+            var first = Listen(slow.Take("a").GetAsync());
+            for (int i = 0; i < 19; i++) slow.Take("a");
+            var reason = new IOException("the line broke");
+            slow.Fails(reason);
+            AssertThrows<IOException>(() => Wait(first), "who waits gets the reason");
+            AssertEqual(1, slow.Failures.Count, "it is told once for all twenty");
+            Assert(ReferenceEquals(reason, slow.Failures[0]), "with the reason itself");
+            AssertEqual(1, toldBefore, "and before the first of them hears of it");
+
+            var nothing = slow.Take("a").GetAsync();
+            slow.Comes(null);
+            AssertEqual(null, Wait(nothing), "there is no such thing");
+            AssertEqual(2, slow.Failures.Count, "that is told too");
+            AssertEqual(null, slow.Failures[1], "without an error");
+
+            slow.Take("a");
+            slow.Comes("thing");
+            AssertEqual(2, slow.Failures.Count, "a load that works is not told");
+
+            // The one who is told can ask again, and gets a new load and not the one that has just failed.
+            var loads = new SharedLoads<string, string, string>((key, thing) => { });
+            Task<string> again = null;
+            loads.Take("key", "a", () => Task.FromResult<string>(null),
+                _ => again = loads.Take("key", "a", () => Task.FromResult("thing")).GetAsync());
+            AssertEqual("thing", Wait(again), "the next one works");
+        }
+
+        private static void SharedLoads_NoFailure()
+        {
+            var slow = new SlowThing();
+            var cancelled = slow.Take("a").GetAsync();
+            slow.Fails(new OperationCanceledException());
+            AssertThrows<OperationCanceledException>(() => Wait(cancelled), "who waits hears of it");
+            AssertEqual(0, slow.Failures.Count, "cancelled is not failed");
+
+            slow.Take("a").GiveBack();
+            slow.Fails(new IOException("the line broke"));
+            slow.Take("a").GiveBack();
+            slow.Comes(null);
+            AssertEqual(0, slow.Failures.Count, "nobody waits for it any more");
+
+            slow.Take("a").GiveBack();
+            slow.Take("b");
+            slow.Fails(new IOException("the line broke"));
+            AssertEqual(1, slow.Failures.Count, "one of the two still waits");
+        }
+
+        /// <summary>Things with a number for each load, and a list of those that were closed.</summary>
+        private sealed class Numbered
+        {
+            public readonly SharedLoads<string, string, string> Loads;
+            public readonly List<string> Closed = new List<string>(), Unused = new List<string>();
+            private int _loaded;
+
+            public Numbered(bool isClosedLater = false)
+            {
+                Loads = new SharedLoads<string, string, string>((key, thing) => Closed.Add(thing), isClosedLater ? Unused.Add : (Action<string>)null);
+            }
+
+            public SharedLoads<string, string, string>.Reference Take(string key, string owner) =>
+                Loads.Take(key, owner, () => Task.FromResult(key + ++_loaded));
+
+            public string ClosedOnes => string.Join(", ", Closed);
+
+            public string HeldOnes
+            {
+                get
+                {
+                    var held = new List<string>();
+                    foreach (var (key, thing, owners) in Loads.StillHeld) held.Add(key + "/" + thing + " of " + string.Join(" and ", owners.Keys));
+                    held.Sort(StringComparer.Ordinal);
+                    return string.Join(", ", held);
+                }
+            }
+        }
+
+        private static void SharedLoads_SetAside()
+        {
+            var things = new Numbered(isClosedLater: true);
+            var ann = things.Take("a", "ann");
+            things.Take("a", "ben");
+            var other = things.Take("b", "ann");
+            things.Loads.SetAside(thing => thing == "a1");
+            Assert(!things.Loads.IsLoaded("a") && things.Loads.CountOf("a") == 0, "nobody would get it any more");
+            Assert(things.Loads.IsLoaded("b"), "the other one was not meant");
+            AssertEqual("a1", Wait(ann.GetAsync()), "who has it keeps it");
+            AssertEqual("a/a1 of ann and ben", things.HeldOnes, "and that can be seen");
+
+            var next = things.Take("a", "cleo");
+            AssertEqual("a3", Wait(next.GetAsync()), "the next request gets a new one");
+            AssertEqual("cleo", string.Join(", ", things.Loads.OwnersOf("a").Keys), "which has nothing to do with those who hold the old one");
+            AssertEqual("a3", string.Join(", ", new List<KeyValuePair<string, string>>(things.Loads.Loaded).FindAll(p => p.Key == "a").ConvertAll(p => p.Value)), "it is the one that is there");
+
+            ann.GiveBack();
+            ann.GiveBack();
+            AssertEqual("", things.ClosedOnes, "ben has the old one still");
+            Assert(things.Loads.GiveBack("a", "ben"), "he gives it back without a reference");
+            AssertEqual("a1", things.ClosedOnes, "the last one closes it");
+            AssertEqual("", string.Join(", ", things.Unused), "at once: nobody can ask for it again");
+            Assert(!things.Loads.GiveBack("a", "ben"), "he holds nothing of the new one");
+            AssertEqual("", things.HeldOnes, "nothing is left of the old one");
+            AssertEqual(1, things.Loads.CountOf("a"), "and the new one was never touched");
+
+            // A second time, while one is still held from the first time.
+            things.Loads.SetAside(thing => thing == "a3");
+            things.Take("a", "dan");
+            things.Loads.SetAside(_ => true);
+            AssertEqual("a/a3 of cleo, a/a4 of dan, b/b2 of ann", things.HeldOnes, "several of one key too");
+            other.GiveBack();
+            next.GiveBack();
+            things.Loads.GiveBackAll("dan");
+            AssertEqual("a1, b2, a3, a4", things.ClosedOnes, "each is closed once, by the one who had it");
+        }
+
+        private static void SharedLoads_SetAsideUnused()
+        {
+            var things = new Numbered(isClosedLater: true);
+            things.Take("a", "ann").GiveBack();
+            AssertEqual("a", string.Join(", ", things.Unused), "it waits for its closing");
+            things.Loads.SetAside(_ => true);
+            AssertEqual("a1", things.ClosedOnes, "that comes now, there is nothing to wait for");
+            AssertEqual("", things.HeldOnes, "nobody holds it");
+            things.Loads.CloseUnused("a");
+            AssertEqual("a1", things.ClosedOnes, "when the wait would have been over nothing is left to close");
+        }
+
+        private static void SharedLoads_BeginsAgain()
+        {
+            // The first load brings something, that is closed.
+            var slow = new SlowThing();
+            var ann = slow.Take("ann").GetAsync();
+            slow.Loads.SetAside(_ => throw new InvalidOperationException("there is nothing to ask about"));
+            AssertEqual(1, slow.Loads.CountOf("key"), "it still loads");
+            var ben = slow.Take("ben").GetAsync();
+            slow.Comes("first");
+            Assert(!ann.IsCompleted && !slow.Loads.IsLoaded("key"), "nobody gets the first one");
+            AssertEqual(1, slow.Closed, "it is closed");
+            AssertEqual(2, slow.Loaded, "and it is loaded again");
+            slow.Comes("second");
+            AssertEqual("second and second", Wait(ann) + " and " + Wait(ben), "for those who waited before and since");
+            AssertEqual(1, slow.Closed, "that one stays");
+
+            // The first load fails, the second is outdated too, and the third finds nothing.
+            slow = new SlowThing();
+            ann = slow.Take("ann").GetAsync();
+            slow.Loads.SetAside(_ => true);
+            slow.Fails(new InvalidOperationException("the first one"));
+            slow.Loads.SetAside(_ => true);
+            slow.Comes(null);
+            AssertEqual(3, slow.Loaded, "as often as it takes");
+            AssertEqual(0, slow.Failures.Count, "nothing has failed yet");
+            slow.Comes(null);
+            AssertEqual(null, Wait(ann), "this one counts");
+            AssertEqual(1, slow.Failures.Count, "and is told");
+            AssertEqual(0, slow.Closed, "there was nothing to close");
+
+            // Nobody waits any more.
+            slow = new SlowThing();
+            var reference = slow.Take("ann");
+            ann = reference.GetAsync();
+            slow.Loads.SetAside(_ => true);
+            reference.GiveBack();
+            slow.Fails(new InvalidOperationException("the first one"));
+            AssertEqual(null, Wait(ann), "she has given it back, and hears no error either");
+            AssertEqual(1, slow.Loaded, "so it is not loaded again");
+            Assert(slow.Loads.CountOf("key") == 0 && slow.Failures.Count == 0, "nothing is left of it");
+        }
+
+        private static void SharedLoads_OldOneFirst()
+        {
+            var things = new Numbered();
+            things.Take("a", "ann");
+            things.Loads.SetAside(_ => true);
+            things.Take("a", "ann");
+            things.Loads.GiveBack("a", "ann");
+            AssertEqual("a1", things.ClosedOnes, "the old one");
+            things.Loads.GiveBack("a", "ann");
+            AssertEqual("a1, a2", things.ClosedOnes, "then the new one");
+
+            things.Take("a", "ann");
+            things.Loads.SetAside(_ => true);
+            var certain = things.Take("a", "ann");
+            certain.GiveBack();
+            AssertEqual("a1, a2, a4", things.ClosedOnes, "by its reference the one that is meant");
+            things.Take("a", "ann");
+            things.Take("a", "ben");
+            things.Loads.GiveBackAllSetAside("ann");
+            AssertEqual("a1, a2, a4, a3", things.ClosedOnes, "only what was set aside");
+            AssertEqual(2, things.Loads.CountOf("a"), "the new one has both");
+
+            things.Loads.SetAside(_ => true);
+            things.Take("a", "ann");
+            things.Loads.GiveBackAll("ann");
+            AssertEqual("a1, a2, a4, a3, a6", things.ClosedOnes, "all of hers, and of the old one only hers");
+            AssertEqual("a/a5 of ben", things.HeldOnes, "he has it still");
+
+            things.Take("b", "ann");
+            things.Loads.SetAside(_ => true);
+            things.Take("a", "ann");
+            Assert(things.Loads.GiveBack("a", "ann"), "she has one, though the old one of this key is his, and her old one has another key");
+            AssertEqual("a1, a2, a4, a3, a6, a8", things.ClosedOnes, "that one");
+            AssertEqual("a/a5 of ben, b/b7 of ann", things.HeldOnes, "the old ones are still held");
+        }
+
+        private static void GrowingPause_EveryFrame()
+        {
+            var pause = new GrowingPause<string>();
+            var told = new List<int>();
+            int silentInAll = 0;
+            const int framesPerSecond = 32; // a power of two, so that the times are exact
+            for (int frame = 0; frame <= 200 * framesPerSecond; frame++)
+            {
+                if (!pause.IsOver("pack", (double)frame / framesPerSecond, out int silent)) continue;
+                told.Add(frame / framesPerSecond);
+                silentInAll += silent;
+            }
+            AssertEqual("0, 1, 3, 7, 15, 31, 63, 123, 183", string.Join(", ", told), "the seconds in which it was told");
+            AssertEqual(183 * framesPerSecond - 8, silentInAll, "every other time was counted, up to the last word");
+        }
+
+        private static void GrowingPause_Forgets()
+        {
+            var pause = new GrowingPause<string>();
+            Assert(pause.IsOver("a", 100, out _), "the first time");
+            Assert(!pause.IsOver("a", 100, out _), "in the same moment");
+            Assert(pause.IsOver("b", 100, out _), "another one has nothing to do with it");
+            Assert(pause.IsOver("a", 101, out int silent), "somebody tries again a second later");
+            AssertEqual(1, silent, "one time was silent");
+            Assert(!pause.IsOver("a", 102, out _), "the pause is longer now");
+            Assert(pause.IsOver("a", 103, out silent), "two seconds");
+            AssertEqual(1, silent, "it counts from the last word on");
+
+            pause.Forget("a");
+            Assert(pause.IsOver("a", 103, out silent), "it had worked, so this is a new trouble");
+            AssertEqual(0, silent, "which was never silent");
+            Assert(!pause.IsOver("a", 103.5, out _), "and has a pause of its own");
+            Assert(pause.IsOver("a", 104, out _), "which begins with one second again");
+            pause.Clear();
+            Assert(pause.IsOver("a", 104, out _) && pause.IsOver("b", 104, out _), "nothing is left of any of them");
+        }
+
+        private static void ClosableWork_Closes()
+        {
+            var idle = new ClosableWork("the shop");
+            idle.Begin().Dispose();
+            Assert(!idle.Closing.IsCancellationRequested, "nobody has closed it, however little it has to do");
+            Assert(idle.CloseAsync().IsCompleted, "nothing runs, so it is closed at once");
+
+            var work = new ClosableWork("the shop");
+            work.Begin().Dispose(); // ended long before the closing, and says nothing about it
+            var first = work.Begin();
+            var second = work.Begin();
+            var stopped = Task.Delay(Timeout.Infinite, work.Closing);
+            var closed = work.CloseAsync();
+            var closedAgain = work.CloseAsync();
+            Assert(stopped.IsCanceled, "what waits for something is told to stop");
+            var late = Catch<ObjectDisposedException>(() => work.Begin(), "nothing new begins");
+            Assert(late.Message.Contains("is closed") && late.Message.Contains("the shop"), "who comes later is told why: " + late.Message);
+
+            first.Dispose();
+            Assert(!closed.IsCompleted, "the second one still runs");
+            second.Dispose();
+            Assert(closed.IsCompleted && closedAgain.IsCompleted, "that was the last one");
+            Assert(work.CloseAsync().IsCompleted, "and it stays closed");
         }
 
         private static void SpeedMeter_DirectTransitions()

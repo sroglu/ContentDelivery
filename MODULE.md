@@ -62,9 +62,9 @@ All shipped assemblies are `autoReferenced: false` — a consumer references the
 ## Key Types
 
 **`PFound.ContentDelivery` (Runtime)**
-- `AssetManager` — static, process-wide async resolution + a ref-counted asset cache over the source chain. All who ask for an address share one load (§4).
-- `IAssetSource` — the resolve seam; `ResourcesAssetSource` is the built-in fallback. `AssetSourcePlace` — where a source stands in the chain (§4).
-- `RemoteBundleAssetSource` — the primary source: resolves through the catalog, provisions and loads bundles, phased preload.
+- `AssetManager` — static, process-wide async resolution + a ref-counted asset cache over the source chain. All who ask for an address share one load (§4). `LoadFailed` tells of each load that has failed (§7), `ReplaceSourceAsync` goes on with other content (§8).
+- `IAssetSource` — the resolve seam; `ResourcesAssetSource` is the built-in fallback. `AssetSourcePlace` — where a source stands in the chain (§4). `IClosableAssetSource` — a source that keeps files open and can be closed for good (§8).
+- `RemoteBundleAssetSource` — the primary source: resolves through the catalog, provisions and loads bundles, phased preload. `CloseAsync` gives back all its bundles.
 - `ContentCatalogService` — app-owned singleton for *synchronous* catalog-driven load/instantiate. **Dormant synchronous featureset-parity capability**: all runtime loading is async (`AssetManager` / `RemoteBundleAssetSource`); no production code uses the sync service.
 - `RemoteCatalogResolver` (+ `CatalogResolveResult`) — the shared, fail-soft catalog resolution: the newest catalog the app can get, and the one inside of the app when that fails (see §2; does NOT init the sync service). Both the async runtime and the sync service route through it.
 - `AssetLoader : IDisposable` — owner-scoped handle that releases everything it took on `Dispose`, also what is still on its way, and never what another loader took.
@@ -80,7 +80,7 @@ All shipped assemblies are `autoReferenced: false` — a consumer references the
 - `ContentSceneLoader` (+ `SceneBundleTicket`, `LoadedContentScene`) — loads a scene packed in a content bundle: makes the bundle resident, drives `SceneManager` by the in-bundle scene path, and unloads scene + bundle together.
 - `ContentDeliveryPaths` — the name of the library's own folder, and where that lies in StreamingAssets.
 - `ContentPlatform` — active/editor platform folder, and the ONE definition of the folder inside of the app (`GetEmbeddedAssetBundlePath`) and of the folder for downloads (`DownloadsFolder`), see §2.
-- `ContentMemoryReporter` → `ContentMemoryReport` (`AssetMemoryRow` / `BundleMemoryRow` / `LoaderRef`) — residency diagnostics.
+- `ContentMemoryReporter` → `ContentMemoryReport` (`AssetMemoryRow` / `BundleMemoryRow` / `LoaderRef`) — residency diagnostics. `AssetMemoryRow.IsReplaced` = of content that is not in use any more (§8).
 - `ContentServiceOptions`, `CatalogLoadResult` — `ContentCatalogService` init/acquire types. `PointerTimeLimit` and `CatalogTimeLimit` say how long the start waits for the server (§2).
 - `ContentDeliveryInitResult` — outcome of `ContentDeliveryBootstrap.InitializeWithFallbackAsync` (async, fail-soft boot with catalog fallback).
 - `UnityWebRequestTransport` (in `Transport/`) — the default transport: tells what arrives, stops a request of a silent server, sends 6 at once to each server (§6).
@@ -92,7 +92,9 @@ All shipped assemblies are `autoReferenced: false` — a consumer references the
 - `CatalogBundle` / `CatalogAsset` / `CatalogPack` / `BundleCompression` — catalog records. `CatalogBundle.SizeBytes` = what a download of the bundle brings, 0 = not known (earlier builds do not say it).
 - `BundlePlaces` (`BundlePlace`) — where a bundle is: in the app, among the downloads, or missing (§2). Everybody who needs a bundle asks it.
 - `BundleProvisioner` — gives the file of a bundle. One that is in no place yet is fetched: download → hash-verify → (LZMA-)decompress → downloads folder (1×). A bundle that is stored as it is goes straight into a file and is checked there. A file has its name only when it is whole and checked (§6). One download at a time for each bundle; `DeleteDamagedAsync` for a download that does not open.
-- `SharedLoads<TKey, TOwner, T>` — things that many ask for and that are loaded once: one load, a reference for each request, one release. `AssetManager` keeps the assets in it and `LoadedBundleRegistry` the open bundles (§4).
+- `SharedLoads<TKey, TOwner, T>` — things that many ask for and that are loaded once: one load, a reference for each request, one release. `AssetManager` keeps the assets in it and `LoadedBundleRegistry` the open bundles (§4). `SetAside` is for a change of the content: who holds a thing keeps it, and the next request loads anew.
+- `ClosableWork` — the work that runs on something that can be closed: asks it to stop, lets nothing new begin, waits for the last of it.
+- `GrowingPause<TKey>` — how often something that happens again and again is worth a word (§7).
 - `DownloadScheduler` (+ `DownloadSchedulerOptions`, `SchedulerProgress`, `SchedulerResult`, `BundleFailure`, `SchedulerConcurrency`) — concurrent multi-bundle provisioning with a **split retry policy** (distinct transient-network vs integrity/corrupt budgets + backoffs), a per-transfer **stall watchdog** (`StallTimeout`), disk precheck, and an optional `DownloadSpeedMeter` feed. The progress counts the bytes that have arrived, the result names what failed and why.
 - `DownloadSpeedMeter` (`DownloadSpeedRating`) — classifies throughput Good/Bad against a byte/sec threshold and raises transition events (`RatingChanged` / `GoodDetected` / `BadDetected`).
 - `DeferredUnloadQueue<TKey>` — frame-delayed release queue (grace window before unload; `Enqueue` / `Cancel` / `Pump` / `Flush`); backs `AssetManager.DeferredUnloadFrames`.
@@ -134,6 +136,8 @@ void Destroy(Object instance);
 void RegisterSource(IAssetSource);      // as content: in the editor after the open project (§4)
 void RegisterSource(IAssetSource, AssetSourcePlace);   // Override / Project / Content / Fallback
 bool UnregisterSource(IAssetSource);
+UniTask ReplaceSourceAsync(IAssetSource old, IAssetSource next);   // other content in a running app, closes old (§8)
+event Action<AssetAddress, Exception> LoadFailed;   // once for each load; without a reason = nobody knows the address (§7)
 bool IsAssetLoaded(AssetAddress);       // not yet, as long as it loads
 int  RefCountFor(AssetAddress, AssetLoaderId);
 int  RefCount(AssetAddress);            // TOTAL references across all owners; a request counts from the moment it asks
@@ -205,6 +209,14 @@ UniTask<SchedulerResult> PreloadAsync(AssetPhase | int maxPhaseInclusive, IProgr
 // concurrent (scheduler) fetch + retry with byte-level aggregate progress; the no-progress overloads route here too.
 // A bundle that fails is no exception: look at Failed / Failures of the result
 UniTask PreloadPhasesSequentialAsync(AssetPhase | int maxPhaseInclusive);  // phase-by-phase, each gated on the last
+```
+
+**Closing a source — `IClosableAssetSource`, for example `RemoteBundleAssetSource`:**
+```csharp
+UniTask CloseAsync();              // for good: stops downloads, waits for what Unity works on, gives back all bundles
+string  ReasonToStayOpen { get; }  // why CloseAsync would refuse now (a scene is in use); null = it would not
+// A load on a closed source fails with an ObjectDisposedException that says so. Assets that somebody holds live on.
+// The source that the AssetManager asks is closed by ReplaceSourceAsync (§8).
 ```
 
 **Scenes from bundles — `ContentSceneLoader` / `RemoteBundleAssetSource`:**
@@ -542,7 +554,7 @@ sub-asset selectors for sprite-in-atlas / mesh-in-fbx). An address unknown to th
 | What happens | What follows |
 | --- | --- |
 | Many ask at the same time for one address, or for assets of one bundle | One load, one download, one opening. Each request has a reference of its own, from the moment it asks |
-| The load fails | All who wait get the error, and nothing is kept: the next request tries again. The log says it once for each address, so for a missing bundle once for each of its assets that somebody wants |
+| The load fails | All who wait get the error, and nothing is kept: the next request tries again. How the game and the log hear of it: §7 |
 | Somebody unloads while it still loads | His handle ends without an asset (`Failed`, no `Error`). When nobody else waits, the asset is released as soon as it is there |
 | An owner has asked twice and calls `UnloadAsset` once while it still loads | Both handles get the asset, and he holds one reference. `Release()` ends the handle that it is called on |
 | An address is asked for as another type than it is loaded as | `null`, no reference, and an error in the log that names both types. A base type is fine |
@@ -587,6 +599,87 @@ A loading page can move while one large bundle comes when the transport tells wh
 (`IDownloadProgressTransport`, the default one does). With another transport the numbers move at the end of each
 bundle.
 
+### 7. When a load fails
+
+Most loads are started far away from the code that can do something about it. So the game hears of all of them in one
+place:
+
+```csharp
+AssetManager.LoadFailed += (address, reason) => ...;   // reason is null when no source knows the address
+```
+
+- It is raised once for each load, however many wait for it, and before they hear of it. They get what they always get:
+  nothing for an address that nobody knows, else the error.
+- It is not raised for a load that was cancelled, for one that everybody gave back before it had ended, and for a
+  request with the wrong type (that is an error in the log, §4).
+- When a listener throws, that is in the log. The other listeners and those who wait still get the reason of the load.
+- A listener that asks for the same address again at once can make a ring, because that load can fail at once too.
+
+The log is written on the main thread, so it is kept short:
+
+| What | What it says |
+| --- | --- |
+| A bundle that did not come | The whole story, once: its name, its place on the device, the address on the server, the last error |
+| Each address that needed it | One line: `Load failed for '<address>' as <type>: the bundle '<name>' did not come.` |
+| An address with another error | `Load failed for '<address>' as <type>:` and the error with its stack |
+| An address that nobody knows | Nothing, only `LoadFailed` tells it |
+
+A game can ask again in every frame. So the same bundle or address is told again after 1 second, then after 2, 4, 8 and
+so on, later once a minute, and the line counts what was left out: `(+57 since this was last said)`. When it has worked
+in between, the next failure is news and is told at once. `LoadFailed` leaves nothing out. Measured with 240 requests for
+120 addresses of one missing bundle: 121 messages with 133 lines and 17,000 letters. Before, with the story and a stack
+behind each address, it was 1.4 million letters.
+
+### 8. Changing the content while the app runs
+
+A game finds out that its new content is broken and goes on with the one of the app, without a new start:
+
+```csharp
+void OnLoadFailed(AssetAddress address, Exception reason)
+{
+    AssetManager.LoadFailed -= OnLoadFailed;      // one change is enough
+    ChangeAsync().Forget();
+}
+
+async UniTask ChangeAsync()
+{
+    loadingPage.Show();
+    screenLoader.Dispose();                       // the screen goes and gives back what it held
+    var next = new RemoteBundleAssetSource(...);  // is not registered: it takes the place of the other one
+    await AssetManager.ReplaceSourceAsync(source, next);
+    source = next;                                // the old one is closed for good
+    OpenTheScreen();
+}
+```
+
+| Who | What he gets |
+| --- | --- |
+| Asks after the call has begun | The thing of `next`, also for an address that was loaded before. He waits until the call is over |
+| Still waits for a load of `old` | The thing of `next` too. An error of `old` is no failure any more |
+| Holds a thing of `old` | He keeps it until he gives it back as always (`Release`, `UnloadAsset`, `Dispose`, `Destroy`). That never touches the thing of `next`. Whoever holds both gives back the old one first with `UnloadAsset` |
+| Holds a thing of a source that stands before `old` | Nothing changes for him: that one is still asked first |
+
+- **What nobody holds is freed** by the call itself, with a garbage collection and `Resources.UnloadUnusedAssets`. That
+  takes a moment (0.12 seconds in the editor with a small project), so the place for it is behind a loading page. What is
+  given back later is free after the next `Resources.UnloadUnusedAssets`. Until then its memory is used twice.
+- **The bundles of `old` are closed**, because Unity opens no bundle as long as one of the same name is open, also when
+  the bytes are different ones. So `next` may be preloaded before the call, but nothing may be opened from it (a scene for
+  example) before the call is over.
+- **A scene out of a bundle** stops the change with an `InvalidOperationException`, and nothing has changed. Unity still
+  reads from the bundle while a scene loads: closed too early, the scene comes up empty. Unload it first
+  (`LoadedContentScene.UnloadAsync`, or `ReleaseBundleOnly` when the scene is gone already).
+- **Sounds**: Unity reads the data of some of them only when they are played. A sound of `old` that is streamed stops after a
+  few seconds, and one without "Preload Audio Data" that was never played stays silent. So ask for the sounds again.
+- **Atlases that Unity asks for** (`SpriteAtlasBinder`): as long as a sprite of the old atlas is in use, sprites of `next`
+  get their picture from the old one too. Unity asks for the new one when the old one is gone from memory.
+- **Grace time** (`DeferredUnloadFrames`): over for all of `old`, what is given back later is released at once.
+- **`RefCount`, `RefCountFor`, `IsAssetLoaded`** speak of what a request gets now, so of `next`.
+- **The memory report** has a row for each thing of `old` that somebody still holds: `IsReplaced`, in the text
+  `(replaced)`. So it shows who has forgotten to give something back. It has no bundle of `old`.
+- **Two changes at once** are done one after the other, and everybody gets the thing of the last one.
+- **A source of your own** that keeps files open implements `IClosableAssetSource`. One that does not is only taken out of
+  the chain. Its running loads go to their end, and what they bring is released again.
+
 ## File Structure
 
 ```
@@ -604,6 +697,8 @@ ContentDelivery/
 │  │  ├─ DownloadScheduler.cs        # concurrent provisioning + split retry (network/integrity) + stall watchdog
 │  │  ├─ DownloadSpeedMeter.cs       # Good/Bad throughput classification + transition events
 │  │  ├─ SharedLoads.cs              # one load and one release for all who ask (assets, open bundles)
+│  │  ├─ ClosableWork.cs             # work on something that can be closed: stop it, wait for the last of it
+│  │  ├─ GrowingPause.cs             # how often the same trouble is told again
 │  │  ├─ DeferredUnloadQueue.cs      # frame-delayed release queue (grace window before unload)
 │  │  ├─ CatalogContentDownloader.cs # download all missing bundles of a catalog
 │  │  ├─ CatalogAcquirer.cs          # opens the newest catalog, falls back to the one inside of the app
@@ -619,7 +714,9 @@ ContentDelivery/
 ├─ Runtime/                          # PFound.ContentDelivery — the Unity layer
 │  ├─ AssetManager.cs · AssetLoader.cs · AssetLoaderId.cs · AssetOwner.cs
 │  ├─ AsyncAssetLoadHandle.cs · IAssetSource.cs (+ ResourcesAssetSource) · AssetSourcePlace.cs
+│  ├─ IClosableAssetSource.cs        # a source that keeps files open and can be closed for good
 │  ├─ RemoteBundleAssetSource.cs · LoadedBundleRegistry.cs · IBundleMemorySource.cs
+│  ├─ FailureLog.cs                  # writes what has failed, ever more seldom when it is always the same
 │  ├─ ContentSceneLoader.cs          # scene-from-bundle load (SceneBundleTicket, LoadedContentScene)
 │  ├─ SpriteAtlasBinder.cs           # late-bind bundle-packed SpriteAtlases (atlasRequested)
 │  ├─ ContentDeliveryRuntime.cs      # optional host: deferred-unload pump + Application.lowMemory hook
@@ -711,4 +808,5 @@ The engine-free catalog/provisioning/scheduling core has a standalone csc/mono r
 EditMode/PlayMode suites under `Tests/`. `BundlePlannerTests` checks the rules of the plan with names only;
 `SharedPackTests`, `SharedPackAppTests` and `AppFirstTests` make small prefabs, pictures, sounds and scenes, build them
 and open the finished bundles as an app does (`SmallContent`). The last one also lets an app in the store take newer
-content.
+content. `ContentChangeTests` builds two contents with the same names, one with red pictures and one with blue ones, and
+changes from one to the other. `MissingBundleTests` counts what is in the log.

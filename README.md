@@ -27,6 +27,8 @@ var hero = await loader.InstantiateAsync<GameObject>("props/hero");   // never a
 | --- | --- |
 | Async load / instantiate | `AssetManager` (static) → `AsyncAssetLoadHandle<T>` |
 | Owner-scoped loads | `AssetLoader : IDisposable` |
+| What has failed | `AssetManager.LoadFailed` (address, reason), once for each load |
+| Other content in a running app | `await AssetManager.ReplaceSourceAsync(old, next)`, behind a loading page |
 | Sync catalog-driven load | `ContentCatalogService` (`Current`) |
 | Startup wiring | `ContentDeliveryBootstrap.InitializeWithFallbackAsync`, or `InitializeAsync` for the content the app was built with |
 | Where bundles lie on the device | in the app, or in `ContentPlatform.DownloadsFolder()`, which is not in the backup; `BundlePlaces` says which |
@@ -56,6 +58,7 @@ why, and what else to know before a publish (§2, "What an app in the store gets
 ## Docs
 
 Deep reference: [MODULE.md](MODULE.md) — assemblies, the full API, the IAssetSource chain, the SBP
-build path, editor fast-path, what happens without network or room, and `PFOUND_BESTHTTP` transport selection.
+build path, editor fast-path, what happens without network or room and when a load fails, how to change the content
+while the app runs, and `PFOUND_BESTHTTP` transport selection.
 
 Part of the PFound modular Unity foundation.

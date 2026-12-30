@@ -79,6 +79,15 @@ namespace PFound.ContentDelivery.Tests
             StringAssert.Contains("\"hash\":\"h1\"", json);
         }
 
+        [Test]
+        public void WhatWasReplaced_IsMarked_InTheTextAndInTheJson()
+        {
+            AssetMemoryRow Row(bool isReplaced) => new AssetMemoryRow("addr", "T", 1, "S", new[] { new LoaderRef("g", 1) }, -1, isReplaced);
+            var report = ContentMemoryReport.From(new[] { Row(false), Row(true) }, System.Array.Empty<BundleMemoryRow>());
+            StringAssert.Contains("  asset addr [T] x1 via S g=1\n  asset addr [T] x1 via S (replaced) g=1\n", report.ToString());
+            StringAssert.IsMatch("\"isReplaced\":false.*\"isReplaced\":true", report.ToJson());
+        }
+
         [UnityTest]
         public IEnumerator Capture_ReflectsLoadedAssetsBundlesAndPerLoaderSplit() => UniTask.ToCoroutine(async () =>
         {

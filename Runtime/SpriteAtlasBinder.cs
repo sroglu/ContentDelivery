@@ -15,8 +15,9 @@ namespace PFound.ContentDelivery
     /// the atlas is addressed by its tag — or a custom resolver), loads the atlas through <see cref="AssetManager"/>
     /// (which pulls + loads its bundle), and hands it back via the callback. The atlas keeps a reference on its
     /// bundle for the app's lifetime (atlases stay resident once bound), which is why it is loaded
-    /// under a dedicated owner and never released here (atlases stay resident once bound). Enable it once at
-    /// startup (the bootstrap does).
+    /// under a dedicated owner and never released here (atlases stay resident once bound). When the content is replaced,
+    /// <see cref="AssetManager.ReplaceSourceAsync"/> gives it back, and Unity asks again as soon as no sprite of it is left.
+    /// Enable it once at startup (the bootstrap does).
     /// </para>
     /// </summary>
     public static class SpriteAtlasBinder

@@ -34,6 +34,18 @@ namespace PFound.ContentDelivery.Core
             return true;
         }
 
+        /// <summary>Puts <paramref name="next"/> into every place of <paramref name="old"/>; returns whether that was there.</summary>
+        public bool Replace(T old, T next)
+        {
+            bool wasThere = false;
+            for (int at = _items.IndexOf(old); at >= 0; at = _items.IndexOf(old, at + 1))
+            {
+                _items[at] = next;
+                wasThere = true;
+            }
+            return wasThere;
+        }
+
         public void Clear()
         {
             _items.Clear();

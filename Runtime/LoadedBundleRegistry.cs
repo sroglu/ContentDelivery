@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using System.IO;
+using System.Threading;
 using System.Threading.Tasks;
 using Cysharp.Threading.Tasks;
 using Unity.Profiling;
@@ -16,6 +17,12 @@ namespace PFound.ContentDelivery
     /// </summary>
     internal sealed class LoadedBundleRegistry
     {
+        /// <summary>
+        /// The error of a bundle that did not come has the name of the bundle under this key (<see cref="System.Exception.Data"/>),
+        /// so that the assets that need it do not have to tell its whole story again: that is in the log.
+        /// </summary>
+        public const string MissingBundle = "ContentDelivery.MissingBundle";
+
         private sealed class OpenBundle
         {
             public readonly AssetBundle Bundle;
@@ -47,6 +54,7 @@ namespace PFound.ContentDelivery
         private static readonly ProfilerMarker s_loadFileMarker = new(ProfilerCategory.Loading, "ContentDelivery.LoadBundleFile");
 
         private readonly BundleProvisioner _provisioner;
+        private readonly CancellationToken _closing;
         // An open bundle belongs to Unity, and anybody can unload it: AssetBundle.UnloadAllAssetBundles does. So it can be gone
         // before its last reference is.
         private readonly SharedLoads<string, OpenClosure, OpenBundle> _bundles =
@@ -54,8 +62,14 @@ namespace PFound.ContentDelivery
             {
                 if (open.Bundle != null) open.Bundle.Unload(false);
             });
+        private readonly FailureLog<string> _failures = new FailureLog<string>();
 
-        public LoadedBundleRegistry(BundleProvisioner provisioner) { _provisioner = provisioner; }
+        /// <param name="closing">From then on no bundle is opened any more, and what is opened just then is given back.</param>
+        public LoadedBundleRegistry(BundleProvisioner provisioner, CancellationToken closing)
+        {
+            _provisioner = provisioner;
+            _closing = closing;
+        }
 
         /// <summary>
         /// Ensures every bundle in <paramref name="closure"/> (dependencies first) is provisioned and open. When one of them
@@ -67,7 +81,9 @@ namespace PFound.ContentDelivery
             try
             {
                 foreach (var bundle in closure)
-                    open.Primary = (await _bundles.Take(bundle.Hash, open, () => OpenAsync(bundle)).GetAsync()).Bundle;
+                    open.Primary = (await _bundles.Take(
+                        bundle.Hash, open, () => OpenAsync(bundle), reason => OnMissing(bundle, reason)).GetAsync()).Bundle;
+                _closing.ThrowIfCancellationRequested(); // the last of them was just being opened when it began
                 return open;
             }
             catch
@@ -87,7 +103,7 @@ namespace PFound.ContentDelivery
         {
             string path;
             using (s_provisionMarker.Auto())
-                path = await _provisioner.EnsureBundleAsync(bundle);
+                path = await _provisioner.EnsureBundleAsync(bundle, _closing);
 
             // On-disk size of the loadable file we are about to load (the cheap, always-available size figure).
             if (!_provisioner.Places.TryGetSizeInTheApp(bundle, out long sizeOnDisk)) sizeOnDisk = new FileInfo(path).Length;
@@ -99,11 +115,24 @@ namespace PFound.ContentDelivery
                 await request.ToUniTask();
                 opened = request.assetBundle;
             }
-            if (opened != null) return new OpenBundle(opened, bundle.Name, sizeOnDisk);
+            if (opened != null)
+            {
+                _failures.Forget(bundle.Hash);
+                return new OpenBundle(opened, bundle.Name, sizeOnDisk);
+            }
 
             // Unity gives no exception, only a null, which would show up somewhere else.
             var (retryable, why) = await _provisioner.DeleteDamagedAsync(bundle);
             throw new ContentDeliveryException($"Unity cannot open the bundle '{bundle.Name}' at '{path}'. {why}", retryable);
+        }
+
+        // Here every bundle ends that did not come, once for all who need it.
+        private void OnMissing(CatalogBundle bundle, System.Exception reason)
+        {
+            if (_closing.IsCancellationRequested) return; // nobody needs it any more
+            reason.Data[MissingBundle] = bundle.Name;
+            _failures.Tell(bundle.Hash, () =>
+                $"The bundle '{bundle.Name}' did not come. Its place on this device is '{_provisioner.GetCachePath(bundle)}'. {reason}");
         }
 
         /// <summary>Snapshots every resident bundle into detached <see cref="BundleMemoryRow"/>s for the report.</summary>

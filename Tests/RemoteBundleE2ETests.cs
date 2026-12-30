@@ -266,11 +266,37 @@ namespace PFound.ContentDelivery.Tests
                 : CatalogOf(Bundle("e2e_bundle", _hash), Bundle("e2e_ball", "not_there", "e2e_bundle"));
             var source = OpenSource(catalog, new UnityWebRequestTransport(), cache);
 
+            LogAssert.Expect(LogType.Error, new Regex($"The bundle '{(isDependency ? "e2e_second" : "e2e_ball")}' did not come")); // once for both
             var first = source.LoadAsync<GameObject>(BallAddress);
             var second = source.LoadAsync<GameObject>(BallAddress);
             StringAssert.Contains("not_there", (await ErrorOf(first)).Message, "it says what is missing");
             StringAssert.Contains("not_there", (await ErrorOf(second)).Message, "to everybody");
             AssertClosed(source, cache, _hash);
+        });
+
+        [UnityTest]
+        public IEnumerator ABundleThatCameInBetween_IsANewTroubleWhenItIsMissingAgain() => UniTask.ToCoroutine(async () =>
+        {
+            string cache = FreshCache(), server = Path.Combine(_root, "server_" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(server);
+            AssetManager.ResetForTests();
+            AssetManager.RegisterSource(new RemoteBundleAssetSource(
+                _catalog, new UnityWebRequestTransport(), cache, new Uri(server).AbsoluteUri, hasher: new Sha256ContentHasher()));
+            using var log = new HeardInTheLog();
+            await AssetManager.LoadAssetAsync<GameObject>(PrefabAddress).Task;
+            await AssetManager.LoadAssetAsync<GameObject>(PrefabAddress).Task; // soon after the first time, so nothing is said of it
+
+            File.Copy(Path.Combine(_origin, _hash), Path.Combine(server, _hash));
+            var tent = AssetManager.LoadAssetAsync<GameObject>(PrefabAddress);
+            Assert.IsNotNull(await tent);
+            tent.Release();
+            foreach (string folder in new[] { server, cache }) File.Delete(Path.Combine(folder, _hash));
+
+            log.Texts.Clear();
+            await AssetManager.LoadAssetAsync<GameObject>(PrefabAddress).Task;
+            Assert.AreEqual(2, log.Texts.Count, "the bundle and the address, without a pause");
+            foreach (string text in log.Texts) StringAssert.DoesNotContain("since this was last said", text, "nothing of the times before");
+            AssetManager.ResetForTests();
         });
 
         [UnityTest]
@@ -296,6 +322,7 @@ namespace PFound.ContentDelivery.Tests
             var source = OpenSource(_catalog, transport, cache);
 
             LogAssert.Expect(LogType.Error, new Regex("Failed to read data for the AssetBundle '" + _hash)); // Unity itself, once
+            LogAssert.Expect(LogType.Error, new Regex("The bundle 'e2e_bundle' did not come"));
             var first = source.LoadAsync<GameObject>(PrefabAddress);
             var second = source.LoadAsync<Material>(Address);
             var errors = new[] { await ErrorOf(first), await ErrorOf(second) };
@@ -328,6 +355,7 @@ namespace PFound.ContentDelivery.Tests
             var source = OpenSource(CatalogOf(Bundle("e2e_bundle", hash)), new UnityWebRequestTransport(), cache);
 
             LogAssert.Expect(LogType.Error, new Regex("Failed to read data for the AssetBundle '" + hash));
+            LogAssert.Expect(LogType.Error, new Regex("The bundle 'e2e_bundle' did not come"));
             var error = (ContentDeliveryException)await ErrorOf(source.LoadAsync<GameObject>(PrefabAddress));
 
             StringAssert.Contains("has the right bytes and stays", error.Message);

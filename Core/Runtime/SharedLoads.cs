@@ -20,6 +20,7 @@ namespace PFound.ContentDelivery.Core
             public readonly Dictionary<TOwner, int> References = new Dictionary<TOwner, int>();
             public Task<T> Load;
             public T Thing; // null until it is there
+            public bool IsOutdated; // what the running load brings is not wanted any more
 
             public Entry(TKey key) { Key = key; }
         }
@@ -27,6 +28,8 @@ namespace PFound.ContentDelivery.Core
         private static readonly Dictionary<TOwner, int> s_nobody = new Dictionary<TOwner, int>();
 
         private readonly Dictionary<TKey, Entry> _entries = new Dictionary<TKey, Entry>();
+        // Nobody can ask for these any more, but somebody holds each of them. Of one key the oldest stands first.
+        private readonly List<Entry> _setAside = new List<Entry>();
         private readonly Action<TKey, T> _close;
         private readonly Action<TKey> _unused;
 
@@ -48,7 +51,12 @@ namespace PFound.ContentDelivery.Core
         /// Takes a reference on <paramref name="key"/> for <paramref name="owner"/>. <paramref name="load"/> is only called
         /// when the thing is neither there nor on its way. Its result is null when there is no such thing.
         /// </summary>
-        public Reference Take(TKey key, TOwner owner, Func<Task<T>> load)
+        /// <param name="failed">
+        /// Is told once when this load has brought nothing, however many wait for it, and before they hear of it. It gets the
+        /// error, or null when there is no such thing. A load that was cancelled, and one that nobody waits for any more, have
+        /// not failed. It has to keep its own errors for itself, they would take the place of the reason.
+        /// </param>
+        public Reference Take(TKey key, TOwner owner, Func<Task<T>> load, Action<Exception> failed = null)
         {
             if (load == null) throw new ArgumentNullException(nameof(load));
             bool isFirst = !_entries.TryGetValue(key, out var entry);
@@ -59,24 +67,65 @@ namespace PFound.ContentDelivery.Core
             }
             entry.References.TryGetValue(owner, out int held);
             entry.References[owner] = held + 1;
-            if (isFirst) entry.Load = LoadAsync(entry, load); // can end at once, and then somebody has to hold it already
+            if (isFirst) entry.Load = LoadAsync(entry, load, failed); // can end at once, and then somebody has to hold it already
             return new Reference(this, entry, owner);
         }
 
         /// <summary>
         /// Gives back one reference of <paramref name="owner"/>. Returns false when he holds none. When he holds two and the
-        /// thing still loads, both get it, because nobody knows which one he means. <see cref="Reference.GiveBack"/> is for a
-        /// certain one.
+        /// thing still loads, both get it, because nobody knows which one he means. When he holds one that was set aside and one
+        /// that came after it, the older one is given back. <see cref="Reference.GiveBack"/> is for a certain one.
         /// </summary>
-        public bool GiveBack(TKey key, TOwner owner) => _entries.TryGetValue(key, out var entry) && GiveBack(entry, owner);
+        public bool GiveBack(TKey key, TOwner owner)
+        {
+            foreach (var older in _setAside)
+                if (EqualityComparer<TKey>.Default.Equals(older.Key, key) && older.References.ContainsKey(owner))
+                    return GiveBack(older, owner);
+            return _entries.TryGetValue(key, out var current) && GiveBack(current, owner);
+        }
 
-        /// <summary>Gives back all that <paramref name="owner"/> holds, also on what is still on its way.</summary>
+        /// <summary>Gives back all that <paramref name="owner"/> holds, also on what is still on its way and what was set aside.</summary>
         public void GiveBackAll(TOwner owner)
         {
-            var held = new List<Entry>();
+            GiveBackAllSetAside(owner);
+            DropAll(_entries.Values, owner);
+        }
+
+        /// <summary>Gives back what <paramref name="owner"/> holds of the things that were set aside, and nothing else.</summary>
+        public void GiveBackAllSetAside(TOwner owner) => DropAll(_setAside, owner);
+
+        /// <summary>
+        /// Nobody gets these things any more: the next request for their key loads anew. Who holds one keeps it, and when he
+        /// gives it back, it is closed at once. Those that nobody holds are closed now.
+        /// <para>
+        /// A load that still runs has to begin again, because nobody knows yet whether it would bring one of these things. Those
+        /// who wait for it get what comes then, and never hear of an error of the first one.
+        /// </para>
+        /// </summary>
+        public void SetAside(Func<T, bool> which)
+        {
+            if (which == null) throw new ArgumentNullException(nameof(which));
+            var leaving = new List<Entry>();
             foreach (var entry in _entries.Values)
-                if (entry.References.ContainsKey(owner)) held.Add(entry);
-            foreach (var entry in held) Drop(entry, owner);
+            {
+                if (entry.Thing == null) entry.IsOutdated = true;
+                else if (which(entry.Thing)) leaving.Add(entry);
+            }
+            foreach (var entry in leaving)
+            {
+                _entries.Remove(entry.Key);
+                if (IsUnused(entry)) _close(entry.Key, entry.Thing);
+                else _setAside.Add(entry);
+            }
+        }
+
+        /// <summary>What was set aside and is not given back yet, with those who hold it.</summary>
+        public IEnumerable<(TKey Key, T Thing, IReadOnlyDictionary<TOwner, int> Owners)> StillHeld
+        {
+            get
+            {
+                foreach (var entry in _setAside) yield return (entry.Key, entry.Thing, entry.References);
+            }
         }
 
         /// <summary>Closes the thing when nobody holds it. When somebody has asked for it again, nothing happens.</summary>
@@ -90,7 +139,7 @@ namespace PFound.ContentDelivery.Core
         /// <summary>Is it there? Not yet, as long as it loads.</summary>
         public bool IsLoaded(TKey key) => _entries.TryGetValue(key, out var entry) && entry.Thing != null;
 
-        /// <summary>Everything that is there.</summary>
+        /// <summary>Everything that is there and that a request would get.</summary>
         public IEnumerable<KeyValuePair<TKey, T>> Loaded
         {
             get
@@ -112,19 +161,48 @@ namespace PFound.ContentDelivery.Core
             return count;
         }
 
-        private async Task<T> LoadAsync(Entry entry, Func<Task<T>> load)
+        private async Task<T> LoadAsync(Entry entry, Func<Task<T>> load, Action<Exception> failed)
         {
+            Exception reason = null;
             try
             {
-                entry.Thing = await load();
+                await FillAsync(entry, load);
+            }
+            catch (Exception e)
+            {
+                reason = e;
+                throw;
             }
             finally
             {
-                // Before those who wait hear of it: the first of them can ask again at once.
-                if (entry.Thing == null) _entries.Remove(entry.Key);
+                if (entry.Thing == null)
+                {
+                    // Before those who wait hear of it: the first of them can ask again at once.
+                    _entries.Remove(entry.Key);
+                    bool isWaitedFor = entry.References.Count > 0;
+                    if (failed != null && isWaitedFor && !(reason is OperationCanceledException)) failed(reason);
+                }
             }
             if (IsUnused(entry)) _unused(entry.Key);
             return entry.Thing;
+        }
+
+        private async Task FillAsync(Entry entry, Func<Task<T>> load)
+        {
+            do
+            {
+                entry.IsOutdated = false;
+                T thing = null;
+                try
+                {
+                    thing = await load();
+                }
+                catch (Exception) when (entry.IsOutdated) { }
+
+                if (!entry.IsOutdated) entry.Thing = thing;
+                else if (thing != null) _close(entry.Key, thing);
+            }
+            while (entry.IsOutdated && entry.References.Count > 0);
         }
 
         private bool GiveBack(Entry entry, TOwner owner)
@@ -138,7 +216,17 @@ namespace PFound.ContentDelivery.Core
         private void Drop(Entry entry, TOwner owner)
         {
             entry.References.Remove(owner);
-            if (IsUnused(entry)) _unused(entry.Key);
+            if (!IsUnused(entry)) return;
+            if (_setAside.Remove(entry)) _close(entry.Key, entry.Thing); // nobody can ask for it again
+            else _unused(entry.Key);
+        }
+
+        private void DropAll(IEnumerable<Entry> entries, TOwner owner)
+        {
+            var held = new List<Entry>();
+            foreach (var entry in entries)
+                if (entry.References.ContainsKey(owner)) held.Add(entry);
+            foreach (var entry in held) Drop(entry, owner);
         }
 
         // What still loads is not unused yet, there is nothing to close. The end of the load looks again.

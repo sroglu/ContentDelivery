@@ -1,6 +1,7 @@
 using System.Collections.Generic;
 using Cysharp.Threading.Tasks;
 using UnityEngine;
+using UnityEngine.TestTools;
 using PFound.ContentDelivery.Core;
 
 namespace PFound.ContentDelivery.Tests
@@ -12,7 +13,7 @@ namespace PFound.ContentDelivery.Tests
     /// In-memory <see cref="IAssetSource"/> double: resolves only addresses it was given, records load
     /// calls and releases, so AssetManager/AssetLoader ref-count behavior is observable without bundles.
     /// </summary>
-    internal sealed class FakeAssetSource : IAssetSource
+    internal class FakeAssetSource : IAssetSource
     {
         public readonly Dictionary<string, Object> Map = new Dictionary<string, Object>();
         public readonly List<string> Released = new List<string>();
@@ -43,6 +44,58 @@ namespace PFound.ContentDelivery.Tests
             Map[address] = asset;
             return asset;
         }
+    }
+
+    /// <summary>A source that takes its time to close, and can fail with it.</summary>
+    internal sealed class FakeClosableSource : FakeAssetSource, IClosableAssetSource
+    {
+        public UniTask Closing = UniTask.CompletedTask;
+        public System.Exception ClosingError;
+
+        public string ReasonToStayOpen => null;
+
+        public async UniTask CloseAsync()
+        {
+            await Closing;
+            if (ClosingError != null) throw ClosingError;
+        }
+    }
+
+    /// <summary>
+    /// Every warning and error in the log until it is disposed. None of them fails the test: it has to look at them itself.
+    /// </summary>
+    internal sealed class HeardInTheLog : System.IDisposable
+    {
+        public readonly List<string> Texts = new List<string>();
+        public readonly List<string> Stacks = new List<string>();
+        public readonly List<LogType> Types = new List<LogType>();
+
+        public HeardInTheLog()
+        {
+            LogAssert.ignoreFailingMessages = true;
+            Application.logMessageReceived += Hear;
+        }
+
+        public void Dispose()
+        {
+            Application.logMessageReceived -= Hear;
+            LogAssert.ignoreFailingMessages = false;
+        }
+
+        private void Hear(string text, string stack, LogType type)
+        {
+            if (type == LogType.Log) return;
+            Texts.Add(text);
+            Stacks.Add(stack);
+            Types.Add(type);
+        }
+    }
+
+    /// <summary>What <see cref="AssetManager.LoadFailed"/> says from here on, a line for each time.</summary>
+    internal sealed class HeardFailures : List<string>
+    {
+        public HeardFailures() => AssetManager.LoadFailed += (address, reason) =>
+            Add($"{address.Value}: {(reason == null ? "nobody has it" : reason.Message)}");
     }
 
     /// <summary>A device with so much room.</summary>
