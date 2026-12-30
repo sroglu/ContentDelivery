@@ -27,6 +27,8 @@ namespace PFound.ContentDelivery.Core
         private static readonly Dictionary<TOwner, int> s_nobody = new Dictionary<TOwner, int>();
 
         private readonly Dictionary<TKey, Entry> _entries = new Dictionary<TKey, Entry>();
+        // Nobody can ask for these any more, but somebody holds each of them. Of one key the oldest stands first.
+        private readonly List<Entry> _setAside = new List<Entry>();
         private readonly Action<TKey, T> _close;
         private readonly Action<TKey> _unused;
 
@@ -70,18 +72,52 @@ namespace PFound.ContentDelivery.Core
 
         /// <summary>
         /// Gives back one reference of <paramref name="owner"/>. Returns false when he holds none. When he holds two and the
-        /// thing still loads, both get it, because nobody knows which one he means. <see cref="Reference.GiveBack"/> is for a
-        /// certain one.
+        /// thing still loads, both get it, because nobody knows which one he means. When he holds one that was set aside and one
+        /// that came after it, the older one is given back. <see cref="Reference.GiveBack"/> is for a certain one.
         /// </summary>
-        public bool GiveBack(TKey key, TOwner owner) => _entries.TryGetValue(key, out var entry) && GiveBack(entry, owner);
+        public bool GiveBack(TKey key, TOwner owner)
+        {
+            foreach (var older in _setAside)
+                if (EqualityComparer<TKey>.Default.Equals(older.Key, key) && older.References.ContainsKey(owner))
+                    return GiveBack(older, owner);
+            return _entries.TryGetValue(key, out var current) && GiveBack(current, owner);
+        }
 
-        /// <summary>Gives back all that <paramref name="owner"/> holds, also on what is still on its way.</summary>
+        /// <summary>Gives back all that <paramref name="owner"/> holds, also on what is still on its way and what was set aside.</summary>
         public void GiveBackAll(TOwner owner)
         {
-            var held = new List<Entry>();
+            GiveBackAllSetAside(owner);
+            DropAll(_entries.Values, owner);
+        }
+
+        /// <summary>Gives back what <paramref name="owner"/> holds of the things that were set aside, and nothing else.</summary>
+        public void GiveBackAllSetAside(TOwner owner) => DropAll(_setAside, owner);
+
+        /// <summary>
+        /// Nobody gets these things any more: the next request for their key loads anew. Who holds one keeps it, and when he
+        /// gives it back, it is closed at once. Those that nobody holds are closed now. What still loads is not asked for.
+        /// </summary>
+        public void SetAside(Func<T, bool> which)
+        {
+            if (which == null) throw new ArgumentNullException(nameof(which));
+            var leaving = new List<Entry>();
             foreach (var entry in _entries.Values)
-                if (entry.References.ContainsKey(owner)) held.Add(entry);
-            foreach (var entry in held) Drop(entry, owner);
+                if (entry.Thing != null && which(entry.Thing)) leaving.Add(entry);
+            foreach (var entry in leaving)
+            {
+                _entries.Remove(entry.Key);
+                if (IsUnused(entry)) _close(entry.Key, entry.Thing);
+                else _setAside.Add(entry);
+            }
+        }
+
+        /// <summary>What was set aside and is not given back yet, with those who hold it.</summary>
+        public IEnumerable<(TKey Key, T Thing, IReadOnlyDictionary<TOwner, int> Owners)> StillHeld
+        {
+            get
+            {
+                foreach (var entry in _setAside) yield return (entry.Key, entry.Thing, entry.References);
+            }
         }
 
         /// <summary>Closes the thing when nobody holds it. When somebody has asked for it again, nothing happens.</summary>
@@ -95,7 +131,7 @@ namespace PFound.ContentDelivery.Core
         /// <summary>Is it there? Not yet, as long as it loads.</summary>
         public bool IsLoaded(TKey key) => _entries.TryGetValue(key, out var entry) && entry.Thing != null;
 
-        /// <summary>Everything that is there.</summary>
+        /// <summary>Everything that is there and that a request would get.</summary>
         public IEnumerable<KeyValuePair<TKey, T>> Loaded
         {
             get
@@ -154,7 +190,17 @@ namespace PFound.ContentDelivery.Core
         private void Drop(Entry entry, TOwner owner)
         {
             entry.References.Remove(owner);
-            if (IsUnused(entry)) _unused(entry.Key);
+            if (!IsUnused(entry)) return;
+            if (_setAside.Remove(entry)) _close(entry.Key, entry.Thing); // nobody can ask for it again
+            else _unused(entry.Key);
+        }
+
+        private void DropAll(IEnumerable<Entry> entries, TOwner owner)
+        {
+            var held = new List<Entry>();
+            foreach (var entry in entries)
+                if (entry.References.ContainsKey(owner)) held.Add(entry);
+            foreach (var entry in held) Drop(entry, owner);
         }
 
         // What still loads is not unused yet, there is nothing to close. The end of the load looks again.
