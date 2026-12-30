@@ -502,13 +502,16 @@ namespace PFound.ContentDelivery.Tests
             Assert.AreEqual("forest1 lake1 sea1", await OnTheScreen());
             _session.Works(); // and this must not take away what comes just now
             Assert.IsFalse(_session.Loading.IsCompleted, "somebody plays already");
+            Assert.IsFalse(_session.IsAnotherWaiting);
 
             _server.Pause = TimeSpan.Zero;
             AssertOutcome(UpdateResult.Loaded, "the next start takes it", await _session.Loading);
             Assert.AreEqual("forest1 lake1 sea1", await OnTheScreen(), "a session stays with what it has taken");
             Assert.AreEqual("pointer b2 lake2", Asked());
+            Assert.IsTrue(_session.IsAnotherWaiting);
 
             AssertOutcome(UpdateResult.NothingNew, _second.Name, await StartAsync());
+            Assert.IsFalse(_session.IsAnotherWaiting, "it is taken");
             Assert.AreEqual("pointer", Asked(), "it is all here");
             Assert.AreEqual("forest1 lake2 sea1", await OnTheScreen());
         });
@@ -824,6 +827,30 @@ namespace PFound.ContentDelivery.Tests
         });
 
         // ----- what an owner does -----
+
+        [UnityTest]
+        public IEnumerator AnAppThatRunsForDays_AsksAgain_AndHearsOfNews() => UniTask.ToCoroutine(async () =>
+        {
+            Name(_first);
+            await StartAsync();
+            _session.Works();
+            AssertOutcome(UpdateResult.NothingNew, _first.Name, await _session.UpdateAsync());
+            Assert.IsFalse(_session.IsAnotherWaiting);
+
+            Name(_second);
+            AssertOutcome(UpdateResult.Loaded, "the next start takes it", await _session.UpdateAsync());
+            Assert.AreEqual("forest1 lake1 sea1", await OnTheScreen(), "nothing changes for who plays");
+            Assert.IsTrue(_session.IsAnotherWaiting);
+            await StartAsync();
+            _session.Works();
+            Assert.AreEqual("forest1 lake2 sea1", await OnTheScreen());
+
+            Name(_first);
+            await _session.UpdateAsync();
+            Assert.IsTrue(_session.IsAnotherWaiting, "the owner has gone back");
+            await StartAsync();
+            Assert.AreEqual("forest1 lake1 sea1", await OnTheScreen());
+        });
 
         [UnityTest]
         public IEnumerator WhenTheOwnerGoesBack_TheDevicesGoBack() => UniTask.ToCoroutine(async () =>

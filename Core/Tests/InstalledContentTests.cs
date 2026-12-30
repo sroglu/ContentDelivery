@@ -1276,6 +1276,14 @@ namespace PFound.ContentDelivery.Core.Tests
             // To the content of the app, and to one from before the app was built.
             foreach (int build in new[] { 3, 2 })
             {
+                tablet = new Tablet();
+                session = tablet.Start(good = tablet.Make(5));
+                session.Works();
+                tablet.Disk.Stored.Remove(HashOf("lake5"));
+                Assert(!session.IsAnotherWaiting, "a lost file is no news, number " + build);
+                session.Judge((build == 3 ? tablet.InTheApp : tablet.Make(build)).Name);
+                Assert(session.Chosen == good.Name && session.IsAnotherWaiting, "a session that runs says that another one goes back, number " + build);
+
                 tablet = WithThreeContents(out good, out _, out _);
                 Content named = build == 3 ? tablet.InTheApp : tablet.Make(build);
                 session = tablet.Open();
@@ -1382,11 +1390,17 @@ namespace PFound.ContentDelivery.Core.Tests
             tablet.Load(session, first);
             Assert(session.Chosen == first.Name && session.IsOnTrial, "taken in the same start");
             AssertEqual(first.Name, tablet.Open().Chosen, "also when the app ends before the session begins");
+            Assert(!session.IsAnotherWaiting, "this session can still take what comes");
             session.Begin();
+            session.Works();
 
             session.Judge(second.Name);
+            Assert(!session.IsAnotherWaiting, "it is not here yet");
             tablet.Load(session, second);
             AssertEqual(first.Name, session.Chosen, "a session that runs keeps its content");
+            Assert(session.IsAnotherWaiting, "and says that there is news");
+            AssertEqual(ContentVerdict.NothingNew, session.Judge(second.Name), "the server is asked once more");
+            Assert(session.IsAnotherWaiting, "it still waits");
             session.Works();
             session.Sweep();
             AssertEqual(second.Name, tablet.Open().Chosen, "the next one takes it");

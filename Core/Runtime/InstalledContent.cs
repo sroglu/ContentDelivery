@@ -459,6 +459,13 @@ namespace PFound.ContentDelivery.Core
         /// </summary>
         public void GoesToBackground() => SetBackground(true);
 
+        /// <summary>
+        /// A session that begins now takes another content than this one: a newer one is whole here and waits, or the owner has gone
+        /// back behind the one in use. A content that has only lost a file is no reason, it gets that file again.
+        /// </summary>
+        public bool IsAnotherWaiting =>
+            _hasBegun && (IsHere(_note.Next) || !_chosen.IsNone && _note.Find(_chosen.Catalog).IsNone);
+
         /// <summary>The app is in front again, so this start counts as a whole one again.</summary>
         public void ComesToFront() => SetBackground(false);
 

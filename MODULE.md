@@ -644,6 +644,22 @@ foreach (string pack in session.PacksToLoad) session.LoadPackAsync(pack).Forget(
 An app has one session at a time, because both would write that file. A second `OpenAsync` throws an
 `InvalidOperationException` until `CloseAsync` has ended the first one. That is for an app that begins anew without ending.
 
+**An app that is not ended for days** hears of nothing new by itself. When it has been away for long it asks once more, with the
+session that is open. Nothing changes on the screen by that, and the loading is as quiet as after a start that was too short:
+
+```csharp
+await session.UpdateAsync();                    // whatever comes of it
+if (session.IsAnotherWaiting)                   // newer content is whole here, or the owner has gone back
+{
+    // At a moment that suits the player: the loading page over all, the screen away with what it held (§8), then
+    await session.CloseAsync();
+    // and the start from above once more, from OpenAsync to Works.
+}
+```
+
+`IsAnotherWaiting` is not the same as the outcome: what came quietly some time ago is `NothingNew` for the server, and it still
+waits. Packs that were on their way end with the session, and `PacksToLoad` of the next one names them.
+
 **The older ways to start** know nothing of all this. A new content is in use as soon as its catalog is here, its bundles come
 when somebody needs them, and the next start takes it again, also when it is broken. Both ways register a
 `RemoteBundleAssetSource` as the content of the app (§4), and what the app has inside is opened there:

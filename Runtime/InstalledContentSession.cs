@@ -120,6 +120,8 @@ namespace PFound.ContentDelivery
 
         public override Task<UpdateOutcome> Loading => _update.Loading;
 
+        public override bool IsAnotherWaiting => _installed.IsAnotherWaiting;
+
         public override bool Use()
         {
             if (!HasContent)

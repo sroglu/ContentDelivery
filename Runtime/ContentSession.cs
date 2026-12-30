@@ -163,6 +163,14 @@ namespace PFound.ContentDelivery
         public abstract Task<UpdateOutcome> Loading { get; }
 
         /// <summary>
+        /// After <see cref="Use"/>: the next session takes another content than this one, because newer content has come whole or
+        /// the owner has gone back. An app that runs for days asks the server again (<see cref="UpdateAsync"/>), which changes nothing
+        /// on the screen, and only when this is true it closes this session and opens another one behind its loading page. It looks
+        /// at the files, so it is nothing for every frame. A session that never gets other content says no.
+        /// </summary>
+        public virtual bool IsAnotherWaiting => false;
+
+        /// <summary>
         /// From now on addresses are loaded from the content of this session. Once, and before anything is loaded by address.
         /// </summary>
         /// <returns>
