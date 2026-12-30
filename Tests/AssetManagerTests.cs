@@ -1,11 +1,13 @@
 using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
+using System.Reflection;
 using System.Text.RegularExpressions;
 using Cysharp.Threading.Tasks;
 using NUnit.Framework;
 using UnityEngine;
 using UnityEngine.TestTools;
+using UnityEngine.U2D;
 
 namespace PFound.ContentDelivery.Tests
 {
@@ -393,6 +395,21 @@ namespace PFound.ContentDelivery.Tests
             Assert.AreEqual(AssetLoadingStatus.Failed, first.Status);
             Assert.AreEqual(AssetLoadingStatus.Failed, waits.Status);
             Assert.AreEqual(1, slow.LoadCalls, "a second try would take as long and bring the same");
+        }
+
+        [Test]
+        public void AnAtlasThatFails_IsLeftToOthers_AndItsErrorIsToldOnce()
+        {
+            AssetManager.RegisterSource(new ThrowingAssetSource());
+            SpriteAtlasBinder.Enable();
+            using var log = new HeardInTheLog();
+            // As Unity itself does it when a sprite needs an atlas that is not there.
+            typeof(SpriteAtlasManager).GetMethod("RequestAtlas", BindingFlags.NonPublic | BindingFlags.Static).Invoke(null, new object[] { "trees" });
+            SpriteAtlasBinder.Disable();
+
+            CollectionAssert.AreEqual(new[] { LogType.Error, LogType.Warning }, log.Types);
+            StringAssert.Contains("Load failed for 'trees' as SpriteAtlas", log.Texts[0]);
+            StringAssert.Contains("SpriteAtlas 'trees' could not be resolved", log.Texts[1]);
         }
 
         [Test]

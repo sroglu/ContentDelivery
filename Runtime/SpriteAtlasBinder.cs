@@ -63,15 +63,16 @@ namespace PFound.ContentDelivery
         private static async UniTaskVoid BindAsync(string tag, Action<SpriteAtlas> callback)
         {
             AssetAddress address = s_resolveAddress(tag);
-            var atlas = await AssetManager.LoadAssetAsync<SpriteAtlas>(address, AtlasLoader);
-            if (atlas == null)
+            var load = AssetManager.LoadAssetAsync<SpriteAtlas>(address, AtlasLoader);
+            await load.Task; // it has no error to catch: that is in the log already
+            if (load.Result == null)
             {
                 // Not ours (unknown to the catalog / not downloaded): leave the request unbound so any other
                 // provider — or the built-in "master" atlas — can still serve it. Surface it for diagnosis.
                 Debug.LogWarning($"[ContentDelivery] SpriteAtlas '{tag}' could not be resolved to a bundle-packed atlas (address '{address}').");
                 return;
             }
-            callback(atlas);
+            callback(load.Result);
         }
     }
 }
