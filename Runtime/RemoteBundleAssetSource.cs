@@ -14,9 +14,10 @@ namespace PFound.ContentDelivery
     /// <see cref="BundleProvisioner"/>), loads the bundles ref-counted, and pulls the asset out by its
     /// in-bundle name. An address unknown to the catalog returns null so a lower-priority source (e.g.
     /// <see cref="ResourcesAssetSource"/>) can still serve it. A bundle present but missing the asset is
-    /// treated as a miss — the closure is released and not pinned. Main-thread only.
+    /// treated as a miss — the closure is released and not pinned. When no other source has the asset,
+    /// <see cref="AssetManager.LoadFailed"/> and the log say what the bundle lacks. Main-thread only.
     /// </summary>
-    public sealed class RemoteBundleAssetSource : IClosableAssetSource, IBundleMemorySource
+    public sealed class RemoteBundleAssetSource : IClosableAssetSource, IExplainingAssetSource, IBundleMemorySource
     {
         // Spans this source's resolve→closure→bundle-asset-load; the registry's provision/load markers nest beneath.
         private static readonly ProfilerMarker s_loadMarker = new(ProfilerCategory.Loading, "ContentDelivery.LoadAsset");
@@ -52,7 +53,10 @@ namespace PFound.ContentDelivery
             _registry = new LoadedBundleRegistry(_provisioner, _work.Closing);
         }
 
-        public async UniTask<T> LoadAsync<T>(AssetAddress address) where T : Object
+        public UniTask<T> LoadAsync<T>(AssetAddress address) where T : Object =>
+            ((IExplainingAssetSource)this).LoadAsync<T>(address, _ => { });
+
+        async UniTask<T> IExplainingAssetSource.LoadAsync<T>(AssetAddress address, System.Action<System.Exception> missed)
         {
             if (!address.IsValid) return null;
             if (!_catalog.TryResolveAsset(address.Value, out var entry)) return null;
@@ -65,6 +69,7 @@ namespace PFound.ContentDelivery
             try
             {
                 asset = await LoadFromBundle<T>(open.Primary, entry.AssetName);
+                if (asset == null) missed(WhyMissed<T>(open.Primary, entry));
             }
             finally
             {
@@ -109,6 +114,15 @@ namespace PFound.ContentDelivery
             var request = bundle.LoadAssetAsync<T>(assetName);
             await request.ToUniTask();
             return request.asset as T;
+        }
+
+        // The catalog says that it is in this bundle. So the two do not fit together, or somebody asks for the wrong type.
+        private static System.Exception WhyMissed<T>(AssetBundle bundle, CatalogAsset entry) where T : Object
+        {
+            bool isPart = TrySplitSubAsset(entry.AssetName, out string main, out string _);
+            string found = !bundle.Contains(main) ? $"there is no '{main}' in it"
+                : isPart ? $"'{main}' is there, but not this part of it" : "it is there, but of another type";
+            return new ContentDeliveryException($"The bundle '{entry.Bundle}' came, but has no '{entry.AssetName}' as {typeof(T).Name}: {found}.");
         }
 
         // A bundle knows an asset by its main type. Asked for a component of a prefab (Transform, Animator, …) it returns

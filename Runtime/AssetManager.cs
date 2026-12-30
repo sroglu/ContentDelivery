@@ -55,11 +55,11 @@ namespace PFound.ContentDelivery
         public static event System.Action LowMemoryHandled;
 
         /// <summary>
-        /// A load has failed: its address and the reason, which is null when no source has such an asset. Raised once for each
-        /// load, however many wait for it, and before they hear of it. Not raised for a load that was cancelled because its
-        /// source was closed, and not for one that everybody gave back before it had ended. An error in a listener is in the
-        /// log and changes nothing for the others. A listener that asks for the address again at once can make a ring: that load
-        /// can fail at once too.
+        /// A load has failed: its address and the reason, which is null when no source knows the address. There is one when a
+        /// source knows it and does not have the asset, or not as this type. Raised once for each load, however many wait for
+        /// it, and before they hear of it. Not raised for a load that was cancelled because its source was closed, and not for
+        /// one that everybody gave back before it had ended. An error in a listener is in the log and changes nothing for the
+        /// others. A listener that asks for the address again at once can make a ring: that load can fail at once too.
         /// </summary>
         public static event System.Action<AssetAddress, System.Exception> LoadFailed = (_, _) => { };
 
@@ -351,8 +351,10 @@ namespace PFound.ContentDelivery
             bool isLoadingAsOther = s_loadingAs.TryGetValue(op.Address, out var type) && type != typeof(T);
             // A re-load within the grace window revives the entry — cancel any pending deferred unload.
             s_deferredUnloads.Cancel(op.Address);
+            System.Exception miss = null;
             op.Reference = s_assets.Take(
-                op.Address, op.Owner, () => LoadFromSourcesAsync<T>(op.Address), reason => OnLoadFailed<T>(op.Address, reason));
+                op.Address, op.Owner, () => LoadFromSourcesAsync<T>(op.Address, why => miss = why),
+                reason => OnLoadFailed<T>(op.Address, reason ?? miss));
 
             var loaded = await op.Reference.GetAsync();
             if (loaded == null)
@@ -372,7 +374,9 @@ namespace PFound.ContentDelivery
         }
 
         // The one load behind all requests for an address. Null = no source has it: a miss is not kept, so it stays retryable.
-        private static async Task<LoadedAsset> LoadFromSourcesAsync<T>(AssetAddress address) where T : Object
+        // missed is told why a source has nothing though it knows the address, or null when nobody knows it. That is no error
+        // for those who wait: one of them can ask for another type, and that one can be there.
+        private static async Task<LoadedAsset> LoadFromSourcesAsync<T>(AssetAddress address, System.Action<System.Exception> missed) where T : Object
         {
             // Marker spans the async resolve so the Profiler attributes the full time-to-resolve here.
             using var _ = s_resolveMarker.Auto();
@@ -382,13 +386,15 @@ namespace PFound.ContentDelivery
             {
                 await s_change; // the files of the content before have to be closed first
                 var asked = new List<IAssetSource>();
+                var reasons = new List<System.Exception>();
                 // When the content changes meanwhile, another load has begun for all who wait. This one asks nobody any more.
                 while (content == s_contentNumber && TryGetNextSource(asked, out var source))
                 {
                     asked.Add(source);
-                    var asset = await LoadFromAsync<T>(source, address, content);
+                    var asset = await LoadFromAsync<T>(source, address, content, reasons.Add);
                     if (asset != null) return new LoadedAsset(asset, source);
                 }
+                missed(reasons.Count > 0 ? reasons[0] : null); // the source in front is the one that should have had it
                 return null;
             }
             finally
@@ -397,11 +403,14 @@ namespace PFound.ContentDelivery
             }
         }
 
-        private static async UniTask<T> LoadFromAsync<T>(IAssetSource source, AssetAddress address, int content) where T : Object
+        private static async UniTask<T> LoadFromAsync<T>(
+            IAssetSource source, AssetAddress address, int content, System.Action<System.Exception> missed) where T : Object
         {
             try
             {
-                return await source.LoadAsync<T>(address);
+                return source is IExplainingAssetSource explains
+                    ? await explains.LoadAsync<T>(address, missed)
+                    : await source.LoadAsync<T>(address);
             }
             catch (System.OperationCanceledException e) when (content == s_contentNumber && !(source is IClosableAssetSource { IsClosed: true }))
             {

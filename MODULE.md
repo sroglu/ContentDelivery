@@ -149,7 +149,7 @@ void HandleLowMemory();                        // flush non-pinned residency + U
 event Action LowMemoryHandled;
 ```
 `AsyncAssetLoadHandle<T>` exposes `Status`, `IsDone` / `IsTerminal`, `Result`, `UniTask Task`,
-`Release()`, and is directly awaitable — the awaiter returns the asset, `null` on a clean miss, and
+`Release()`, and is directly awaitable — the awaiter returns the asset, `null` when no source has it (why: §7), and
 rethrows the captured exception on a pipeline failure. `Release()` gives back the reference of this one
 request, once, and it may be called before the asset is there. `UnloadAsset` gives back one reference of the owner,
 and nobody knows which of his requests he means. All who ask without a loader are one owner. Use either `Release()`
@@ -233,7 +233,8 @@ static void Enable(Func<string, AssetAddress> resolveAddress = null);  // hook S
 static void Disable();                                                 // default resolver: address == atlas tag
 // On a late-bound atlas request it loads the atlas (Include-in-Build off, packed into a bundle) via AssetManager
 // under the SpriteAtlasBinder.AtlasLoader owner and hands it to the engine callback. When it does not come, the request
-// stays open, and the log says it like for any other load (§7). An atlas that nobody knows is a warning.
+// stays open, and the log says it like for any other load (§7). An atlas that no source has is a warning, also when the
+// log has said already what its bundle lacks.
 ```
 
 **Download policy — `DownloadSchedulerOptions` / `DownloadSpeedMeter`:**
@@ -506,7 +507,8 @@ dependency closure** (`GetBundleClosure`, dependencies-first) via `BundleProvisi
 (download → hash-verify → LZMA-decompress → content-addressed disk cache), loads them ref-counted
 through `LoadedBundleRegistry`, and pulls the asset out by its in-bundle name (including `main[sub]`
 sub-asset selectors for sprite-in-atlas / mesh-in-fbx). An address unknown to the catalog returns
-`null` so the fallback can serve it.
+`null` so the fallback can serve it. So does one whose bundle came without the asset, or with it as another
+type. When no other source has it either, `LoadFailed` and the log say what the bundle lacks (§7).
 
 **All who ask for a thing share it** (`SharedLoads`). That many ask at once is the normal case, not the exception:
 
@@ -567,10 +569,15 @@ AssetManager.LoadFailed += (address, reason) => ...;   // reason is null when no
 ```
 
 - It is raised once for each load, however many wait for it, and before they hear of it. They get what they always get:
-  nothing for an address that nobody knows, else the error.
+  nothing when no source has the asset, else the error.
+- There is a reason too when a source knows the address and does not have the asset: its bundle came without it, or has it
+  as another type. That is a mistake in the content or in the code, and a game that passes over an address that nobody
+  knows must not pass over this one. Those who wait get nothing, and no error. Only `Resources` cannot say that it has the
+  address as another type, so there this looks like an address that nobody knows.
 - It is not raised for a load that was cancelled because its source was closed, for one that everybody gave back before it
-  had ended, and for a request with the wrong type (that is an error in the log, §4). A source that gives up by itself with
-  an `OperationCanceledException`, for example when a time of its own is over, has failed like any other.
+  had ended, and for a request with another type than the one that is loaded already (that is an error in the log, §4). A
+  source that gives up by itself with an `OperationCanceledException`, for example when a time of its own is over, has
+  failed like any other.
 - When a listener throws, that is in the log. The other listeners and those who wait still get the reason of the load.
 - A listener that asks for the same address again at once can make a ring, because that load can fail at once too.
 
@@ -581,6 +588,7 @@ The log is written on the main thread, so it is kept short:
 | A bundle that did not come | The whole story, once: its name, its place on the device, the address on the server, the last error |
 | Each address that needed it | One line: `Load failed for '<address>' as <type>: the bundle '<name>' did not come.` |
 | An address with another error | `Load failed for '<address>' as <type>:` and the error with its stack |
+| An asset that its bundle does not have, or has as another type | One line: `Load failed for '<address>' as <type>:` and `The bundle '<name>' came, but has no '<asset>' as <type>: there is no '<asset>' in it.` |
 | An address that nobody knows | Nothing, only `LoadFailed` tells it |
 | A load that has failed while the content was changed (§8) | A warning with the error and its stack, because `LoadFailed` does not tell it. Nothing when a bundle did not come |
 

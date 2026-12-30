@@ -240,6 +240,39 @@ namespace PFound.ContentDelivery.Tests
             CollectionAssert.IsEmpty(told);
         }
 
+        [UnityTest]
+        public IEnumerator AMissWithAReason_IsToldWhenNobodyElseHasTheAsset() => UniTask.ToCoroutine(async () =>
+        {
+            var behind = Source("a");
+            foreach (var source in new[] { behind, new FakeKnowingSource("the second one"), new FakeKnowingSource("the first one") }) AssetManager.RegisterSource(source);
+            var told = new HeardFailures();
+            Assert.AreSame(behind.Map["a"], await Ask("a"), "those behind are still asked");
+            CollectionAssert.IsEmpty(told);
+
+            LogAssert.Expect(LogType.Error, new Regex("Load failed for 'b' as TestAsset: .*the first one has lost it"));
+            Assert.IsNull(await Ask("b"), "who waits gets nothing, and no error");
+            CollectionAssert.AreEqual(new[] { "b: the first one has lost it" }, told);
+        });
+
+        [UnityTest]
+        public IEnumerator AMissWithAReason_IsForgottenWhenTheContentChanges() => UniTask.ToCoroutine(async () =>
+        {
+            var isClosed = new UniTaskCompletionSource();
+            var old = new FakeClosableSource { Closing = isClosed.Task }; // the change takes its time
+            var gate = new UniTaskCompletionSource();
+            AssetManager.RegisterSource(old);
+            AssetManager.RegisterSource(new FakeKnowingSource("a tool") { Gate = gate.Task }, AssetSourcePlace.Override);
+            var told = new HeardFailures();
+            var waits = Ask("a");
+            var change = AssetManager.ReplaceSourceAsync(old, new FakeAssetSource());
+            AssetManager.UnregisterSource(AssetManager.Sources[0]);
+            gate.TrySetResult(); // it answers now, but its load does not count any more
+            isClosed.TrySetResult();
+            await change;
+            Assert.IsNull(await waits);
+            CollectionAssert.AreEqual(new[] { "a: nobody has it" }, told, "that is what the new load has found");
+        });
+
         // It has a time limit of its own, and what .NET throws then looks like a wish of somebody.
         [UnityTest]
         public IEnumerator ASourceThatGivesUpByItself_HasFailedLikeAnyOther([Values] bool canBeClosed) => UniTask.ToCoroutine(async () =>

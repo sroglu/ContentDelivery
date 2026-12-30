@@ -311,6 +311,47 @@ namespace PFound.ContentDelivery.Tests
             AssertClosed(source, cache, _hash);
         });
 
+        // The bundle comes and opens, but the catalog says something else than what is in it, or somebody asks for the wrong type.
+        [UnityTest]
+        public IEnumerator WhatItsBundleDoesNotHave_IsToldWithBundleAssetAndType() => UniTask.ToCoroutine(async () =>
+        {
+            string cache = FreshCache();
+            var catalog = new Catalog(_catalog.AllBundles, new[]
+            {
+                new CatalogAsset { Address = "house", Bundle = "e2e_ball", AssetName = "house" },
+                new CatalogAsset { Address = "tent", Bundle = "e2e_bundle", AssetName = PrefabAddress },
+                new CatalogAsset { Address = "door", Bundle = "e2e_bundle", AssetName = PrefabAddress + "[door]" },
+            });
+            var source = OpenSource(catalog, new UnityWebRequestTransport(), cache);
+            AssetManager.ResetForTests();
+            AssetManager.RegisterSource(source);
+            var told = new HeardFailures();
+            using var log = new HeardInTheLog();
+
+            Assert.IsNull(await AssetManager.LoadAssetAsync<GameObject>("house"));
+            var wrong = AssetManager.LoadAssetAsync<Material>("tent");
+            var right = AssetManager.LoadAssetAsync<GameObject>("tent"); // waits for the same load
+            Assert.IsNull(await wrong);
+            Assert.IsNotNull(await right, "that it is no Material is no trouble of this one");
+            Assert.IsNull(await AssetManager.LoadAssetAsync<Mesh>("door"));
+
+            var reasons = new[]
+            {
+                "house: The bundle 'e2e_ball' came, but has no 'house' as GameObject: there is no 'house' in it.",
+                "tent: The bundle 'e2e_bundle' came, but has no 'prefab/tent' as Material: it is there, but of another type.",
+                "door: The bundle 'e2e_bundle' came, but has no 'prefab/tent[door]' as Mesh: 'prefab/tent' is there, but not this part of it.",
+            };
+            CollectionAssert.AreEqual(reasons, told);
+            for (int i = 0; i < reasons.Length; i++) StringAssert.EndsWith(reasons[i].Substring(reasons[i].IndexOf(' ')), log.Texts[i], "one line in the log");
+            Assert.AreEqual(3, log.Texts.Count);
+
+            Assert.IsNull(await AssetManager.LoadAssetAsync<GameObject>("house"), "it is looked for again");
+            Assert.AreEqual((4, 3), (told.Count, log.Texts.Count), "and told again, but not so soon in the log");
+            right.Release();
+            AssertClosed(source, cache, _hash, _ballHash);
+            AssetManager.ResetForTests();
+        });
+
         [UnityTest]
         public IEnumerator ADamagedDownload_IsAnErrorWithNameAndFile_AndIsFetchedAgain() => UniTask.ToCoroutine(async () =>
         {

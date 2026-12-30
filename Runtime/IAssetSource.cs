@@ -21,6 +21,16 @@ namespace PFound.ContentDelivery
     }
 
     /// <summary>
+    /// A source that can say why it has nothing for an address that it knows: its bundle came without the asset, or has it as
+    /// another type. The sources behind it are asked all the same.
+    /// </summary>
+    internal interface IExplainingAssetSource : IAssetSource
+    {
+        /// <param name="missed">Is told why, before the load ends with null. Not called for an address that the source does not know.</param>
+        UniTask<T> LoadAsync<T>(AssetAddress address, System.Action<System.Exception> missed) where T : Object;
+    }
+
+    /// <summary>
     /// Loads assets from a <c>Resources</c> folder, treating the address as a Resources path. Demoted to
     /// a local-dev / StreamingAssets fallback behind <see cref="RemoteBundleAssetSource"/>: it has no
     /// per-address resources to free, so <see cref="Release"/> is a no-op (Resources are released in bulk
