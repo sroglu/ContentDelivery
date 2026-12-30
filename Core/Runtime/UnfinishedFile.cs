@@ -18,9 +18,13 @@ namespace PFound.ContentDelivery.Core
         /// <summary>The name of the file while it is written.</summary>
         public static string NameOf(string path) => path + Ending;
 
-        /// <summary>The name of the finished file, whichever of the names the piece has.</summary>
-        public static string WithoutEnding(string file) =>
-            AssetBundleLayout.WithoutEnding(AssetBundleLayout.WithoutEnding(file, TransportFile.Ending), Ending);
+        /// <summary>The name that a piece gets when it is finished. A file that is no piece has it already.</summary>
+        public static string FinishedNameOf(string file)
+        {
+            foreach (string ending in s_endings)
+                if (file.EndsWith(ending, StringComparison.Ordinal)) return file.Substring(0, file.Length - ending.Length);
+            return file;
+        }
 
         /// <summary>
         /// Gives the finished file its name, in place of an older one. Its bytes go to the storage before that: when the

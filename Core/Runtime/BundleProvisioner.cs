@@ -334,7 +334,7 @@ namespace PFound.ContentDelivery.Core
             string path = GetCachePath(bundle);
             (bool, string) end = default;
             await InTurnAsync(path, isDownload: false, s_nobody,
-                _ => LongWork.RunBesideCaller(() => end = DeleteWhenDamaged(path), CancellationToken.None), CancellationToken.None);
+                _ => BesideCaller.RunAsync(() => end = DeleteWhenDamaged(path), CancellationToken.None), CancellationToken.None);
             return end;
         }
 
@@ -346,7 +346,7 @@ namespace PFound.ContentDelivery.Core
                                "Or the app itself is damaged: " + WhatToDo);
 
             (bool IsDamaged, bool Retryable, string Finding) file = default;
-            await LongWork.RunBesideCaller(() => file = Look(path, hash), CancellationToken.None);
+            await BesideCaller.RunAsync(() => file = Look(path, hash), CancellationToken.None);
             return file.IsDamaged
                 ? (false, "It lies inside of the app. " + file.Finding + ". The app itself is damaged: " + WhatToDo)
                 : (file.Retryable, "It lies inside of the app. " + file.Finding);
@@ -397,7 +397,7 @@ namespace PFound.ContentDelivery.Core
             await _storeGate.WaitAsync(cancellationToken);
             try
             {
-                await LongWork.RunBesideCaller(work, cancellationToken);
+                await BesideCaller.RunAsync(work, cancellationToken);
             }
             finally
             {

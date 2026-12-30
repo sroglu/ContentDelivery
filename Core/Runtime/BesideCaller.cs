@@ -5,12 +5,12 @@ using System.Threading.Tasks;
 namespace PFound.ContentDelivery.Core
 {
     /// <summary>
-    /// Hashing, unpacking and writing a large bundle takes longer than a frame, and the thread of the caller may be the one
-    /// that draws.
+    /// Work that takes longer than a frame, like the hashes of large files. The thread of the caller may be the one that draws,
+    /// so it is done on another one.
     /// </summary>
-    internal static class LongWork
+    internal static class BesideCaller
     {
-        public static Task RunBesideCaller(Action work, CancellationToken cancellationToken)
+        public static Task RunAsync(Action work, CancellationToken cancellationToken)
         {
 #if UNITY_WEBGL && !UNITY_EDITOR
             work(); // a browser has no other thread, a Task.Run would never end there

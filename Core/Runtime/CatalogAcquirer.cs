@@ -86,9 +86,9 @@ namespace PFound.ContentDelivery.Core
                 return Instead(remote.IsOffline ? NoServer : pointer.Error);
 
             // The server can name a catalog that is older than the app: it was set back, or nobody has published since. The
-            // content of the app is made for the app, so it wins.
-            // The error of the pointer is told with every later problem: it is the reason why the name of the config was tried.
-            if (embedded != null && CatalogNameVersion.Parse(embeddedFileName).IsNewerThan(CatalogNameVersion.Parse(required)))
+            // content of the app is made for the app, so it wins. The error of the pointer is told with every later problem: it
+            // is the reason why the name of the config was tried.
+            if (embedded != null && CatalogNameVersion.Parse(required).IsOlderThan(CatalogNameVersion.Parse(embeddedFileName)))
                 return Instead(Both(pointer.Error, "'" + required + "' is older than the app"));
 
             string trouble = null; // with the copy in the cache

@@ -36,6 +36,6 @@ namespace PFound.ContentDelivery.Core
 
         /// <summary>For a transport that has the whole file in memory.</summary>
         public static Task WriteAsync(string destinationPath, byte[] bytes) => WriteAsync(destinationPath, path =>
-            LongWork.RunBesideCaller(() => File.WriteAllBytes(path, bytes), CancellationToken.None));
+            BesideCaller.RunAsync(() => File.WriteAllBytes(path, bytes), CancellationToken.None));
     }
 }

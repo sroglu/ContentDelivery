@@ -109,6 +109,7 @@ namespace PFound.ContentDelivery.Core.Tests
                 Run("A downloaded catalog gives its bundles file names and never a path", () => CatalogCodec_NamesNoPath());
                 Run("A catalog name says its version, whatever its game and its hash look like", () => CatalogName_SaysItsVersion());
                 Run("A catalog is newer by the version of the app first, then by its number", () => CatalogName_Order());
+                Run("Each name of an unfinished file leads to the name of the finished one", () => UnfinishedFile_Names());
                 Run("A pointer names a file in its folder and never a path", () => Pointer_NamesNoPath());
                 Run("Newest catalog is downloaded, then opened from the cache", () => Acquire_DownloadsThenOpensCached(temp));
                 Run("Newest catalog is the one inside of the app: nothing is downloaded", () => Acquire_EmbeddedIsNewest(temp));
@@ -2349,11 +2350,22 @@ namespace PFound.ContentDelivery.Core.Tests
                 for (int k = 0; k < ascending.Length; k++)
                 {
                     AssertEqual(Math.Sign(i.CompareTo(k)), Math.Sign(ascending[i].CompareTo(ascending[k])), ascending[i] + " against " + ascending[k]);
-                    AssertEqual(i > k, ascending[i].IsNewerThan(ascending[k]), ascending[i] + " is newer than " + ascending[k]);
+                    AssertEqual(i < k, ascending[i].IsOlderThan(ascending[k]), ascending[i] + " older than " + ascending[k]);
                 }
 
-            foreach (var version in ascending)
-                Assert(!version.IsNewerThan(CatalogNameVersion.None) && !CatalogNameVersion.None.IsNewerThan(version), "without a version nobody knows which is newer: " + version);
+            foreach (CatalogNameVersion version in ascending)
+                Assert(!version.IsOlderThan(CatalogNameVersion.None) && !CatalogNameVersion.None.IsOlderThan(version), "nobody knows how old a name without a version is");
+        }
+
+        private static void UnfinishedFile_Names()
+        {
+            foreach (string file in new[] { "00112233445566ff", NewerName })
+            {
+                // Ours, the one that a transport makes of it, and the one of earlier versions.
+                foreach (string piece in new[] { UnfinishedFile.NameOf(file), UnfinishedFile.NameOf(file) + ".tmp", file + ".tmp" })
+                    AssertEqual(file, UnfinishedFile.FinishedNameOf(piece), "what becomes of " + piece);
+                AssertEqual(file, UnfinishedFile.FinishedNameOf(file), "a finished file has its name");
+            }
         }
 
         private static void Pointer_NamesNoPath()

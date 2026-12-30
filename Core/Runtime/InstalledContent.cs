@@ -180,7 +180,7 @@ namespace PFound.ContentDelivery.Core
 
             // A content that is older than the app stands for the one inside: nobody has published since the app was built, or the
             // owner has gone back to that time.
-            bool isOlder = CatalogNameVersion.Parse(_note.CatalogInTheApp).IsNewerThan(named);
+            bool isOlder = named.IsOlderThan(CatalogNameVersion.Parse(_note.CatalogInTheApp));
             bool hasGoneBack = isInTheApp || isOlder ? ForgetAll() : ForgetWhatCameAfter(catalog, named);
 
             bool isHere = isInTheApp || isOlder || _files.IsComplete(_note.Find(catalog));
@@ -208,7 +208,7 @@ namespace PFound.ContentDelivery.Core
         private bool ForgetAll() => Drop(ref _note.Good) | Drop(ref _note.Trial) | Drop(ref _note.Next);
 
         private static bool DropNewer(ref NotedContent content, CatalogNameVersion than) =>
-            CatalogNameVersion.Parse(content.Catalog).IsNewerThan(than) && Drop(ref content);
+            than.IsOlderThan(CatalogNameVersion.Parse(content.Catalog)) && Drop(ref content);
 
         private static bool Drop(ref NotedContent content)
         {
@@ -497,7 +497,7 @@ namespace PFound.ContentDelivery.Core
             var files = new HashSet<string>(_folder.Files(), StringComparer.Ordinal);
             foreach (string file in files)
             {
-                string name = UnfinishedFile.WithoutEnding(file);
+                string name = UnfinishedFile.FinishedNameOf(file);
                 bool isOurs = AssetBundleLayout.IsCatalog(name) || (areBundlesKnown && IsBundle(name));
                 // An unfinished file may be written just now. It is a leftover when the whole one is here already, but a catalog
                 // can be loaded once more.
@@ -535,7 +535,7 @@ namespace PFound.ContentDelivery.Core
         /// Whether <see cref="KeepOnly"/> takes a file with this name for a catalog. With another name it would never be deleted,
         /// or while it is in use, as something unfinished.
         /// </summary>
-        public static bool IsKnownAsCatalog(string file) => AssetBundleLayout.IsCatalog(file) && UnfinishedFile.WithoutEnding(file) == file;
+        public static bool IsKnownAsCatalog(string file) => AssetBundleLayout.IsCatalog(file) && UnfinishedFile.FinishedNameOf(file) == file;
 
         // It is named by its hash.
         private static bool IsBundle(string name)

@@ -124,10 +124,6 @@ namespace PFound.ContentDelivery.Core
         /// </summary>
         public static bool IsCatalog(string fileName) => fileName.StartsWith("catalog", StringComparison.OrdinalIgnoreCase);
 
-        /// <summary>The name without this ending, or as it is when it has another one.</summary>
-        internal static string WithoutEnding(string fileName, string ending) =>
-            fileName.EndsWith(ending, StringComparison.Ordinal) ? fileName.Substring(0, fileName.Length - ending.Length) : fileName;
-
         private static string LeafName(string path)
         {
             int slash = path.LastIndexOfAny(s_separators);
