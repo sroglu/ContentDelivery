@@ -6,11 +6,11 @@ using System.Linq;
 using System.Text.RegularExpressions;
 using Cysharp.Threading.Tasks;
 using NUnit.Framework;
-using UnityEditor;
 using UnityEngine;
 using UnityEngine.TestTools;
 using PFound.ContentDelivery.Core;
 using PFound.ContentDelivery.Editor;
+using static PFound.ContentDelivery.Tests.TestTools;
 
 namespace PFound.ContentDelivery.Tests
 {
@@ -23,33 +23,14 @@ namespace PFound.ContentDelivery.Tests
         [OneTimeSetUp]
         public void MakeFiles()
         {
-            MakeShader("Painted");
-            foreach (string name in new[] { "bark", "sail", "roof" })
-            {
-                MakePicture(name);
-                MakeMaterial(name, Load<Shader>("Painted.shader"), Load<Texture2D>(name + ".png"));
-            }
+            MakePainted("bark", "sail", "roof");
             MakePrefab("tree", "bark");
             MakePrefab("boat", "sail");
             MakePrefab("hut", "roof");
         }
 
-        [TearDown]
-        public void ForgetTheApp()
-        {
-            // The start of an app registers its source and the hook for atlases, and both would stay for the other tests.
-            AssetManager.ResetForTests();
-            SpriteAtlasBinder.Disable();
-        }
-
         private static string[] NamesIn(string folder) =>
             Directory.GetFileSystemEntries(folder, "*", SearchOption.AllDirectories).Select(Path.GetFileName).OrderBy(n => n, StringComparer.Ordinal).ToArray();
-
-        private static string PictureOf(GameObject prefab)
-        {
-            var material = prefab.GetComponent<MeshRenderer>().sharedMaterial;
-            return $"{material.mainTexture.name}*{material.mainTextureScale.x}";
-        }
 
         [Test]
         public void ABuild_WritesNothingIntoTheProject_AndSaysHowLargeAndHowGenuineItIs()
@@ -83,8 +64,8 @@ namespace PFound.ContentDelivery.Tests
 
             var preload = await source.PreloadAsync(AssetPhase.Deferred);
             Assert.AreEqual(0, preload.Succeeded + preload.Failed, "there is nothing to load before");
-            Assert.AreEqual("bark*1", PictureOf(await source.LoadAsync<GameObject>("tree")));
-            Assert.AreEqual("sail*1", PictureOf(await source.LoadAsync<GameObject>("boat")));
+            Assert.AreEqual("bark*1", PaintOf(await source.LoadAsync<GameObject>("tree")));
+            Assert.AreEqual("sail*1", PaintOf(await source.LoadAsync<GameObject>("boat")));
 
             var open = source.SnapshotBundleRows();
             Assert.AreEqual("forest, seaside, shared_local", string.Join(", ", open.Select(row => row.Name).OrderBy(name => name)));
@@ -105,17 +86,10 @@ namespace PFound.ContentDelivery.Tests
             var source = App(report, app, cache: downloads);
 
             using var log = new HeardInTheLog(); // Unity writes a line of its own, a moment before ours or after it
-            try
-            {
-                await source.LoadAsync<GameObject>("tree");
-                Assert.Fail("it did not fail");
-            }
-            catch (ContentDeliveryException error)
-            {
-                StringAssert.Contains($"'forest' at '{file}'", error.Message);
-                StringAssert.Contains("The app itself is damaged", error.Message);
-                Assert.IsFalse(error.Retryable, "the next request finds the same file");
-            }
+            var error = (ContentDeliveryException)await ErrorOf(source.LoadAsync<GameObject>("tree"));
+            StringAssert.Contains($"'forest' at '{file}'", error.Message);
+            StringAssert.Contains("The app itself is damaged", error.Message);
+            Assert.IsFalse(error.Retryable, "the next request finds the same file");
             Assert.AreEqual(isThere, File.Exists(file), "it stays");
             Assert.IsFalse(Directory.Exists(downloads), "and nothing is written");
             string word = $"[ContentDelivery] The bundle 'forest' did not come. Its place on this device is '{file}'.";
@@ -130,9 +104,9 @@ namespace PFound.ContentDelivery.Tests
             LogAssert.ignoreFailingMessages = true; // Unity says why in the log, and this is about our own error
             var yesterday = Build(BundleCompression.None, LocalGroup("forest", "tree.prefab"));
             var app = Installed(yesterday);
-            Repaint("bark", 2);
+            Repaint(2, "bark");
             var today = Build(BundleCompression.None, LocalGroup("forest", "tree.prefab"));
-            Repaint("bark", 1);
+            Repaint(1, "bark");
             string downloads = Path.Combine(Root, "downloads_beside_an_open_bundle");
             var source = App(yesterday, app, cache: downloads);
 
@@ -149,13 +123,11 @@ namespace PFound.ContentDelivery.Tests
             async UniTask AssertRefusedUntil(GameObject open, Action close)
             {
                 Assert.IsTrue(open);
-                string refusal = null;
-                try { await source.LoadAsync<GameObject>("tree"); }
-                catch (ContentDeliveryException error) { refusal = error.Message; }
+                var refusal = await ErrorOf(source.LoadAsync<GameObject>("tree"));
                 close();
-                StringAssert.Contains("lies inside of the app. The file has the right bytes", refusal);
-                StringAssert.DoesNotContain("damaged", refusal);
-                Assert.AreEqual("bark*1", PictureOf(await source.LoadAsync<GameObject>("tree")));
+                StringAssert.Contains("lies inside of the app. The file has the right bytes", refusal.Message);
+                StringAssert.DoesNotContain("damaged", refusal.Message);
+                Assert.AreEqual("bark*1", PaintOf(await source.LoadAsync<GameObject>("tree")));
                 source.Release("tree");
             }
         });
@@ -182,17 +154,11 @@ namespace PFound.ContentDelivery.Tests
             {
                 string yesterday = Release("yesterday", "tree", "boat");
                 string[] before = NamesIn(server);
-                Repaint("bark", 2);
+                Repaint(2, "bark");
                 string today = Release("today", "tree", "boat", "hut");
-                Repaint("bark", 1);
+                Repaint(1, "bark");
                 return (origin, yesterday, today, NamesIn(server).Except(before).ToArray());
             }
-        }
-
-        private static void Repaint(string material, int scale)
-        {
-            Load<Material>(material + ".mat").mainTextureScale = new Vector2(scale, scale);
-            AssetDatabase.SaveAssets();
         }
 
         private static RemoteContentConfig ServerAt(string origin, string catalog = null) =>
@@ -219,7 +185,7 @@ namespace PFound.ContentDelivery.Tests
             Assert.IsTrue((await ContentCatalogService.Current.DownloadCatalogContentAsync(remote)).Skipped, "nothing is missing");
             foreach (var (address, picture) in s_today)
             {
-                Assert.AreEqual(picture, PictureOf(ContentCatalogService.Current.LoadAsset<GameObject>(address)));
+                Assert.AreEqual(picture, PaintOf(ContentCatalogService.Current.LoadAsset<GameObject>(address)));
                 ContentCatalogService.Current.Unload(address);
             }
 
@@ -257,7 +223,7 @@ namespace PFound.ContentDelivery.Tests
             Assert.IsTrue(SpriteAtlasBinder.IsEnabled, "Unity asks for an atlas when a picture needs it");
             foreach (var (address, picture) in s_today)
             {
-                Assert.AreEqual(picture, PictureOf(await source.LoadAsync<GameObject>(address)));
+                Assert.AreEqual(picture, PaintOf(await source.LoadAsync<GameObject>(address)));
                 source.Release(address);
             }
         }
@@ -270,13 +236,13 @@ namespace PFound.ContentDelivery.Tests
             string downloads = Path.Combine(Root, "downloads_of_the_service");
             var service = ContentCatalogService.Initialize(
                 "small", app.Catalog, new ContentServiceOptions { PlatformFolder = app.Folder, CacheDirectory = downloads });
-            Assert.AreEqual("bark*1", PictureOf(service.LoadAsset<GameObject>("tree")));
+            Assert.AreEqual("bark*1", PaintOf(service.LoadAsset<GameObject>("tree")));
             service.Unload("tree");
 
             var seaside = report.Bundles.Single(b => b.Name == "seaside");
             Directory.CreateDirectory(downloads);
             File.Copy(Path.Combine(report.PublishDirectory, seaside.Hash), Path.Combine(downloads, seaside.Hash));
-            Assert.AreEqual("sail*1", PictureOf(service.LoadAsset<GameObject>("boat")));
+            Assert.AreEqual("sail*1", PaintOf(service.LoadAsset<GameObject>("boat")));
             service.Unload("boat");
         }
     }

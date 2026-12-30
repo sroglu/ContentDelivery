@@ -42,7 +42,7 @@ namespace PFound.ContentDelivery.Editor
         {
             // Sub-asset addresses ("main[sub]") pick the representation named `sub` from the asset file,
             // mirroring how the bundle path resolves them (same TrySplitSubAsset selector).
-            if (RemoteBundleAssetSource.TrySplitSubAsset(address, out _, out var sub))
+            if (ContentCatalogIndex.TrySplitSubAsset(address, out _, out var sub))
             {
                 foreach (var representation in AssetDatabase.LoadAllAssetRepresentationsAtPath(path))
                     if (representation is T typed && representation.name == sub)

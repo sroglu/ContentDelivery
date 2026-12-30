@@ -26,7 +26,7 @@ namespace PFound.ContentDelivery
         internal static event System.Action<bool> Paused = _ => { };
 
         /// <summary>Whether the host is currently installed.</summary>
-        public static bool IsInstalled => s_instance != null;
+        public static bool IsInstalled { get; private set; }
 
         /// <summary>
         /// Ensures the singleton host exists (creating a hidden <c>DontDestroyOnLoad</c> GameObject on first call).
@@ -34,18 +34,19 @@ namespace PFound.ContentDelivery
         /// </summary>
         public static void Install()
         {
-            if (s_instance != null || !Application.isPlaying) return;
+            if (IsInstalled || !Application.isPlaying) return;
             var go = new GameObject("PFound.ContentDeliveryRuntime") { hideFlags = HideFlags.HideAndDontSave };
             DontDestroyOnLoad(go);
             s_instance = go.AddComponent<ContentDeliveryRuntime>();
+            IsInstalled = true;
         }
 
         /// <summary>Removes the host (used on teardown / tests).</summary>
         public static void Uninstall()
         {
-            if (s_instance == null) return;
+            if (!IsInstalled) return;
+            IsInstalled = false;
             var go = s_instance.gameObject;
-            s_instance = null;
             if (Application.isPlaying) Destroy(go); else DestroyImmediate(go);
         }
 
@@ -61,7 +62,7 @@ namespace PFound.ContentDelivery
 
         private void OnDestroy()
         {
-            if (s_instance == this) s_instance = null;
+            if (s_instance == this) IsInstalled = false;
         }
 
         private void Update()

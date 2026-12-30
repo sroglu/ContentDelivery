@@ -49,6 +49,7 @@ namespace PFound.ContentDelivery
     {
         /// <summary>The active instance; set by <see cref="Initialize"/>. Loading before init throws (fail-fast).</summary>
         public static ContentCatalogService Current { get; private set; }
+        private static bool s_isInitialized;
 
         private readonly ContentCatalogIndex _index;
         private readonly SyncBundleRegistry _registry;
@@ -98,11 +99,11 @@ namespace PFound.ContentDelivery
             if (catalog == null) throw new ArgumentNullException(nameof(catalog));
             if (options == null) throw new ArgumentNullException(nameof(options));
 
-            Current?.Teardown();
-            var next = new ContentCatalogService(
+            if (s_isInitialized) Current.Teardown();
+            Current = new ContentCatalogService(
                 catalogFileNameWithoutExtension, catalog, RemoteCatalogResolver.Normalize(options), places);
-            Current = next;
-            return next;
+            s_isInitialized = true;
+            return Current;
         }
 
         private void Teardown()
@@ -117,7 +118,8 @@ namespace PFound.ContentDelivery
         /// <summary>
         /// Loads <paramref name="address"/> and its dependencies synchronously, taking <paramref name="count"/>
         /// references. Resolves an alias/sub-asset (sprite-in-atlas) to its main asset + cached sub-name. Returns
-        /// null on a clean miss (unknown address, or the asset is absent from its bundle). Blocks the main thread.
+        /// null for an address that the catalog does not know, and when its bundle does not have the asset, or not as this type:
+        /// then the log says what the bundle lacks. Blocks the main thread.
         /// </summary>
         public T LoadAsset<T>(AssetAddress address, int count = 1) where T : UnityEngine.Object
         {
@@ -133,6 +135,9 @@ namespace PFound.ContentDelivery
 
             if (asset == null)
             {
+                _index.Catalog.TryResolveAsset(address.Value, out var entry);
+                Debug.LogError($"[ContentDelivery] Load failed for '{address.Value}' as {typeof(T).Name}: " +
+                    RemoteBundleAssetSource.WhyMissed<T>(primary, entry).Message);
                 _registry.ReleaseClosure(closure, count); // don't pin a closure for a load that yielded nothing
                 return null;
             }

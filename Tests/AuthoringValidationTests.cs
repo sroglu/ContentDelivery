@@ -7,6 +7,7 @@ using UnityEditor;
 using UnityEngine;
 using PFound.ContentDelivery.Core;
 using PFound.ContentDelivery.Editor;
+using static PFound.ContentDelivery.Tests.TestTools;
 using Object = UnityEngine.Object;
 
 namespace PFound.ContentDelivery.Tests
@@ -26,7 +27,7 @@ namespace PFound.ContentDelivery.Tests
         [SetUp]
         public void SetUp()
         {
-            _folder = Path.Combine(Application.temporaryCachePath, "pf_cd_validation_" + Guid.NewGuid().ToString("N"));
+            _folder = NewPlace("validation");
             Directory.CreateDirectory(_folder);
         }
 
@@ -133,6 +134,21 @@ namespace PFound.ContentDelivery.Tests
             var manifest = Make<ContentBuildManifest>();
             manifest.Config = config;
             StringAssert.Contains("Embedded catalog not found for platform 'StandaloneWindows64'", Join(manifest.Validate(), MessageType.Error));
+        }
+
+        [Test]
+        public void CatalogOfTheOtherMode_IsAWarningOfTheManifest()
+        {
+            File.WriteAllText(Path.Combine(_folder, Pointer), CatalogName); // it says "dev"
+            File.WriteAllBytes(Path.Combine(_folder, CatalogName), SomeCatalog());
+            var manifest = Make<ContentBuildManifest>();
+            manifest.Config = Make<CatalogEditorConfig>();
+            string Warnings() => Join(manifest.CompareWithLastBuild(new List<AssetGroup>(), "Android", _folder), MessageType.Warning);
+
+            manifest.Config.Mode = BuildMode.Development;
+            Assert.AreEqual("", Warnings());
+            manifest.Config.Mode = BuildMode.Production;
+            StringAssert.Contains("Last embedded build was 'dev' but Config.Mode is now 'prod'", Warnings());
         }
 
         private CatalogEditorConfig ConfigAfterBuild(int number)

@@ -93,7 +93,7 @@ All shipped assemblies are `autoReferenced: false` — a consumer references the
 - `ContentUpdate` (+ `ContentUpdateOptions`, `UpdateResult`, `UpdateOutcome`, `DeviceConnection`) — brings what the server names within two time limits. Whatever goes wrong becomes the outcome.
 - `Catalog` — in-memory address→asset→bundle graph; `TryResolveAsset`, `GetBundleClosure`, `GetPackClosure`, `AssetsUpToPhase`, `AssetsInPhase`, `PhasesUpTo`, `AssetsWithLabel`. Carries build metadata: `ContentHash` (content-integrity id, formerly `Version`), `AppVersion`, `BuildNumber`, `Platform`, `Mode` — mirrored by the catalog file-name tokens, both filled from one config source. `ComputeContentHash` makes the `ContentHash`, for the build and for the check of a download.
 - `CatalogBundle` / `CatalogAsset` / `CatalogPack` / `BundleCompression` — catalog records. `CatalogBundle.SizeBytes` = what a download of the bundle brings, 0 = not known (earlier builds do not say it).
-- `BundlePlaces` (`BundlePlace`) — where a bundle is: in the app, among the downloads, or missing (§2). Everybody who needs a bundle asks it.
+- `BundlePlaces` (`BundlePlace`) — where a bundle is: in the app, among the downloads, or missing (§2). Everybody who needs a bundle asks it. `MissingOf` = which of many have to be downloaded, each once.
 - `BundleProvisioner` — gives the file of a bundle. One that is in no place yet is fetched: download → hash-verify → (LZMA-)decompress → downloads folder (1×). A bundle that is stored as it is goes straight into a file and is checked there. A file has its name only when it is whole and checked (§6). One download at a time for each bundle; `DeleteDamagedAsync` for a download that does not open.
 - `SharedLoads<TKey, TOwner, T>` — things that many ask for and that are loaded once: one load, a reference for each request, one release. `AssetManager` keeps the assets in it and `LoadedBundleRegistry` the open bundles (§4). `SetAside` is for a change of the content: who holds a thing keeps it, and the next request loads anew.
 - `ClosableWork` — the work that runs on something that can be closed: asks it to stop, lets nothing new begin, waits for the last of it.
@@ -103,6 +103,8 @@ All shipped assemblies are `autoReferenced: false` — a consumer references the
 - `DeferredUnloadQueue<TKey>` — frame-delayed release queue (grace window before unload; `Enqueue` / `Cancel` / `Pump` / `Flush`); backs `AssetManager.DeferredUnloadFrames`.
 - `CatalogContentDownloader` (`CatalogContentResult`) — downloads every missing bundle of the active catalog.
 - `IDownloadTransport` — the thin HTTP fetch boundary; `IDownloadProgressTransport` also tells how many bytes have arrived while a download runs. `ContentDeliveryException` (`Retryable`) + typed subclasses.
+- `TransportFile` — writes the file of a transport under another name until all of it is there. A transport of your own calls it too, so that it leaves no half file.
+- `FileTrouble` — says what the disk has refused where the app goes on all the same, once for each file. The Unity layer writes it into the log. `TellTo` gives it another log.
 - `IDiskSpace` — how much room is free: `DriveDiskSpace` asks .NET (a computer), `DeviceDiskSpace` of the Unity layer asks the device. `DiskFull` — the one definition of the error of a full disk.
 - `RemoteContentConfig` — (origin, platform folder, catalog file name) coordinates; `IsOffline`, `IsUsable`, URL resolvers.
 - `ContentEnvironments` — dev/staging/prod → CDN origin selection.
@@ -198,7 +200,7 @@ static ContentCatalogService Initialize(string catalogFileNameNoExt, Catalog, Co
 // without places the catalog has to be the one inside of the app
 static UniTask<CatalogLoadResult> AcquireCatalogAsync(RemoteContentConfig, ContentServiceOptions, CancellationToken); // fail-soft (routes through RemoteCatalogResolver)
 UniTask<CatalogContentResult>     DownloadCatalogContentAsync(RemoteContentConfig, IProgress<SchedulerProgress>, CancellationToken);
-T          LoadAsset<T>(AssetAddress, int count = 1) where T : Object;   // blocks; null on a clean miss
+T          LoadAsset<T>(AssetAddress, int count = 1) where T : Object;   // blocks; null when there is no such asset, and the log says what a bundle lacks
 void       Unload(AssetAddress);
 GameObject Instantiate(AssetAddress[, Transform parent | Vector3, Quaternion, Transform]);
 T          Instantiate<T>(AssetAddress) where T : Component;
@@ -208,7 +210,7 @@ Catalog Catalog { get; }   string CatalogFileName { get; }
 
 **Bootstrap — `ContentDeliveryBootstrap` (static):**
 ```csharp
-static IDownloadTransport DefaultTransport { get; set; }   // lazily UnityWebRequestTransport
+static IDownloadTransport DefaultTransport { get; set; }   // UnityWebRequestTransport, also after null was set
 static UniTask<RemoteBundleAssetSource> InitializeAsync(
     string remoteBaseUrl, string catalogUrl = null, string cacheDirectory = null,
     IDownloadTransport transport = null, IContentHasher hasher = null);
@@ -728,6 +730,7 @@ A download has its name only when all of it is there and its hash is right. Unti
 | The device gets full in the middle | The unfinished file is deleted. The same error, without further attempts |
 | Some bundles of a run fail | The others come. The result names the failed ones with their last error, `PreloadAsync` also in the log (§7) |
 | The caller cancels | `OperationCanceledException`, as soon as all downloads of the run have stopped. Nothing unfinished stays |
+| The device refuses to delete a file that nobody needs, or to read or write the note about its contents | The app goes on without it. One warning with the path and the reason, once for each file while the app runs (`FileTrouble`). A damaged bundle that stays is not used: its content does not count as complete |
 
 Whether there is room is only known beforehand when the catalog knows the sizes and the device says how much is
 free. Otherwise the download begins, and a full device is noticed in the middle. Of an LZMA bundle the catalog knows the
@@ -768,7 +771,7 @@ The log is written on the main thread, so it is kept short:
 | An address with another error | `Load failed for '<address>' as <type>:` and the error with its stack |
 | An asset that its bundle does not have, or has as another type | One line: `Load failed for '<address>' as <type>:` and `The bundle '<name>' came, but has no '<asset>' as <type>: there is no '<asset>' in it.` |
 | An address that nobody knows | Nothing, only `LoadFailed` tells it |
-| A load that has failed while the content was changed (§8) | A warning with the error and its stack, because `LoadFailed` does not tell it. Nothing when a bundle did not come |
+| A load that has failed while the content was changed (§8) | A warning with the error and its stack, because `LoadFailed` does not tell it. Nothing when a bundle did not come: it has told that itself, or it is one of the old content that nobody needs any more |
 
 A game can ask again in every frame. So the same bundle or address is told again after 1 second, then after 2, 4, 8 and
 so on, later once a minute, and the line counts what was left out: `(+57 since this was last said)`. When it has worked
@@ -848,6 +851,8 @@ ContentDelivery/
 │  │  ├─ BundlePlaces.cs             # where a bundle is: in the app, among the downloads, missing
 │  │  ├─ BundleProvisioner.cs        # the file of a bundle; a missing one: download → verify → decompress
 │  │  ├─ UnfinishedFile.cs           # the other name of a file that is not whole and checked yet
+│  │  ├─ TransportFile.cs            # the same for a file that a transport writes
+│  │  ├─ FileTrouble.cs              # what the disk has refused, told once for each file
 │  │  ├─ DiskSpace.cs                # how much room is free (IDiskSpace), the error of a full disk (DiskFull)
 │  │  ├─ DownloadScheduler.cs        # concurrent provisioning + split retry (network/integrity) + stall watchdog
 │  │  ├─ DownloadSpeedMeter.cs       # Good/Bad throughput classification + transition events
@@ -875,6 +880,7 @@ ContentDelivery/
 │  ├─ IClosableAssetSource.cs        # a source that keeps files open and can be closed for good
 │  ├─ RemoteBundleAssetSource.cs · LoadedBundleRegistry.cs · IBundleMemorySource.cs
 │  ├─ FailureLog.cs                  # writes what has failed, ever more seldom when it is always the same
+│  ├─ FileTroubleLog.cs              # writes the FileTrouble of the core into the log
 │  ├─ ContentSceneLoader.cs          # scene-from-bundle load (SceneBundleTicket, LoadedContentScene)
 │  ├─ SpriteAtlasBinder.cs           # late-bind bundle-packed SpriteAtlases (atlasRequested)
 │  ├─ ContentDeliveryRuntime.cs      # host object: deferred-unload pump, Application.lowMemory, into the background
@@ -905,8 +911,8 @@ ContentDelivery/
 
 ## Conditional Compilation
 
-The default download transport is `UnityWebRequestTransport` (dependency-free) — lazily assigned to
-`ContentDeliveryBootstrap.DefaultTransport` the first time it is read.
+The default download transport is `UnityWebRequestTransport` (dependency-free): `ContentDeliveryBootstrap.DefaultTransport`
+is one from the start.
 
 Adding **`PFOUND_BESTHTTP`** to the project's Scripting Define Symbols compiles the
 `PFound.ContentDelivery.BestHttp` assembly (define-constrained). Its `BestHttpDefaultTransport` runs a
@@ -972,4 +978,8 @@ content. `ContentSessionTests` runs whole starts against such a server: no news,
 does not work, going back, an update of the app. Two of them press Play. The rules behind them have their tests in the core
 (`InstalledContentTests`, `ContentUpdateTests`), also with thousands of random lives of a device. `ContentChangeTests` builds
 two contents with the same names, one with red pictures and one with blue ones, and
-changes from one to the other. `MissingBundleTests` counts what is in the log.
+changes from one to the other. `MissingBundleTests` counts what is in the log. `ContentDeliveryRuntimeTests` goes into play
+mode, because the host that it is about is only there while a game plays.
+
+What a test starts, its `TearDown` ends, also when the test fails in the middle: `TestTools.ForgetTheApp()` for everything that
+the start of an app has registered. The classes that stand on `SmallContent` have that already.

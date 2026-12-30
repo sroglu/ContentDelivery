@@ -1,4 +1,3 @@
-using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.IO;
@@ -10,6 +9,7 @@ using NUnit.Framework;
 using UnityEngine;
 using UnityEngine.TestTools;
 using PFound.ContentDelivery.Core;
+using static PFound.ContentDelivery.Tests.TestTools;
 
 namespace PFound.ContentDelivery.Tests
 {
@@ -24,16 +24,14 @@ namespace PFound.ContentDelivery.Tests
         [SetUp]
         public void SetUp()
         {
-            _root = Path.Combine(Application.temporaryCachePath, "pf_cd_folder_" + Guid.NewGuid().ToString("N"));
+            _root = NewPlace("folder");
             _cache = Path.Combine(_root, "cache");
         }
 
         [TearDown]
         public void TearDown()
         {
-            // The start of an app registers its source and the hook for atlases, and both would stay for the other tests.
-            AssetManager.ResetForTests();
-            SpriteAtlasBinder.Disable();
+            ForgetTheApp();
             if (Directory.Exists(_root)) Directory.Delete(_root, true);
         }
 
@@ -95,6 +93,8 @@ namespace PFound.ContentDelivery.Tests
                 new RemoteContentConfig("https://nobody.invalid", "Android", catalogFileName: null),
                 new ContentServiceOptions { PlatformFolder = inside, CacheDirectory = _cache, Transport = server });
             Assert.IsTrue(start.Success, start.Error);
+            CollectionAssert.Contains(AssetManager.Sources, start.Source, "the app loads from it");
+            Assert.IsTrue(SpriteAtlasBinder.IsEnabled, "and Unity gets the atlases out of it");
             server.Asked.Clear(); // the pointer, which is not there
             await start.Source.PreloadPhasesSequentialAsync(AssetPhase.Essential);
 

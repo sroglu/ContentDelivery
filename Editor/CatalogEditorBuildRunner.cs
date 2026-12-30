@@ -88,8 +88,7 @@ namespace PFound.ContentDelivery.Editor
             StagePackage(report, catalog, config, ContentPlatform.GetEmbeddedAssetBundlePath(config.PlatformFolder()));
             DeleteWhatEarlierVersionsLeft();
             AssetDatabase.Refresh();
-            string mode = config.Mode == BuildMode.Production ? "prod" : "dev";
-            Debug.Log($"[ContentDelivery] Built {report.BundleCount} bundle(s) [{groups.Count} group(s), {mode}, {(config.OfflineBuild ? "OFFLINE" : "online")}] → embedded {config.PlatformFolder()}.");
+            Debug.Log($"[ContentDelivery] Built {report.BundleCount} bundle(s) [{groups.Count} group(s), {catalog.Mode}, {(config.OfflineBuild ? "OFFLINE" : "online")}] → embedded {config.PlatformFolder()}.");
             return report;
         }
 
@@ -196,7 +195,7 @@ namespace PFound.ContentDelivery.Editor
             // pointers naming it — so the runtime resolver discovers the catalog by name (RemoteCatalogPointerReader),
             // never having to predict the hash-stamped file name. A ContentSession asks for the pointer of its version, the
             // older ways to start ask for the general one.
-            if (!config.OfflineBuild && !string.IsNullOrEmpty(report.PublishDirectory))
+            if (!config.OfflineBuild)
             {
                 Directory.CreateDirectory(report.PublishDirectory);
                 File.WriteAllBytes(Path.Combine(report.PublishDirectory, catalogFileName), stored);

@@ -7,6 +7,7 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using PFound.Compression;
+using static PFound.ContentDelivery.Core.Tests.Program;
 
 namespace PFound.ContentDelivery.Core.Tests
 {
@@ -36,6 +37,7 @@ namespace PFound.ContentDelivery.Core.Tests
             Program.Run("InstalledContent: a start with a good content leaves an empty file until the word, and nothing else", Good_Marker);
             Program.Run("InstalledContent: the app is closed at any moment of a start with a good content, and it is one start", Good_ClosedAnywhere);
             Program.Run("InstalledContent: after a start without the word all bytes are compared, and a damaged file comes again", Open_DamagedFile);
+            Program.Run("InstalledContent: a damaged file that cannot be deleted makes no content bad, another one is taken until it is gone", Open_StuckFile);
             Program.Run("InstalledContent: a start that ends in the background counts half", Background_CountsHalf);
             Program.Run("InstalledContent: the background says nothing before the beginning, after the word and about the app", Background_NothingToCount);
             Program.Run("InstalledContent: the app ends while it notes the background, or the disk is full", Background_NotWritten);
@@ -78,6 +80,8 @@ namespace PFound.ContentDelivery.Core.Tests
             Program.Run("InstalledContent, real files: a new content comes, works, and the old one goes", () => RealFiles_NewContent(temp));
             Program.Run("InstalledContent, real files: every state in which an end can leave the note", () => RealFiles_NoteAfterAnEnd(temp));
             Program.Run("InstalledContent, real files: a folder that must not be written", () => RealFiles_NotWritable(temp));
+            Program.Run("InstalledContent, real files: a damaged file that cannot be deleted", () => RealFiles_StuckFile(temp));
+            Program.Run("InstalledContent, real files: what the disk refuses is told, each file once", () => RealFiles_WhatIsRefused(temp));
         }
 
         // ---- a tablet without files --------------------------------------------------------------
@@ -102,6 +106,7 @@ namespace PFound.ContentDelivery.Core.Tests
             public const int NeverEnds = int.MaxValue;
 
             public readonly Dictionary<string, byte[]> Stored = new Dictionary<string, byte[]>(StringComparer.Ordinal);
+            public readonly HashSet<string> Stuck = new HashSet<string>(StringComparer.Ordinal); // files that it does not delete
             public Trouble Has;
             public int MomentsLeft = NeverEnds;                       // until the app ends
             public Func<int, int> CutAt = length => length / 2;       // so many bytes are there in the middle of a write
@@ -114,6 +119,15 @@ namespace PFound.ContentDelivery.Core.Tests
             public void Moment()
             {
                 if (MomentsLeft != NeverEnds && MomentsLeft-- <= 0) throw new AppEnded();
+            }
+
+            /// <summary>Does something in an app that ends after so many moments, if it is not done before.</summary>
+            public void EndAfter(int moments, Action act)
+            {
+                MomentsLeft = moments;
+                try { act(); }
+                catch (AppEnded) { }
+                MomentsLeft = NeverEnds;
             }
 
             public bool TryRead(string file, out byte[] bytes) => Stored.TryGetValue(file, out bytes);
@@ -134,6 +148,12 @@ namespace PFound.ContentDelivery.Core.Tests
             }
 
             public IReadOnlyList<string> Files() => new List<string>(Stored.Keys);
+
+            public void PutBack(IReadOnlyDictionary<string, byte[]> files)
+            {
+                Stored.Clear();
+                foreach (var file in files) Stored.Add(file.Key, file.Value);
+            }
 
             public bool TryWriteUnfinished(string file, byte[] bytes)
             {
@@ -180,7 +200,7 @@ namespace PFound.ContentDelivery.Core.Tests
             {
                 Moment();
                 if (Stored.ContainsKey(file)) Deleting(file);
-                Stored.Remove(file);
+                if (!Stuck.Contains(file)) Stored.Remove(file);
             }
         }
 
@@ -248,11 +268,13 @@ namespace PFound.ContentDelivery.Core.Tests
             public Content Add(Content content) => _contents[content.Name] = content;
 
             /// <summary>As the next start does it.</summary>
-            public InstalledContent Open()
-            {
-                var files = new DownloadedFiles(Disk, IsInTheApp, bytes => _contents[Encoding.UTF8.GetString(bytes)].Catalog, Hasher);
-                return new InstalledContent(Disk, AppVersion, InTheApp.Name, files);
-            }
+            public InstalledContent Open() => OpenWith(Decode);
+
+            public InstalledContent OpenWith(Func<byte[], Catalog> decode) =>
+                new InstalledContent(Disk, AppVersion, InTheApp.Name, new DownloadedFiles(Disk, IsInTheApp, decode, Hasher));
+
+            private Catalog Decode(byte[] bytes) => _contents.TryGetValue(Encoding.UTF8.GetString(bytes), out Content content)
+                ? content.Catalog : throw new ContentDeliveryException("These bytes are no catalog.");
 
             private bool IsInTheApp(CatalogBundle bundle) => InTheApp.BundleFiles.Contains(bundle.Hash);
 
@@ -437,21 +459,13 @@ namespace PFound.ContentDelivery.Core.Tests
                 Assert(!file.TryWrite(note), "it has no name");
 
                 disk.Has = FakeDisk.Trouble.None;
-                disk.MomentsLeft = moment;
                 note.CallBad("two");
-                try { file.TryWrite(note); }
-                catch (AppEnded) { }
-                disk.MomentsLeft = FakeDisk.NeverEnds;
+                disk.EndAfter(moment, () => file.TryWrite(note));
                 Assert(new NoteFile(disk).Read("1.0", "app").IsBad("one"), "the only whole one is not written over, moment " + moment);
             }
 
-            void WriteUntil(Tablet tablet, int moment, string bad)
-            {
-                tablet.Disk.MomentsLeft = moment;
-                try { tablet.Write(note => note.CallBad(bad)); }
-                catch (AppEnded) { }
-                tablet.Disk.MomentsLeft = FakeDisk.NeverEnds;
-            }
+            void WriteUntil(Tablet tablet, int moment, string bad) =>
+                tablet.Disk.EndAfter(moment, () => tablet.Write(note => note.CallBad(bad)));
         }
 
         private static void NoteFile_NoRoom()
@@ -632,6 +646,8 @@ namespace PFound.ContentDelivery.Core.Tests
             }
             tablet.Disk.Stored[HashOf("lake9")] = new byte[5];
             AssertChosen(true, "all is right again");
+            AssertThrows<InvalidOperationException>(
+                () => tablet.OpenWith(_ => throw new InvalidOperationException("a mistake in the code")), "that is no damaged file, so it is told");
 
             tablet.Disk.Stored[content.Name] = tablet.Make(8, "forest").File;
             AssertChosen(false, "a catalog that opens but has other bytes than after the download");
@@ -858,10 +874,7 @@ namespace PFound.ContentDelivery.Core.Tests
                         if (isSecond) tablet.StartWithoutInternet();
                         InstalledContent running = tablet.Open();
                         before(running);
-                        tablet.Disk.MomentsLeft = moment;
-                        try { call(running); }
-                        catch (AppEnded) { }
-                        tablet.Disk.MomentsLeft = FakeDisk.NeverEnds;
+                        tablet.Disk.EndAfter(moment, () => call(running));
 
                         // The word clears the start before too. Every other call knows of it all the time.
                         int first = isSecond ? One : None, after = what == "Works" ? becomes : first + becomes;
@@ -935,6 +948,63 @@ namespace PFound.ContentDelivery.Core.Tests
             AssertEqual(ContentVerdict.Load, again.Judge(back.Name), "it was forgotten");
             again.Keep(back.Name, back.File);
             AssertEqual("lake", Missing(again, back), "all bytes are compared here too");
+        }
+
+        private static void Open_StuckFile()
+        {
+            foreach (bool hasWorked in new[] { false, true })
+            {
+                var tablet = new Tablet();
+                Content older = tablet.Make(4), content = tablet.Make(5, "lake", "river"), newer = tablet.Make(6, "lake", "sea");
+                tablet.StartThatWorks(older);
+                if (hasWorked) tablet.StartThatWorks(content);
+                tablet.Start(content); // the app ends when it opens the lake
+                tablet.Disk.Stored[HashOf("lake")] = BytesOf("l?ke");
+                tablet.Disk.Stuck.Add(HashOf("lake"));
+
+                string instead = hasWorked ? tablet.InTheApp.Name : older.Name;
+                for (int start = 1; start <= 9; start++)
+                {
+                    string what = "had worked: " + hasWorked + ", start " + start;
+                    InstalledContent session = tablet.Open();
+                    AssertEqual(instead, session.Chosen, what + ": not with a damaged file");
+
+                    // The server names another one that needs it, and then this one. Of that one all the rest is here.
+                    tablet.Disk.Stored[HashOf("sea")] = BytesOf("sea");
+                    foreach (Content named in new[] { newer, content })
+                    {
+                        AssertEqual(ContentVerdict.Load, session.Judge(named.Name), what + ": it is not to blame");
+                        session.Keep(named.Name, named.File);
+                        AssertEqual("lake", Missing(session, named), what + ": this one is in the way");
+                        Assert(!session.Ready(named.Name), what + ": and as long as it is, nothing is ready");
+                    }
+                    AssertEqual(instead, session.Begin(), what);
+                    AssertEqual(hasWorked ? AStartOfGood : AStart, tablet.Note.DoubtOf(content.Name), what + ": only the start that has taken it counts");
+                    session.Works();
+                    session.Sweep();
+                }
+
+                tablet.Disk.Stuck.Clear();
+                tablet.StartThatWorks(content);
+                Assert(tablet.Note.Good.Catalog == content.Name && tablet.Note.DoubtOf(content.Name) == 0, "it is deleted, comes again and works");
+
+                // The disk deletes it later in the same session, and the download brings the right one.
+                tablet.Start(content);
+                tablet.Disk.Stored[HashOf("lake")] = BytesOf("l?ke");
+                tablet.Disk.Stuck.Add(HashOf("lake"));
+                InstalledContent late = tablet.Open();
+                late.Judge(content.Name);
+                late.Keep(content.Name, content.File);
+                AssertEqual("lake", Missing(late, content), "it is still there");
+                tablet.Disk.Stored[HashOf("lake")] = BytesOf("lake");
+                Assert(late.Ready(content.Name), "now it has the right bytes");
+                AssertEqual(content.Name, late.Begin(), "so it is taken");
+                late.Works();
+
+                tablet.Disk.Hashed = 0;
+                tablet.StartThatWorks(newer);
+                AssertEqual(0, tablet.Disk.Hashed, "what was only missing is not read again: whoever has loaded it has compared it");
+            }
         }
 
         private static void Background_CountsHalf()
@@ -1056,14 +1126,7 @@ namespace PFound.ContentDelivery.Core.Tests
                     Content next = tablet.Make(4);
                     InstalledContent session = tablet.Start(next);
                     if (comesBack) session.GoesToBackground();
-                    tablet.Disk.MomentsLeft = moment;
-                    try
-                    {
-                        if (comesBack) session.ComesToFront();
-                        else session.GoesToBackground();
-                    }
-                    catch (AppEnded) { }
-                    tablet.Disk.MomentsLeft = FakeDisk.NeverEnds;
+                    tablet.Disk.EndAfter(moment, comesBack ? session.ComesToFront : session.GoesToBackground);
                     int doubt = tablet.Note.DoubtOf(next.Name);
                     Assert(doubt == AStart || doubt == AStart / 2, "it counts whole or half, moment " + moment + ", back: " + comesBack);
                     AssertEqual(next.Name, tablet.Open().Chosen, "it has a start left, moment " + moment + ", back: " + comesBack);
@@ -1119,8 +1182,7 @@ namespace PFound.ContentDelivery.Core.Tests
             {
                 var before = new Dictionary<string, byte[]>(tablet.Disk.Stored);
                 AssertEqual(expected, tablet.Open().Judge(named.Name), named.Name + ", " + why);
-                tablet.Disk.Stored.Clear();
-                foreach (var file in before) tablet.Disk.Stored.Add(file.Key, file.Value);
+                tablet.Disk.PutBack(before);
             }
         }
 
@@ -1161,7 +1223,7 @@ namespace PFound.ContentDelivery.Core.Tests
                 var tablet = new Tablet();
                 Content named = tablet.Make(name, new[] { Bundle("lake") });
                 InstalledContent session = tablet.Start(named);
-                bool isTaken = name.StartsWith("catalog", StringComparison.Ordinal) && !name.EndsWith(".part") && !name.EndsWith(".tmp");
+                bool isTaken = name.StartsWith("catalog", StringComparison.OrdinalIgnoreCase) && !name.EndsWith(".part") && !name.EndsWith(".tmp");
                 AssertEqual(isTaken ? ContentVerdict.NothingNew : ContentVerdict.NoCatalog, session.Judge(name), name);
                 AssertEqual(isTaken, session.Chosen == name, "only then it is loaded, " + name);
                 session.Works();
@@ -1666,9 +1728,12 @@ namespace PFound.ContentDelivery.Core.Tests
         }
 
         private static void AssertFiles(Tablet tablet, IEnumerable<string> expected, string what) =>
+            AssertNames(expected, tablet.Disk.Stored.Keys, what);
+
+        private static void AssertNames(IEnumerable<string> expected, IEnumerable<string> there, string what) =>
             AssertEqual(
                 string.Join("\n", expected.OrderBy(name => name, StringComparer.Ordinal)),
-                string.Join("\n", tablet.Disk.Stored.Keys.OrderBy(name => name, StringComparer.Ordinal)), what);
+                string.Join("\n", there.OrderBy(name => name, StringComparer.Ordinal)), what);
 
         private static void Sweep_CatalogNotReadable()
         {
@@ -2020,8 +2085,7 @@ namespace PFound.ContentDelivery.Core.Tests
             for (int gone = 0; gone < 1 << files.Length; gone++)
                 foreach (bool isDamaged in new[] { false, true })
                 {
-                    tablet.Disk.Stored.Clear();
-                    foreach (var file in all) tablet.Disk.Stored.Add(file.Key, file.Value);
+                    tablet.Disk.PutBack(all);
                     for (int i = 0; i < files.Length; i++)
                     {
                         if ((gone & 1 << i) == 0) continue;
@@ -2224,16 +2288,13 @@ namespace PFound.ContentDelivery.Core.Tests
                         int starts = 0;
                         foreach (int moments in new[] { first, second, third, FakeDisk.NeverEnds, FakeDisk.NeverEnds, FakeDisk.NeverEnds })
                         {
-                            tablet.Disk.MomentsLeft = moments;
-                            try
+                            tablet.Disk.EndAfter(moments, () =>
                             {
                                 InstalledContent session = tablet.Start(broken);
                                 if (session.Chosen == broken.Name) starts++;
                                 else session.Works();
-                            }
-                            catch (AppEnded) { }
+                            });
                         }
-                        tablet.Disk.MomentsLeft = FakeDisk.NeverEnds;
                         most = Math.Max(most, starts);
                         string what = "closed at the moments " + first + ", " + second + " and " + third;
                         Assert(starts <= 2, what + ": taken " + starts + " times");
@@ -2284,6 +2345,7 @@ namespace PFound.ContentDelivery.Core.Tests
                 {
                     throw new Exception(broken.Count + " of " + Lives + " lives. " + e + "\nSeed " + broken.Min() + ":\n" + life.History);
                 }
+                throw new Exception(broken.Count + " of " + Lives + " lives, but seed " + broken.Min() + " is fine when it runs alone");
             }
 
             // A life in which nothing happens breaks no promise either.
@@ -2347,6 +2409,7 @@ namespace PFound.ContentDelivery.Core.Tests
                 "ended by the system in the background", "back from the background", "hanging content taken four times",
                 "a good content does not work any more",
                 "a damaged file of a good content ends the app", "a damaged file found after a start without the word",
+                "a damaged file that cannot be deleted", "not ready, because a damaged file is in the way",
                 "a start that writes only the empty file", "nothing inside, and nothing loaded yet", "nothing else is left, so taken again",
                 "the first start of another version", "given up, and used all the same",
             };
@@ -2395,6 +2458,7 @@ namespace PFound.ContentDelivery.Core.Tests
             private bool _waitsForTheWord; // the content in use has not shown yet that it works, and this start is counted
             private bool _wasSettled;      // before it began: without the word that is news for the next start
             private bool _hasNews;
+            private readonly HashSet<string> _inTheWay = new HashSet<string>(); // damaged files that it wanted to delete and could not
 
             public Life(int seed, bool isTold)
             {
@@ -2418,6 +2482,7 @@ namespace PFound.ContentDelivery.Core.Tests
                     if (Chance(20)) UpdateApp();
                     if (Chance(20)) UpdateSystem();
                     if (_quietStarts < 0 && Chance(3)) DamageFile();
+                    if (Chance(5)) _disk.Stuck.Clear();
                     if (Chance(_disk.Has == FakeDisk.Trouble.None ? 10 : 2)) ChangeDisk();
                     Start();
                 }
@@ -2537,6 +2602,9 @@ namespace PFound.ContentDelivery.Core.Tests
                 if (damage == 0 || bytes.Length == 0) _disk.Stored.Remove(file);
                 else if (damage == 1) _disk.Stored[file] = bytes.Take(bytes.Length / 2).ToArray();
                 else _disk.Stored[file] = bytes.Select((value, at) => at == bytes.Length - 1 ? (byte)(value + 1) : value).ToArray();
+
+                bool isBundle = file.All(Uri.IsHexDigit);
+                if (isBundle && Chance(3)) _disk.Stuck.Add(file);
             }
 
             private void ChangeDisk()
@@ -2559,6 +2627,7 @@ namespace PFound.ContentDelivery.Core.Tests
                 if (note.IsOfAnotherVersion) See("the first start of another version");
                 _hasNews = !_isSettled || note.IsOfAnotherVersion;
                 _heard = _loading = _failed = string.Empty;
+                _inTheWay.Clear();
                 foreach (Published content in _published)
                 {
                     content.DoubtBefore = content.Doubt;
@@ -2608,6 +2677,9 @@ namespace PFound.ContentDelivery.Core.Tests
                 if (file == NoteFile.MarkerName || UnfinishedFile.FinishedNameOf(file) != file) return;
                 Assert(IsDamaged(file), Files + ", but " + file + " was, and it was all right");
                 See(what);
+                if (!_disk.Stuck.Contains(file)) return;
+                _inTheWay.Add(file);
+                See("a damaged file that cannot be deleted");
             }
 
             private void Session(InstalledContent session)
@@ -2720,7 +2792,7 @@ namespace PFound.ContentDelivery.Core.Tests
                     {
                         yield return true;
                         bool goesOn = true;
-                        while (goesOn)
+                        for (int round = 1; goesOn && round <= 2; round++) // no more, or a file that is in the way would hold it for ever
                         {
                             // Each time: when the server has named something else in between, the clean-up can have taken it away.
                             if (!Keep(session, named)) yield break;
@@ -2854,7 +2926,8 @@ namespace PFound.ContentDelivery.Core.Tests
                 IsWritten(() => isReady = session.Ready(loaded.Name));
                 Tell(isReady ? "  Ready is" : "  Not ready is", loaded);
                 Assert(isReady == (isWanted && isComplete) || (!isReady && loaded.CanBeBad), "It says whether all is here, " + loaded);
-                if (isWanted && !isComplete) See("a file has gone while the others were loaded");
+                if (isWanted && !isComplete)
+                    See(loaded.BundleFiles.Any(_inTheWay.Contains) ? "not ready, because a damaged file is in the way" : "a file has gone while the others were loaded");
                 if (!isReady) return false;
 
                 if (loaded.Number < _due.Number) See("gone back by loading it");
@@ -2943,7 +3016,7 @@ namespace PFound.ContentDelivery.Core.Tests
                 while (damaged.Length == 0 && _inUse.Kind == Kind.Hangs) GoHome(session); // until the system ends the app
 
                 foreach (CatalogBundle bundle in damaged)
-                    if (!Chance(5)) _disk.Stored.Remove(bundle.Hash); // it cannot always be deleted
+                    if (!Chance(5) && !_disk.Stuck.Contains(bundle.Hash)) _disk.Stored.Remove(bundle.Hash); // it cannot always be deleted
                 bool saysNo = _inUse.Kind == Kind.SaysNo || (_inUse != _inTheApp && Chance(40));
                 if (damaged.Length > 0 || saysNo) Fail(session, damaged.Length > 0);
                 Work(session);
@@ -3028,7 +3101,7 @@ namespace PFound.ContentDelivery.Core.Tests
                     string name = file.EndsWith(".part", StringComparison.Ordinal) ? file.Substring(0, file.Length - 5) : file;
                     bool isLeftover = name != file && name != _loading && before.Contains(name);
                     bool isBundle = name != NoteFile.FileName && !name.StartsWith("catalog", StringComparison.Ordinal);
-                    bool stays = isBundle && !areBundlesKnown || needed.Contains(name) && !isLeftover;
+                    bool stays = _disk.Stuck.Contains(file) || isBundle && !areBundlesKnown || needed.Contains(name) && !isLeftover;
                     AssertEqual(stays, _disk.Stored.ContainsKey(file), Files + ": " + file);
                 }
                 See("cleaned up");
@@ -3038,6 +3111,7 @@ namespace PFound.ContentDelivery.Core.Tests
             private void EndWell()
             {
                 _disk.Has = FakeDisk.Trouble.None;
+                _disk.Stuck.Clear();
                 bool isForThisApp = _named.Version == _version || _named.Version == 0;
                 if (isForThisApp) Assert(_tablet.Start(_named).Chosen != null, NeverEmpty);
                 _named = Publish(Kind.Works, _version);
@@ -3073,7 +3147,7 @@ namespace PFound.ContentDelivery.Core.Tests
                 content == _inTheApp || (IsCatalogHere(content) && content.Catalog.AllBundles.All(bundle =>
                     IsInTheApp(bundle) ||
                     (_disk.Stored.TryGetValue(bundle.Hash, out byte[] bytes) &&
-                     (bundle.SizeBytes == 0 || bytes.Length == bundle.SizeBytes || !IsDamaged(bundle.Hash)))));
+                     ((bundle.SizeBytes == 0 || bytes.Length == bundle.SizeBytes) && !_inTheWay.Contains(bundle.Hash) || !IsDamaged(bundle.Hash)))));
 
             // Of the content in use: this one does not come out of the app and has other bytes than its name says.
             private bool IsDamaged(CatalogBundle bundle) =>
@@ -3151,7 +3225,7 @@ namespace PFound.ContentDelivery.Core.Tests
                 var bundles = new List<CatalogBundle>();
                 foreach (string name in bundleNames)
                 {
-                    byte[] raw = Encoding.UTF8.GetBytes(string.Concat(Enumerable.Repeat(name + " ", 50)));
+                    byte[] raw = RawOf(name);
                     bool isPacked = name == "packed";
                     byte[] stored = isPacked ? CompressionCodecs.Default.Compress(raw) : raw;
                     Server.Files[Hasher.Compute(stored)] = stored;
@@ -3177,10 +3251,10 @@ namespace PFound.ContentDelivery.Core.Tests
 
             public void Load(InstalledContent session, string catalog)
             {
-                byte[] file = Server.DownloadBytesAsync(catalog).Result;
+                byte[] file = Wait(Server.DownloadBytesAsync(catalog));
                 Assert(session.Keep(catalog, file), "it lies among the downloads");
                 var provisioner = new BundleProvisioner(Server, Places, "https://cdn/", hasher: Hasher);
-                foreach (CatalogBundle bundle in session.MissingBundles(catalog, Decode(file))) provisioner.EnsureBundleAsync(bundle).Wait();
+                foreach (CatalogBundle bundle in session.MissingBundles(catalog, Decode(file))) Wait(provisioner.EnsureBundleAsync(bundle));
                 Assert(session.Ready(catalog), "all of it is here");
             }
 
@@ -3193,7 +3267,8 @@ namespace PFound.ContentDelivery.Core.Tests
             }
 
             public string PathOf(string file) => Path.Combine(Folder, file);
-            public string FileOf(string bundle) => Hasher.Compute(Encoding.UTF8.GetBytes(string.Concat(Enumerable.Repeat(bundle + " ", 50))));
+            public string FileOf(string bundle) => Hasher.Compute(RawOf(bundle));
+            private static byte[] RawOf(string bundle) => Encoding.UTF8.GetBytes(string.Concat(Enumerable.Repeat(bundle + " ", 50)));
             public string NotePath => PathOf(NoteFile.FileName);
             public string MarkerPath => PathOf(NoteFile.MarkerName);
             public string UnfinishedNotePath => UnfinishedFile.NameOf(NotePath);
@@ -3201,6 +3276,7 @@ namespace PFound.ContentDelivery.Core.Tests
 
         private static void RealFiles_NewContent(string temp)
         {
+            var told = HearFileTrouble();
             var app = new RealApp(temp);
             InstalledContent session = app.Start(app.InTheApp);
             session.Works();
@@ -3262,12 +3338,11 @@ namespace PFound.ContentDelivery.Core.Tests
             app.Server.Asked.Clear();
             AssertEqual(fourth, app.Start(fourth).Chosen, "its catalog says a wrong size for the sea");
             AssertEqual(1, app.Server.Asked.Count, "but the sea is here, so only the catalog was loaded");
+            AssertEqual("", string.Join("\n", told), "the disk has refused nothing");
         }
 
         private static void AssertFolder(RealApp app, string what, params string[] expected) =>
-            AssertEqual(
-                string.Join("\n", expected.OrderBy(name => name, StringComparer.Ordinal)),
-                string.Join("\n", Directory.GetFiles(app.Folder).Select(Path.GetFileName).OrderBy(name => name, StringComparer.Ordinal)), what);
+            AssertNames(expected, Directory.GetFiles(app.Folder).Select(Path.GetFileName), what);
 
         private static void RealFiles_NoteAfterAnEnd(string temp)
         {
@@ -3322,8 +3397,7 @@ namespace PFound.ContentDelivery.Core.Tests
             session.Judge(second);
             app.Load(session, second); // for the next start
 
-            File.SetAttributes(app.Folder, FileAttributes.ReadOnly); // takes the right to make and to delete files in it
-            try
+            using (new ReadOnlyFolder(app.Folder))
             {
                 session = app.Open();
                 AssertEqual(second, session.Chosen, "it is here");
@@ -3338,28 +3412,61 @@ namespace PFound.ContentDelivery.Core.Tests
                 session.Sweep();
                 Assert(File.Exists(app.PathOf(first)), "a file that cannot be deleted is no error");
             }
-            finally { File.SetAttributes(app.Folder, FileAttributes.Normal); }
 
             AssertEqual(second, app.Start(second).Chosen, "as soon as it can be written");
         }
 
-        // ---- what the tests are made with --------------------------------------------------------
-
-        private static void Assert(bool condition, string what)
+        private static void RealFiles_StuckFile(string temp)
         {
-            if (!condition) throw new Exception("assertion failed: " + what);
+            var app = new RealApp(temp);
+            string content = app.Publish(2, "lake", "packed");
+            foreach (string bundle in new[] { "lake", "packed" }) // nobody knows how large the packed one is when it lies here
+            {
+                app.Start(content).Works();
+                app.Start(content); // the app ends
+                string file = app.PathOf(app.FileOf(bundle));
+                byte[] bytes = File.ReadAllBytes(file);
+                bytes[0] ^= 1;
+                File.WriteAllBytes(file, bytes);
+                var told = HearFileTrouble();
+                using (new ReadOnlyFolder(app.Folder))
+                    for (int start = 1; start <= 9; start++)
+                        AssertEqual(app.InTheApp, app.Open().Begin(), bundle + " is damaged and stays, start " + start);
+                AssertEqual(1, told.Count(text => text.StartsWith("'" + file + "' cannot be deleted: ", StringComparison.Ordinal)), "told once");
+                Assert(File.Exists(file), bundle + " could not be deleted");
+                AssertEqual(content, app.Start(content).Chosen, "now it can, and " + bundle + " has come again");
+            }
         }
 
-        private static void AssertEqual<T>(T expected, T actual, string what)
+        private static void RealFiles_WhatIsRefused(string temp)
         {
-            if (!Equals(expected, actual)) throw new Exception("expected <" + expected + "> but got <" + actual + "> for " + what);
-        }
+            string folder = Path.Combine(temp, Guid.NewGuid().ToString("N"));
+            var disk = new DownloadsFolder(folder);
+            var hasher = new Sha256ContentHasher();
+            var told = HearFileTrouble();
+            disk.Delete("no folder yet");
+            Assert(!disk.TryRead("no folder yet", out _) && !disk.TryHash("no folder yet", hasher, out _) && disk.Files().Count == 0, "nothing is there");
+            AssertEqual(0, told.Count, "and that is no trouble");
 
-        private static void AssertThrows<TException>(Action action, string what) where TException : Exception
-        {
-            try { action(); }
-            catch (TException) { return; }
-            throw new Exception("expected " + typeof(TException).Name + " but nothing was thrown for " + what);
+            Assert(disk.TryWriteUnfinished("unfinished", new byte[1]), "it can still be written");
+            foreach (string file in new[] { "leftover", "read", "hashed" }) File.WriteAllText(Path.Combine(folder, file), "x");
+            using (new ReadOnlyFolder(folder))
+            using (Lock("read"))
+            using (Lock("hashed"))
+                for (int time = 1; time <= 2; time++)
+                {
+                    disk.Delete("leftover");
+                    disk.MakeEmpty("marker");
+                    Assert(!disk.TryWriteUnfinished("note", new byte[1]) && !disk.TryFinish("unfinished"), "the folder must not be written");
+                    Assert(!disk.TryRead("read", out _) && !disk.TryHash("hashed", hasher, out _), "somebody else has these files");
+                }
+
+            AssertNames(
+                new[] { "'leftover' cannot be deleted", "'marker' cannot be written", "'note' cannot be written", "'unfinished' cannot be written", "'read' cannot be read", "'hashed' cannot be read" },
+                told.Select(text => text.Replace(folder + Path.DirectorySeparatorChar, "")).Select(text => text.Substring(0, text.IndexOf(": ", StringComparison.Ordinal))),
+                "each file once");
+
+            FileStream Lock(string file) => new FileStream(Path.Combine(folder, file), FileMode.Open, FileAccess.Read, FileShare.None);
         }
     }
 }

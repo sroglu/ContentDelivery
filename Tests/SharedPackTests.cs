@@ -32,12 +32,9 @@ namespace PFound.ContentDelivery.Tests
         [OneTimeSetUp]
         public void MakeFiles()
         {
-            foreach (string name in new[] { "common", "own" }) MakePicture(name);
+            MakePainted("common", "own");
             MakeSprite("icon");
             MakeSound("song");
-            MakeShader("Painted");
-            MakeMaterial("common", Load<Shader>("Painted.shader"), Load<Texture2D>("common.png"));
-            MakeMaterial("own", Load<Shader>("Painted.shader"), Load<Texture2D>("own.png"));
             MakeMaterial("ground", Load<Shader>("Painted.shader"));
             AssetDatabase.CreateAsset(new SpriteAtlas(), Folder + "/icons.spriteatlas");
 
@@ -246,6 +243,7 @@ namespace PFound.ContentDelivery.Tests
             string elsewhere = AssetDatabase.GUIDToAssetPath(AssetDatabase.CreateFolder(Folder, "elsewhere"));
             string[] moved = { "common.mat", "common.png", "icon.png", "Painted.shader" };
             foreach (string file in moved) Assert.AreEqual("", AssetDatabase.MoveAsset($"{Folder}/{file}", $"{elsewhere}/{file}"));
+            string[] stuck;
             try
             {
                 var after = Build(BundleCompression.None, Forest_Seaside_Camp());
@@ -254,9 +252,10 @@ namespace PFound.ContentDelivery.Tests
             }
             finally
             {
-                foreach (string file in moved) AssetDatabase.MoveAsset($"{elsewhere}/{file}", $"{Folder}/{file}");
-                AssetDatabase.DeleteAsset(elsewhere);
+                stuck = moved.Where(file => AssetDatabase.MoveAsset($"{elsewhere}/{file}", $"{Folder}/{file}") != "").ToArray();
+                if (stuck.Length == 0) AssetDatabase.DeleteAsset(elsewhere);
             }
+            CollectionAssert.IsEmpty(stuck, "the next tests miss these");
         }
 
         [Test]
@@ -310,9 +309,7 @@ namespace PFound.ContentDelivery.Tests
             StringAssert.Contains($"KB  {Folder}/common.mat, needed by camp, forest, seaside\n", text);
 
             // Both prefabs have the script, and show a sprite with the material that Unity brings along.
-            string script = AssetDatabase.GetAssetPath(
-                MonoScript.FromMonoBehaviour(Load<GameObject>("tree.prefab").GetComponent<ContentDeliveryRuntime>()));
-            foreach (string copy in new[] { script, "Material 'Sprites-Default' of Unity" })
+            foreach (string copy in new[] { ScriptOf("tree.prefab"), "Material 'Sprites-Default' of Unity" })
             {
                 CollectionAssert.AreEqual(new[] { "forest", "seaside" }, report.Layout.Copies.Single(c => c.Name == copy).Bundles);
                 StringAssert.Contains($"KB  {copy} in forest, seaside\n", text);
@@ -406,6 +403,16 @@ namespace PFound.ContentDelivery.Tests
             separate.Packing = BundlePackingMode.PackSeparately;
             StringAssert.Contains("'shared' would be a file and a folder at once: the bundle for the common files has this name, and " +
                                   "the bundle of 'ground' in Group 'shared' is 'shared/ground'. Give the group another bundle name.", StopOf(separate));
+        }
+
+        [Test]
+        public void QuickLookAtCommonFiles_NamesTheBundlesAsTheBuildDoes()
+        {
+            var village = Group("village", "tree.prefab", "boat.prefab");
+            village.Packing = BundlePackingMode.PackSeparately;
+            var common = BundleDuplicateAnalyzer.Analyze(new[] { village }).Single(file => file.Asset == Folder + "/common.mat");
+            CollectionAssert.AreEqual(new[] { "village/boat", "village/tree" }, common.Bundles);
+            CollectionAssert.IsSubsetOf(common.Bundles, BundleBuildPipeline.Plan(new[] { village }).Bundles.Select(b => b.Name));
         }
 
         [Test]

@@ -12,7 +12,8 @@ namespace PFound.ContentDelivery.Core
     /// <para>
     /// What stands above relies on this: a cancelled download ends soon, and whoever waits for it knows that it is over. A
     /// file gets its name when all of it is there, until then it has <c>.tmp</c> behind its name, and a failed download
-    /// leaves none. A full disk is an <see cref="IOException"/> that <see cref="DiskFull"/> knows.
+    /// leaves none (<see cref="TransportFile"/> writes it so). A full disk is an <see cref="IOException"/> that
+    /// <see cref="DiskFull"/> knows.
     /// </para>
     /// </summary>
     public interface IDownloadTransport

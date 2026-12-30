@@ -233,7 +233,7 @@ namespace PFound.ContentDelivery.Editor
                                  "in your build pipeline (CatalogEditorBuildRunner.UploadAsync). Direct upload here only covers file:// dev envs.");
                 return;
             }
-            string publish = System.IO.Path.Combine(System.IO.Directory.GetParent(Application.dataPath).FullName, "ContentBuild", "publish");
+            string publish = Path.Combine(CatalogEditorBuildRunner.OutputDirectory, BundleBuildPipeline.PublishFolder);
             string dest = origin.Substring("file://".Length);
             if (!System.IO.Directory.Exists(publish)) { Debug.LogWarning($"[ContentDelivery] No published build at {publish} — run an online App Build first."); return; }
             CdnUpload.UploadPublishDirectoryAsync(new DirectoryUploader(dest), publish).GetAwaiter().GetResult();

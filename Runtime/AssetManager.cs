@@ -76,7 +76,8 @@ namespace PFound.ContentDelivery
         /// <summary>Registers a source for <paramref name="place"/> in the line.</summary>
         public static void RegisterSource(IAssetSource source, AssetSourcePlace place)
         {
-            if (source != null) s_sources.Add(source, (int)place);
+            if (source == null) throw new System.ArgumentNullException(nameof(source));
+            s_sources.Add(source, (int)place);
         }
 
         /// <summary>Removes a previously-registered source (e.g. the editor fast-path source when toggled off).
@@ -230,8 +231,8 @@ namespace PFound.ContentDelivery
             new SharedLoads<AssetAddress, AssetOwner, LoadedAsset>(Release, OnUnused, OnOvertaken);
 
         // The source of an asset that nobody holds any more frees the backing resources (ref-counted bundle closure, etc.).
-        // When it cannot, that is said here: at the end of a load nobody else would hear of it, and in a Dispose the assets
-        // after this one would not be released any more.
+        // When it cannot, the error goes no further than the log. At the end of a load nobody waits for this, so let through it
+        // would be lost, and in a Dispose the assets after this one would not be released any more.
         private static void Release(AssetAddress address, LoadedAsset loaded)
         {
             try
@@ -252,8 +253,8 @@ namespace PFound.ContentDelivery
         }
 
         // When the content is changed a running load begins again, and those who wait never hear of the error of the first one. So
-        // it is said here: a mistake that shows only during a change would never be found otherwise. A bundle that did not come
-        // has told its story itself. It can be the very reason for the change, and every address that needs it would have a line.
+        // it is said here: a mistake that shows only during a change would never be found otherwise. Not for a bundle that did not
+        // come: it has told its story itself, or nobody needs it any more. Every address that waits for it would have a line.
         private static void OnOvertaken(AssetAddress address, System.Exception reason)
         {
             if (reason.Data.Contains(LoadedBundleRegistry.MissingBundle)) return;

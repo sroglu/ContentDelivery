@@ -104,7 +104,7 @@ namespace PFound.ContentDelivery
         private static async UniTask<T> LoadFromBundle<T>(AssetBundle bundle, string assetName) where T : Object
         {
             AssertNoComponent<T>(assetName);
-            if (TrySplitSubAsset(assetName, out string mainName, out string subName))
+            if (ContentCatalogIndex.TrySplitSubAsset(assetName, out string mainName, out string subName))
             {
                 var subRequest = bundle.LoadAssetWithSubAssetsAsync<T>(mainName);
                 await subRequest.ToUniTask();
@@ -119,9 +119,9 @@ namespace PFound.ContentDelivery
         }
 
         // The catalog says that it is in this bundle. So the two do not fit together, or somebody asks for the wrong type.
-        private static System.Exception WhyMissed<T>(AssetBundle bundle, CatalogAsset entry) where T : Object
+        internal static System.Exception WhyMissed<T>(AssetBundle bundle, CatalogAsset entry) where T : Object
         {
-            bool isPart = TrySplitSubAsset(entry.AssetName, out string main, out string _);
+            bool isPart = ContentCatalogIndex.TrySplitSubAsset(entry.AssetName, out string main, out string _);
             string found = !bundle.Contains(main) ? $"there is no '{main}' in it"
                 : isPart ? $"'{main}' is there, but not this part of it" : "it is there, but of another type";
             return new ContentDeliveryException($"The bundle '{entry.Bundle}' came, but has no '{entry.AssetName}' as {typeof(T).Name}: {found}.");
@@ -133,18 +133,6 @@ namespace PFound.ContentDelivery
         internal static void AssertNoComponent<T>(string assetName) where T : Object =>
             Debug.Assert(!typeof(Component).IsAssignableFrom(typeof(T)),
                 $"[ContentDelivery] '{assetName}' is asked for as {typeof(T).Name}. A bundle does not find components: load the GameObject and take the component from the instance.");
-
-        // "main[sub]" → ("main","sub"); anything else → false. A trailing ']' with a non-empty selector is required.
-        internal static bool TrySplitSubAsset(string assetName, out string main, out string sub)
-        {
-            main = assetName; sub = null;
-            if (string.IsNullOrEmpty(assetName) || assetName[assetName.Length - 1] != ']') return false;
-            int open = assetName.IndexOf('[');
-            if (open <= 0) return false;
-            main = assetName.Substring(0, open);
-            sub = assetName.Substring(open + 1, assetName.Length - open - 2);
-            return sub.Length > 0;
-        }
 
         /// <summary>
         /// Provisions (download → verify → disk-cache, without loading into memory) every bundle backing an asset
@@ -181,25 +169,11 @@ namespace PFound.ContentDelivery
         /// <summary>Convenience overload taking the <see cref="AssetPhase"/> band directly.</summary>
         public UniTask<SchedulerResult> PreloadAsync(AssetPhase maxPhaseInclusive) => PreloadAsync((int)maxPhaseInclusive);
 
-        // The deduplicated download queue for a phase band: for every asset up to the band, each missing bundle in its
-        // closure, deduped by bundle name (mirrors CatalogContentDownloader's BuildDownloadQueue/TryEnqueue
-        // semantics — missing + first-seen).
         private List<CatalogBundle> BuildPreloadQueue(int maxPhaseInclusive)
         {
-            var queue = new List<CatalogBundle>();
-            var enqueued = new HashSet<string>(System.StringComparer.Ordinal);
-            foreach (var asset in _catalog.AssetsUpToPhase(maxPhaseInclusive))
-            {
-                var closure = _catalog.GetBundleClosure(asset.Bundle);
-                for (int i = 0; i < closure.Count; i++)
-                {
-                    var bundle = closure[i];
-                    if (!_provisioner.Places.IsMissing(bundle)) continue;
-                    if (!enqueued.Add(bundle.Name)) continue;
-                    queue.Add(bundle);
-                }
-            }
-            return queue;
+            var needed = new List<CatalogBundle>();
+            foreach (var asset in _catalog.AssetsUpToPhase(maxPhaseInclusive)) needed.AddRange(_catalog.GetBundleClosure(asset.Bundle));
+            return _provisioner.Places.MissingOf(needed);
         }
 
         /// <summary>

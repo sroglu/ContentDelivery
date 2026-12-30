@@ -96,43 +96,11 @@ namespace PFound.ContentDelivery.Core
         {
             if (catalog == null) throw new ArgumentNullException(nameof(catalog));
 
-            var queue = new List<CatalogBundle>();
-            var enqueued = new HashSet<string>(StringComparer.Ordinal);
-            var inSomePack = new HashSet<string>(StringComparer.Ordinal);
-
-            // Pack-grouped: a pack with any missing bundle contributes its whole missing closure as one batch.
-            foreach (var pack in catalog.AllPacks)
-            {
-                var closure = catalog.GetPackClosure(pack.Name);
-                for (int i = 0; i < closure.Count; i++) inSomePack.Add(closure[i].Name);
-
-                bool anyMissing = false;
-                for (int i = 0; i < closure.Count; i++)
-                    if (_provisioner.Places.IsMissing(closure[i])) { anyMissing = true; break; }
-                if (!anyMissing) continue;
-
-                for (int i = 0; i < closure.Count; i++)
-                    TryEnqueue(closure[i], queue, enqueued);
-            }
-
-            // Standalone: bundles owned by no pack, plus dependency closure, fetched when missing.
-            foreach (var bundle in catalog.AllBundles)
-            {
-                if (inSomePack.Contains(bundle.Name)) continue;
-                if (!_provisioner.Places.IsMissing(bundle)) continue;
-                var closure = catalog.GetBundleClosure(bundle.Name);
-                for (int i = 0; i < closure.Count; i++)
-                    TryEnqueue(closure[i], queue, enqueued);
-            }
-
-            return queue;
-        }
-
-        private void TryEnqueue(CatalogBundle bundle, List<CatalogBundle> queue, HashSet<string> enqueued)
-        {
-            if (!_provisioner.Places.IsMissing(bundle)) return;
-            if (!enqueued.Add(bundle.Name)) return;
-            queue.Add(bundle);
+            var needed = new List<CatalogBundle>();
+            foreach (var pack in catalog.AllPacks) needed.AddRange(catalog.GetPackClosure(pack.Name));
+            foreach (var bundle in catalog.AllBundles) // those of a pack are named already, a second time changes nothing
+                if (_provisioner.Places.IsMissing(bundle)) needed.AddRange(catalog.GetBundleClosure(bundle.Name));
+            return _provisioner.Places.MissingOf(needed);
         }
     }
 }

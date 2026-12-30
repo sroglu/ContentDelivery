@@ -46,8 +46,8 @@ namespace PFound.ContentDelivery.Tests
         [OneTimeTearDown]
         public void Cleanup()
         {
-            AssetDatabase.DeleteAsset(AssetFolder);
-            if (_stale != null) Object.DestroyImmediate(_stale);
+            Object.DestroyImmediate(_stale);
+            Assert.IsTrue(AssetDatabase.DeleteAsset(AssetFolder), AssetFolder);
         }
 
         [SetUp]

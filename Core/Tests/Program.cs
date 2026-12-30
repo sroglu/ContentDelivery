@@ -37,6 +37,7 @@ namespace PFound.ContentDelivery.Core.Tests
                 Run("GetBundleClosure throws on cycle", () => Closure_Cycle());
                 Run("GetBundleClosure throws on missing bundle", () => Closure_Missing());
                 Run("A bundle has one name on the server, one among the downloads and one inside of the app", () => Places_Names());
+                Run("A file beside the bundles is a bundle, a catalog or neither of them", () => Places_BundleOrCatalog());
                 Run("A bundle is looked for in the app, then among the downloads, and is missing otherwise", () => Places_InThisOrder(temp));
                 Run("What lies in the app is known from its own catalog, whatever a catalog of the server says", () => Places_OnlyTheAppKnowsWhatItHas(temp));
                 Run("An app without content inside has only downloads", () => Places_NothingInTheApp(temp));
@@ -64,6 +65,7 @@ namespace PFound.ContentDelivery.Core.Tests
                 Run("EnsureBundle: a file that somebody else puts there while the download runs is not touched", () => Ensure_SomebodyElseIsFaster(temp));
                 Run("EnsureBundle: a transport that gives up by itself has failed and is not cancelled", () => Ensure_TransportGivesUp(temp));
                 Run("EnsureBundle tells how much has arrived, also without a transport that can be watched", () => Ensure_TellsWhatArrives(temp));
+                Run("The file of a transport gets its name when it is whole, and one that fails leaves nothing", () => TransportFile_WholeOrNothing(temp));
                 Run("The free room is asked for the disk of the folder, and a full disk is known by its error", () => DiskSpace_OfTheFolder(temp));
                 Run("LZMA round-trips empty + tiny inputs", () => Lzma_RoundTripEdge());
                 Run("LZMA round-trips + compresses repetitive data", () => Lzma_RoundTripCompressible());
@@ -89,6 +91,7 @@ namespace PFound.ContentDelivery.Core.Tests
                 Run("Scheduler: slowed down, it brings one bundle after the other, and what is on its way comes to its end", () => Scheduler_SlowsDown(temp));
                 Run("Scheduler asks before each attempt whether something is in the way", () => Scheduler_Obstacle(temp));
                 Run("The content of a catalog is downloaded, without what the app has inside, and the result names what failed", () => Content_OfACatalog(temp));
+                Run("The content of a catalog comes pack by pack, each missing bundle once and after those that it needs", () => Content_InThisOrder(temp));
                 Run("SpeedMeter raises only on Good/Bad transitions (direct rate)", () => SpeedMeter_DirectTransitions());
                 Run("SpeedMeter cumulative sampling honours the check interval", () => SpeedMeter_IntervalGating());
                 Run("DeferredUnloadQueue releases after the frame window", () => DeferredQueue_ReleasesAfterFrames());
@@ -109,6 +112,8 @@ namespace PFound.ContentDelivery.Core.Tests
                 Run("A downloaded catalog gives its bundles file names and never a path", () => CatalogCodec_NamesNoPath());
                 Run("A catalog name says its version, whatever its game and its hash look like", () => CatalogName_SaysItsVersion());
                 Run("A catalog is newer by the version of the app first, then by its number", () => CatalogName_Order());
+                Run("A leftover that cannot be deleted is told once for each file, with the reason", () => FileTrouble_ToldOnce(temp));
+                Run("A download that fails is told with its own error, also when its piece cannot be deleted", () => TransportFile_StuckPiece(temp));
                 Run("Each name of an unfinished file leads to the name of the finished one", () => UnfinishedFile_Names());
                 Run("A pointer names a file in its folder and never a path", () => Pointer_NamesNoPath());
                 Run("The apps of each version have a pointer of their own", () => Pointer_ForOneVersion());
@@ -155,7 +160,7 @@ namespace PFound.ContentDelivery.Core.Tests
             }
             finally
             {
-                try { Directory.Delete(temp, true); } catch { /* best effort temp cleanup */ }
+                Directory.Delete(temp, true);
             }
 
             Console.WriteLine();
@@ -339,6 +344,21 @@ namespace PFound.ContentDelivery.Core.Tests
             AssertEqual("a1.bundle c3.bundle d4.bundle", All(AssetBundleLayout.NameInTheApp), "the same with the ending that Android leaves alone");
         }
 
+        private static void Places_BundleOrCatalog()
+        {
+            foreach (var (name, isBundle, isCatalog) in new[]
+            {
+                ("00112233aabbccdd", true, false), ("00112233aabbccdd.bundle", true, false), ("00112233aabbccdd.bundle.meta", false, false),
+                ("catalog_camp_v1.0_b7_prod_70.lzma", false, true), ("Catalog.JSON", false, true), ("the_catalog", true, false),
+                (AssetBundleLayout.EmbeddedCatalogPointerFileName, false, false), (AssetBundleLayout.RemoteCatalogPointerFileName, false, false),
+            })
+            {
+                AssertEqual(isBundle, AssetBundleLayout.IsShippableBundle(name), "is a bundle: " + name);
+                AssertEqual(isBundle, AssetBundleLayout.IsShippableBundle("catalog/" + name), "wherever it lies: " + name);
+                AssertEqual(isCatalog, AssetBundleLayout.IsCatalog(name), "is a catalog: " + name);
+            }
+        }
+
         private static void Places_InThisOrder(string root)
         {
             string downloads = Path.Combine(Fresh(root), "not there yet");
@@ -418,7 +438,7 @@ namespace PFound.ContentDelivery.Core.Tests
             var provisioner = new BundleProvisioner(server, places, "https://cdn/", diskSpace: new FakeDiskSpace { Free = 0 });
 
             AssertEqual(Package + "/" + bundles[0].Hash + ".bundle", Wait(provisioner.EnsureBundleAsync(bundles[0])), "there it is opened");
-            var progress = new AllProgress();
+            var progress = new Heard<SchedulerProgress>();
             var result = OneThread.Run(() => new DownloadScheduler(provisioner).ProvisionAsync(bundles, progress));
             AssertEqual("2 0", result.Succeeded + " " + result.Failed, "a device without any room can open them");
             AssertEqual(1f, progress.All[progress.All.Count - 1].Fraction, "and the bar is full");
@@ -611,6 +631,20 @@ namespace PFound.ContentDelivery.Core.Tests
         private static string Url(string hash) => "https://cdn/" + hash;
         internal static byte[] Payload(string s) => System.Text.Encoding.UTF8.GetBytes(s);
 
+        /// <summary>Nobody can make or delete files in it until this is disposed.</summary>
+        internal sealed class ReadOnlyFolder : IDisposable
+        {
+            private readonly string _folder;
+
+            public ReadOnlyFolder(string folder)
+            {
+                _folder = folder;
+                File.SetAttributes(folder, FileAttributes.ReadOnly);
+            }
+
+            public void Dispose() => File.SetAttributes(_folder, FileAttributes.Normal);
+        }
+
         private static string Fresh(string root)
         {
             var dir = Path.Combine(root, Guid.NewGuid().ToString("N"));
@@ -705,20 +739,12 @@ namespace PFound.ContentDelivery.Core.Tests
                 return bytes.ToArray();
             }
 
-            public async Task DownloadToFileAsync(string url, string destinationPath, IProgress<long> received, CancellationToken cancellationToken)
-            {
-                string temp = destinationPath + ".tmp";
-                try
+            public Task DownloadToFileAsync(string url, string destinationPath, IProgress<long> received, CancellationToken cancellationToken) =>
+                TransportFile.WriteAsync(destinationPath, async path =>
                 {
-                    using (var file = new FileStream(temp, FileMode.Create)) await ReceiveAsync(url, file, received, cancellationToken);
-                    File.Move(temp, destinationPath);
-                }
-                catch
-                {
-                    File.Delete(temp);
-                    throw;
-                }
-            }
+                    using var file = new FileStream(path, FileMode.Create);
+                    await ReceiveAsync(url, file, received, cancellationToken);
+                });
 
             private async Task ReceiveAsync(string url, Stream into, IProgress<long> received, CancellationToken cancellationToken)
             {
@@ -751,6 +777,11 @@ namespace PFound.ContentDelivery.Core.Tests
         // What can happen to a download.
         internal static Task LineBreaks(CancellationToken _) => throw new NetworkException("the line broke");
         internal static Task IsSilent(CancellationToken cancellationToken) => Task.Delay(Timeout.Infinite, cancellationToken);
+        private static async Task StopsLate(CancellationToken cancellationToken)
+        {
+            try { await IsSilent(cancellationToken); }
+            finally { await Task.Delay(30); }
+        }
         internal static Task DiskIsFull(CancellationToken _) => throw new IOException("Disk full. Path /cache/x", unchecked((int)0x80070027)); // as Unity's .NET says it
 
         /// <summary>A device with so much room, or one that does not say it.</summary>
@@ -793,25 +824,27 @@ namespace PFound.ContentDelivery.Core.Tests
             }
         }
 
-        private sealed class Heard : IProgress<long>
+        private sealed class Heard<T> : IProgress<T>
         {
-            public readonly List<long> All = new List<long>();
+            public readonly List<T> All = new List<T>();
             public readonly HashSet<int> Threads = new HashSet<int>();
 
-            public void Report(long bytes)
+            public void Report(T progress)
             {
                 lock (All)
                 {
-                    All.Add(bytes);
+                    All.Add(progress);
                     Threads.Add(Thread.CurrentThread.ManagedThreadId);
                 }
             }
         }
 
-        private static string FilesIn(string folder)
+        private static string FilesIn(string folder) => NamesOf(Directory.GetFiles(folder));
+
+        private static string NamesOf(IEnumerable<string> paths)
         {
             var names = new List<string>();
-            foreach (string path in Directory.GetFiles(folder)) names.Add(Path.GetFileName(path));
+            foreach (string path in paths) names.Add(Path.GetFileName(path));
             names.Sort(StringComparer.Ordinal);
             return string.Join(", ", names);
         }
@@ -832,10 +865,16 @@ namespace PFound.ContentDelivery.Core.Tests
         // What never ends is a failure too. Without a limit the run would stand still and say nothing.
         private static readonly TimeSpan s_longestWait = TimeSpan.FromSeconds(60);
 
-        private static T Wait<T>(Task<T> task)
+        internal static T Wait<T>(Task<T> task)
         {
-            if (Task.WaitAny(new Task[] { task }, s_longestWait) < 0) throw new TimeoutException("it does not end");
-            try { return task.GetAwaiter().GetResult(); }
+            Wait((Task)task);
+            return task.Result;
+        }
+
+        private static void Wait(Task task)
+        {
+            if (Task.WaitAny(new[] { task }, s_longestWait) < 0) throw new TimeoutException("it does not end");
+            try { task.GetAwaiter().GetResult(); }
             catch (AggregateException e) when (e.InnerException != null) { throw e.InnerException; }
         }
 
@@ -985,17 +1024,6 @@ namespace PFound.ContentDelivery.Core.Tests
                 Assert(all.Add(Catalog.ComputeContentHash(hashes, hasher)), "another content has another hash: " + string.Join(" ", hashes));
         }
 
-        private sealed class CapturingProgress : System.IProgress<SchedulerProgress>
-        {
-            private readonly object _lock = new object();
-            public SchedulerProgress Last;
-            public int MaxCompleted;
-            public void Report(SchedulerProgress p)
-            {
-                lock (_lock) { Last = p; if (p.Completed > MaxCompleted) MaxCompleted = p.Completed; }
-            }
-        }
-
         private static List<CatalogBundle> PublishBundles(FakeTransport transport, int n)
         {
             var bundles = new List<CatalogBundle>(n);
@@ -1017,13 +1045,13 @@ namespace PFound.ContentDelivery.Core.Tests
             var scheduler = new DownloadScheduler(new BundleProvisioner(transport, new BundlePlaces(dir), "https://cdn/"),
                 new DownloadSchedulerOptions { MaxConcurrency = 3, RetryBackoff = TimeSpan.Zero });
 
-            var progress = new CapturingProgress();
+            var progress = new Heard<SchedulerProgress>();
             var result = Wait(scheduler.ProvisionAsync(bundles, progress));
 
             AssertEqual(7, result.Succeeded, "all bundles provisioned");
             AssertEqual(0, result.Failed, "none failed");
             Assert(result.BytesProvisioned > 0, "bytes provisioned tracked");
-            AssertEqual(7, progress.MaxCompleted, "progress reached the total");
+            AssertEqual(7, progress.All.Max(p => p.Completed), "progress reached the total");
             foreach (var p in result.Paths) Assert(p != null && File.Exists(p), "each path cached");
         }
 
@@ -1192,24 +1220,24 @@ namespace PFound.ContentDelivery.Core.Tests
                 File.WriteAllBytes(destinationPath, await DownloadBytesAsync(url, cancellationToken));
         }
 
-        /// <summary>Remembers on which threads it had to work.</summary>
+        /// <summary>Remembers on which threads it had to check something, and calls the test each time.</summary>
         private sealed class WatchedHasher : IContentHasher
         {
             private readonly Sha256ContentHasher _inner = new Sha256ContentHasher();
+            private readonly Action _onCheck;
             public readonly ConcurrentBag<int> Threads = new ConcurrentBag<int>();
 
+            public WatchedHasher() : this(() => { }) { }
+            public WatchedHasher(Action onCheck) { _onCheck = onCheck; }
+
             public string Compute(byte[] data) => _inner.Compute(data);
+            public string ComputeFile(string path) { Check(); return _inner.ComputeFile(path); }
+            public bool Verify(byte[] data, string expectedHash) { Check(); return _inner.Verify(data, expectedHash); }
 
-            public string ComputeFile(string path)
+            private void Check()
             {
                 Threads.Add(Thread.CurrentThread.ManagedThreadId);
-                return _inner.ComputeFile(path);
-            }
-
-            public bool Verify(byte[] data, string expectedHash)
-            {
-                Threads.Add(Thread.CurrentThread.ManagedThreadId);
-                return _inner.Verify(data, expectedHash);
+                _onCheck();
             }
         }
 
@@ -1229,12 +1257,6 @@ namespace PFound.ContentDelivery.Core.Tests
             AssertEqual(3, transport.MostAtOnce, "as many at once as allowed");
             AssertEqual(1, transport.Threads.Count, "one thread asked the transport");
             Assert(transport.Threads.Contains(Thread.CurrentThread.ManagedThreadId), "it is the thread of the caller");
-        }
-
-        private sealed class AllProgress : IProgress<SchedulerProgress>
-        {
-            public readonly List<SchedulerProgress> All = new List<SchedulerProgress>();
-            public void Report(SchedulerProgress progress) => All.Add(progress);
         }
 
         private static List<CatalogBundle> PublishWithSizes(FakeTransport server, params int[] sizes)
@@ -1264,7 +1286,7 @@ namespace PFound.ContentDelivery.Core.Tests
                 var scheduler = new DownloadScheduler(new BundleProvisioner(line, new BundlePlaces(dir), "https://cdn/", maxAttempts: 2),
                     new DownloadSchedulerOptions { MaxConcurrency = atOnce, RetryBackoff = TimeSpan.Zero });
 
-                var progress = new AllProgress();
+                var progress = new Heard<SchedulerProgress>();
                 var result = OneThread.Run(() => scheduler.ProvisionAsync(bundles, progress));
 
                 AssertEqual(4, result.Succeeded, "all of them");
@@ -1288,7 +1310,7 @@ namespace PFound.ContentDelivery.Core.Tests
             // Wrong bytes can be more than the bundle has. The bar does not go over its end, and does not come back from there.
             var liar = new FakeTransport { CorruptFirst = 1 };
             var both = PublishWithSizes(liar, 20, 80);
-            var bytes = new AllProgress();
+            var bytes = new Heard<SchedulerProgress>();
             Wait(new DownloadScheduler(new BundleProvisioner(new BadLine(liar), new BundlePlaces(Fresh(root)), "https://cdn/"),
                 new DownloadSchedulerOptions { Concurrency = SchedulerConcurrency.Sequential }).ProvisionAsync(both, bytes));
             AssertEqual("10 20 20 30 40 50 60 70 80 90 100 100", string.Join(" ", bytes.All.ConvertAll(p => p.BytesProvisioned)), "more than 20 came at first");
@@ -1302,7 +1324,7 @@ namespace PFound.ContentDelivery.Core.Tests
             var scheduler = new DownloadScheduler(new BundleProvisioner(new BadLine(server) { BytesAtOnce = 100 }, new BundlePlaces(Fresh(root)), "https://cdn/"),
                 new DownloadSchedulerOptions { Concurrency = SchedulerConcurrency.Sequential });
 
-            var progress = new AllProgress();
+            var progress = new Heard<SchedulerProgress>();
             var result = OneThread.Run(() => scheduler.ProvisionAsync(bundles, progress));
 
             AssertEqual("100 200 200 300 400 400", string.Join(" ", progress.All.ConvertAll(p => p.BytesProvisioned)), "the bytes are counted all the same");
@@ -1321,7 +1343,7 @@ namespace PFound.ContentDelivery.Core.Tests
             var scheduler = new DownloadScheduler(new BundleProvisioner(server, new BundlePlaces(Fresh(root)), "https://cdn/", maxAttempts: 2),
                 new DownloadSchedulerOptions { MaxItemRetries = 2, RetryBackoff = TimeSpan.Zero, IntegrityRetryBackoff = TimeSpan.Zero });
 
-            var progress = new AllProgress();
+            var progress = new Heard<SchedulerProgress>();
             var result = OneThread.Run(() => scheduler.ProvisionAsync(bundles, progress));
 
             AssertEqual("2 2", result.Succeeded + " " + result.Failed, "two of four");
@@ -1371,6 +1393,30 @@ namespace PFound.ContentDelivery.Core.Tests
 
             var nothingInside = new CatalogContentDownloader(server, new BundlePlaces(Fresh(root)), remote, new Sha256ContentHasher());
             AssertEqual(3, Wait(nothingInside.DownloadCatalogContentAsync(catalog)).Succeeded, "an app that has nothing inside needs them all");
+        }
+
+        private static void Content_InThisOrder(string root)
+        {
+            CatalogBundle Bundle(string name, params string[] needs) => new CatalogBundle { Name = name, Hash = "hash-of-" + name, Dependencies = needs };
+            CatalogPack Pack(string name, params string[] bundles) => new CatalogPack { Name = name, Bundles = bundles };
+
+            var menu = Bundle("menu");
+            var sky = Bundle("sky", "rain");
+            menu.Local = true;
+            var places = new BundlePlaces(CatalogOf(menu), Package, Fresh(root));
+            File.WriteAllText(places.PathOfDownload(sky), "it is there, but not what it needs");
+            var catalog = new Catalog(
+                new[]
+                {
+                    Bundle("hut", "wood"), sky, Bundle("tree", "leaves"), Bundle("bush", "leaves", "menu"), menu,
+                    Bundle("rope"), Bundle("rain"), Bundle("leaves"), Bundle("wood"),
+                },
+                Array.Empty<CatalogAsset>(), packs: new[] { Pack("forest", "tree", "bush"), Pack("garden", "bush", "menu") });
+
+            var queue = new CatalogContentDownloader(new FakeTransport(), places, new RemoteContentConfig("https://cdn", "Android", null), new Sha256ContentHasher())
+                .BuildDownloadQueue(catalog);
+            AssertEqual("leaves tree bush, wood hut rope rain", string.Join(" ", queue.Take(3).Select(b => b.Name)) + ", " + string.Join(" ", queue.Skip(3).Select(b => b.Name)),
+                "the packs, then the others in the order of the catalog, and nothing that is there");
         }
 
         private static void Scheduler_NoRoom(string root)
@@ -1482,11 +1528,6 @@ namespace PFound.ContentDelivery.Core.Tests
                 using var cancelled = new CancellationTokenSource();
                 var line = new BadLine(server);
                 if (isWaiting) line.Trouble(0, LineBreaks);
-                async Task StopsLate(CancellationToken cancellationToken)
-                {
-                    try { await IsSilent(cancellationToken); }
-                    finally { await Task.Delay(30); }
-                }
                 line.Trouble(50, StopsLate).Trouble(80, StopsLate).Trouble(0, StopsLate);
                 var scheduler = new DownloadScheduler(new BundleProvisioner(line, new BundlePlaces(dir), "https://cdn/", maxAttempts: 1),
                     new DownloadSchedulerOptions { MaxConcurrency = 3, RetryBackoff = TimeSpan.FromHours(1) });
@@ -1525,11 +1566,10 @@ namespace PFound.ContentDelivery.Core.Tests
             options.MaxItemRetries = 2;
             int mostAtOnce = 0;
             BadLine silent = null;
-            async Task FallsSilent(CancellationToken cancellationToken)
+            Task FallsSilent(CancellationToken cancellationToken)
             {
                 mostAtOnce = Math.Max(mostAtOnce, silent.Running);
-                try { await IsSilent(cancellationToken); }
-                finally { await Task.Delay(30); }
+                return StopsLate(cancellationToken);
             }
             silent = new BadLine(server).Trouble(50, FallsSilent).Trouble(70, FallsSilent);
             var dir = Fresh(root);
@@ -1560,7 +1600,7 @@ namespace PFound.ContentDelivery.Core.Tests
             var options = new DownloadSchedulerOptions { StallTimeout = TimeSpan.FromMilliseconds(600), MaxItemRetries = 1 };
             OneThread.Run(async () =>
             {
-                var progress = new AllProgress();
+                var progress = new Heard<SchedulerProgress>();
                 var clock = System.Diagnostics.Stopwatch.StartNew();
                 var load = provisioner.EnsureBundleAsync(bundles[0]); // does not want to know how much has arrived
                 var result = await new DownloadScheduler(provisioner, options).ProvisionAsync(bundles, progress);
@@ -1686,15 +1726,8 @@ namespace PFound.ContentDelivery.Core.Tests
             var dir = Fresh(root);
             var raw = new byte[200 * 1024];
             new Random(5).NextBytes(raw);
-            byte[] packed = CompressionCodecs.Default.Compress(raw);
-            var bundles = new[]
-            {
-                new CatalogBundle { Name = "plain", Hash = ContentHash.Compute(raw) },
-                new CatalogBundle { Name = "packed", Hash = ContentHash.Compute(packed), UncompressedHash = "unpacked", Compression = BundleCompression.Lzma },
-            };
             var transport = new FakeTransport();
-            transport.Put(Url(bundles[0].Hash), raw);
-            transport.Put(Url(bundles[1].Hash), packed);
+            var bundles = PublishBothKinds(transport, raw);
 
             // A preload and a load, each with a provisioner of its own on the same cache.
             var hasher = new WatchedHasher();
@@ -1778,14 +1811,12 @@ namespace PFound.ContentDelivery.Core.Tests
 
         private static void Ensure_TellsThoseWhoWait(string root)
         {
-            foreach (int i in new[] { 0, 1 })
+            foreach (var (dir, server, bundle) in BothKinds(root))
             {
-                var server = new FakeTransport();
-                var bundle = PublishBothKinds(server)[i];
                 var goesOn = new TaskCompletionSource<bool>();
                 var line = new BadLine(server) { BytesAtOnce = 100, Pause = TimeSpan.FromMilliseconds(1) }
                     .Trouble(300, LineBreaks).Trouble(200, _ => goesOn.Task);
-                var provisioner = new BundleProvisioner(line, new BundlePlaces(Fresh(root)), "https://cdn/");
+                var provisioner = new BundleProvisioner(line, new BundlePlaces(dir), "https://cdn/");
 
                 OneThread.Run(async () =>
                 {
@@ -1794,7 +1825,7 @@ namespace PFound.ContentDelivery.Core.Tests
                     await Until(() => server.Calls == 2, "the second attempt");
 
                     using var cancelled = new CancellationTokenSource();
-                    Heard waits = new Heard(), leaves = new Heard();
+                    Heard<long> waits = new Heard<long>(), leaves = new Heard<long>();
                     var waiting = provisioner.EnsureBundleAsync(bundle, waits, CancellationToken.None);
                     var leaving = provisioner.EnsureBundleAsync(bundle, leaves, cancelled.Token);
                     await Until(() => leaves.All.Contains(200), "200 bytes, told to one who waits");
@@ -1818,63 +1849,59 @@ namespace PFound.ContentDelivery.Core.Tests
             }
         }
 
-        // A plain bundle and a packed one: they come in two ways, and the same can happen to both.
+        // A plain bundle and a packed one: they come in two ways, and the same can happen to both. Each has an empty folder and a
+        // server of its own.
+        private static IEnumerable<(string Dir, FakeTransport Server, CatalogBundle Bundle)> BothKinds(string root)
+        {
+            foreach (int kind in new[] { 0, 1 })
+            {
+                var server = new FakeTransport();
+                yield return (Fresh(root), server, PublishBothKinds(server)[kind]);
+            }
+        }
+
         private static CatalogBundle[] PublishBothKinds(FakeTransport server)
         {
             var raw = new byte[500];
             new Random(11).NextBytes(raw);
+            return PublishBothKinds(server, raw);
+        }
+
+        private static CatalogBundle[] PublishBothKinds(FakeTransport server, byte[] raw, string unpackedHash = "unpacked")
+        {
             byte[] packed = CompressionCodecs.Default.Compress(raw);
             server.Put(Url(ContentHash.Compute(raw)), raw);
             server.Put(Url(ContentHash.Compute(packed)), packed);
             return new[]
             {
                 new CatalogBundle { Name = "plain", Hash = ContentHash.Compute(raw), SizeBytes = raw.Length },
-                new CatalogBundle { Name = "packed", Hash = ContentHash.Compute(packed), UncompressedHash = "unpacked", Compression = BundleCompression.Lzma, SizeBytes = packed.Length },
+                new CatalogBundle { Name = "packed", Hash = ContentHash.Compute(packed), UncompressedHash = unpackedHash, Compression = BundleCompression.Lzma, SizeBytes = packed.Length },
             };
         }
 
         private static void Ensure_OtherNameUntilChecked(string root)
         {
-            foreach (int i in new[] { 0, 1 })
+            foreach (var (dir, server, bundle) in BothKinds(root))
             {
-                var dir = Fresh(root);
-                var server = new FakeTransport();
-                var bundle = PublishBothKinds(server)[i];
+                bool isPlain = bundle.Compression == BundleCompression.None;
                 string during = null;
                 var line = new BadLine(server).Trouble(100, _ => { during = FilesIn(dir); return Task.CompletedTask; });
                 string whileChecked = null;
-                var hasher = new CallingHasher(() => whileChecked = FilesIn(dir));
+                var hasher = new WatchedHasher(() => whileChecked = FilesIn(dir));
                 var provisioner = new BundleProvisioner(line, new BundlePlaces(dir), "https://cdn/", hasher: hasher);
 
                 string path = Wait(provisioner.EnsureBundleAsync(bundle));
                 string name = Path.GetFileName(path);
-                AssertEqual(i == 0 ? name + ".part.tmp" : "", during, "while it comes: a file that says so, or only memory");
-                AssertEqual(i == 0 ? name + ".part" : "", whileChecked, "while it is checked it has not its name yet");
+                AssertEqual(isPlain ? name + ".part.tmp" : "", during, "while it comes: a file that says so, or only memory");
+                AssertEqual(isPlain ? name + ".part" : "", whileChecked, "while it is checked it has not its name yet");
                 AssertEqual(name, FilesIn(dir), "then it has, and nothing else is there");
             }
         }
 
-        /// <summary>Calls the test each time that it has to check something.</summary>
-        private sealed class CallingHasher : IContentHasher
-        {
-            private readonly Sha256ContentHasher _inner = new Sha256ContentHasher();
-            private readonly Action _onCheck;
-
-            public CallingHasher(Action onCheck) { _onCheck = onCheck; }
-
-            public string Compute(byte[] data) => _inner.Compute(data);
-            public string ComputeFile(string path) { _onCheck(); return _inner.ComputeFile(path); }
-            public bool Verify(byte[] data, string expectedHash) { _onCheck(); return _inner.Verify(data, expectedHash); }
-        }
-
         private static void Ensure_LineBreaks(string root)
         {
-            foreach (int i in new[] { 0, 1 })
+            foreach (var (dir, server, bundle) in BothKinds(root))
             {
-                var dir = Fresh(root);
-                var server = new FakeTransport();
-                var bundle = PublishBothKinds(server)[i];
-
                 var always = new BadLine(server).Trouble(50, LineBreaks).Trouble(0, LineBreaks).Trouble(490, LineBreaks);
                 var error = Catch<RetryCountExceededException>(
                     () => Wait(new BundleProvisioner(always, new BundlePlaces(dir), "https://cdn/").EnsureBundleAsync(bundle)), "three times is enough");
@@ -1891,11 +1918,9 @@ namespace PFound.ContentDelivery.Core.Tests
 
         private static void Ensure_WrongBytes(string root)
         {
-            foreach (int i in new[] { 0, 1 })
+            foreach (var (dir, server, bundle) in BothKinds(root))
             {
-                var dir = Fresh(root);
-                var server = new FakeTransport { Corrupt = true };
-                var bundle = PublishBothKinds(server)[i];
+                server.Corrupt = true;
                 var provisioner = new BundleProvisioner(new BadLine(server), new BundlePlaces(dir), "https://cdn/");
 
                 var error = Catch<RetryCountExceededException>(() => Wait(provisioner.EnsureBundleAsync(bundle)), "never the right ones");
@@ -1931,11 +1956,8 @@ namespace PFound.ContentDelivery.Core.Tests
 
         private static void Ensure_NoRoom(string root)
         {
-            foreach (int i in new[] { 0, 1 })
+            foreach (var (dir, server, bundle) in BothKinds(root))
             {
-                var dir = Fresh(root);
-                var server = new FakeTransport();
-                var bundle = PublishBothKinds(server)[i];
                 var space = new FakeDiskSpace { Free = bundle.SizeBytes - 1 };
                 var line = new BadLine(server);
                 var provisioner = new BundleProvisioner(line, new BundlePlaces(dir), "https://cdn/", diskSpace: space);
@@ -1997,11 +2019,8 @@ namespace PFound.ContentDelivery.Core.Tests
 
         private static void Ensure_CancelledInTheMiddle(string root)
         {
-            foreach (int i in new[] { 0, 1 })
+            foreach (var (dir, server, bundle) in BothKinds(root))
             {
-                var dir = Fresh(root);
-                var server = new FakeTransport();
-                var bundle = PublishBothKinds(server)[i];
                 using var cancelled = new CancellationTokenSource();
                 bool hasStopped = false;
                 // It needs a moment to stop, as a real one does.
@@ -2022,12 +2041,9 @@ namespace PFound.ContentDelivery.Core.Tests
 
         private static void Ensure_Leftovers(string root)
         {
-            foreach (int i in new[] { 0, 1 })
-                foreach (bool isRight in new[] { false, true })
+            foreach (bool isRight in new[] { false, true })
+                foreach (var (dir, server, bundle) in BothKinds(root))
                 {
-                    var dir = Fresh(root);
-                    var server = new FakeTransport();
-                    var bundle = PublishBothKinds(server)[i];
                     var provisioner = new BundleProvisioner(new BadLine(server), new BundlePlaces(dir), "https://cdn/");
                     string path = provisioner.GetCachePath(bundle);
                     byte[] left = isRight ? Wait(server.DownloadBytesAsync(Url(PublishBothKinds(server)[0].Hash))) : Payload("half a bun");
@@ -2053,11 +2069,8 @@ namespace PFound.ContentDelivery.Core.Tests
         // On a computer two programs can have the same folder: the editor and the app, or the app twice.
         private static void Ensure_SomebodyElseIsFaster(string root)
         {
-            foreach (int i in new[] { 0, 1 })
+            foreach (var (dir, server, bundle) in BothKinds(root))
             {
-                var dir = Fresh(root);
-                var server = new FakeTransport();
-                var bundle = PublishBothKinds(server)[i];
                 string path = null;
                 var line = new BadLine(server).Trouble(100, _ => { File.WriteAllText(path, "from the other one"); return Task.CompletedTask; });
                 var provisioner = new BundleProvisioner(line, new BundlePlaces(dir), "https://cdn/");
@@ -2080,21 +2093,104 @@ namespace PFound.ContentDelivery.Core.Tests
 
         private static void Ensure_TellsWhatArrives(string root)
         {
-            foreach (int i in new[] { 0, 1 })
+            foreach (var (dir, server, bundle) in BothKinds(root))
             {
-                var server = new FakeTransport();
-                var bundle = PublishBothKinds(server)[i];
                 var line = new BadLine(server) { BytesAtOnce = 200 }.Trouble(400, LineBreaks);
 
-                var heard = new Heard();
-                Wait(new BundleProvisioner(line, new BundlePlaces(Fresh(root)), "https://cdn/").EnsureBundleAsync(bundle, heard, CancellationToken.None));
+                var heard = new Heard<long>();
+                Wait(new BundleProvisioner(line, new BundlePlaces(dir), "https://cdn/").EnsureBundleAsync(bundle, heard, CancellationToken.None));
                 string end = bundle.SizeBytes + ", " + bundle.SizeBytes; // the transport and then the one who has the file
                 AssertEqual("200, 400, 200, 400, " + end, string.Join(", ", heard.All), "as it comes, from the beginning for each attempt");
 
-                var atTheEnd = new Heard();
+                var atTheEnd = new Heard<long>();
                 Wait(new BundleProvisioner(server, new BundlePlaces(Fresh(root)), "https://cdn/").EnsureBundleAsync(bundle, atTheEnd, CancellationToken.None));
                 AssertEqual(bundle.SizeBytes.ToString(), string.Join(", ", atTheEnd.All), "a transport that cannot be watched: all of it at once");
             }
+        }
+
+        private static void TransportFile_WholeOrNothing(string root)
+        {
+            string folder = Path.Combine(Fresh(root), "not there yet"), path = Path.Combine(folder, "pack");
+            Wait(TransportFile.WriteAsync(path, Payload("old")));
+            AssertThere("pack", "old", "a transport that has all bytes at once");
+            Wait(TransportFile.WriteAsync(path, async given =>
+            {
+                File.WriteAllText(given, "half");
+                await Task.Yield();
+                AssertThere("pack, pack.tmp", "old", "while the new one comes");
+                File.WriteAllText(given, "new");
+            }));
+            AssertThere("pack", "new", "it takes the place of the older one");
+
+            foreach (Func<string, Task> fails in new Func<string, Task>[]
+            {
+                given => throw new NetworkException("before the first byte"),
+                async given =>
+                {
+                    File.WriteAllText(given, "half");
+                    await Task.Yield();
+                    throw new NetworkException("in the middle");
+                },
+            })
+            {
+                AssertThrows<NetworkException>(() => Wait(TransportFile.WriteAsync(path, fails)), "the error is told to the one who asked");
+                AssertThere("pack", "new", "nothing of it is left, and the older one stays");
+            }
+
+            void AssertThere(string files, string whole, string when)
+            {
+                AssertEqual(files, FilesIn(folder), when);
+                AssertEqual(whole, File.ReadAllText(path), when);
+            }
+        }
+
+        /// <summary>What <see cref="FileTrouble"/> tells from now on, like in an app that has just begun.</summary>
+        internal static ConcurrentQueue<string> HearFileTrouble()
+        {
+            var told = new ConcurrentQueue<string>();
+            FileTrouble.TellTo(told.Enqueue);
+            return told;
+        }
+
+        private static void FileTrouble_ToldOnce(string root)
+        {
+            string folder = Fresh(root), lake = Path.Combine(folder, "lake"), sea = Path.Combine(folder, "sea");
+            var told = HearFileTrouble();
+            foreach (string piece in new[] { lake + ".part", lake + ".part.tmp", sea + ".tmp" }) File.WriteAllText(piece, "half");
+
+            using (new ReadOnlyFolder(folder))
+            {
+                for (int time = 1; time <= 3; time++) UnfinishedFile.Delete(lake);
+                AssertEqual("lake.part.tmp, lake.part", string.Join(", ", told.Select(text => Path.GetFileName(text.Split('\'')[1]))), "each file once");
+                Assert(told.All(text => text.Contains("' cannot be deleted: Access to the path")), "with its reason, and not: " + told.First());
+                UnfinishedFile.Delete(sea);
+                AssertEqual(3, told.Count, "another file is news");
+
+                told = HearFileTrouble();
+                UnfinishedFile.Delete(sea);
+                AssertEqual(1, told.Count, "and so is the same one when the app runs anew");
+            }
+            UnfinishedFile.Delete(lake);
+            UnfinishedFile.Delete(sea);
+            AssertEqual("", FilesIn(folder), "now they can go");
+            UnfinishedFile.Delete(Path.Combine(folder, "not there", "lake"));
+            AssertEqual(1, told.Count, "what is not there is no trouble");
+        }
+
+        private static void TransportFile_StuckPiece(string root)
+        {
+            string folder = Fresh(root), path = Path.Combine(folder, "pack");
+            var told = HearFileTrouble();
+            ReadOnlyFolder locked = null;
+            AssertThrows<NetworkException>(() => Wait(TransportFile.WriteAsync(path, given =>
+            {
+                File.WriteAllText(given, "half");
+                locked = new ReadOnlyFolder(folder);
+                throw new NetworkException("the line broke");
+            })), "who has asked hears why there is no file");
+            locked.Dispose();
+            AssertEqual("pack.tmp", FilesIn(folder), "the piece could not be deleted");
+            Assert(told.Single().StartsWith("'" + path + ".tmp' cannot be deleted: ", StringComparison.Ordinal), "and that is told too");
         }
 
         private static void DiskSpace_OfTheFolder(string root)
@@ -2118,15 +2214,8 @@ namespace PFound.ContentDelivery.Core.Tests
         {
             var dir = Fresh(root);
             byte[] raw = Payload("the bundle as Unity opens it, as Unity opens it, as Unity opens it");
-            byte[] packed = CompressionCodecs.Default.Compress(raw);
-            var bundles = new[]
-            {
-                new CatalogBundle { Name = "plain", Hash = ContentHash.Compute(raw) },
-                new CatalogBundle { Name = "packed", Hash = ContentHash.Compute(packed), UncompressedHash = "1" + ContentHash.Compute(raw).Substring(1), Compression = BundleCompression.Lzma },
-            };
             var transport = new FakeTransport();
-            transport.Put(Url(bundles[0].Hash), raw);
-            transport.Put(Url(bundles[1].Hash), packed);
+            var bundles = PublishBothKinds(transport, raw, unpackedHash: "1" + ContentHash.Compute(raw).Substring(1));
             var hasher = new WatchedHasher();
             var provisioner = new BundleProvisioner(transport, new BundlePlaces(dir), "https://cdn/", hasher: hasher);
 
@@ -2201,14 +2290,12 @@ namespace PFound.ContentDelivery.Core.Tests
             string path = Wait(provisioner.EnsureBundleAsync(bundle));
             File.WriteAllBytes(path, Payload("half a bun"));
 
-            File.SetAttributes(dir, FileAttributes.ReadOnly); // takes the right to delete in it
-            try
+            using (new ReadOnlyFolder(dir))
             {
                 var (retryable, why) = Wait(provisioner.DeleteDamagedAsync(bundle));
                 Assert(!retryable && File.Exists(path), "it is still there");
                 Assert(why.Contains("has wrong bytes and cannot be deleted: Access to the path"), "the reason is told, and not: " + why);
             }
-            finally { File.SetAttributes(dir, FileAttributes.Normal); }
 
             Assert(Wait(provisioner.DeleteDamagedAsync(bundle)).Retryable, "the next one who cannot open it tries again");
         }
@@ -2787,8 +2874,7 @@ namespace PFound.ContentDelivery.Core.Tests
                 for (int i = 0; i < answers; i++) line.Trouble(int.MaxValue, null);
                 line.Trouble(20, IsSilent);
                 AssertShippedOpens(Acquire(line, Fresh(root), pointerTimeLimit: pointer, catalogTimeLimit: catalog), "did not come within 0", "it falls silent in the middle");
-                for (int i = 0; i < 100 && line.Running > 0; i++) Thread.Sleep(10);
-                AssertEqual(0, line.Running, "the download is cancelled then");
+                Wait(Until(() => line.Running == 0, "the download is cancelled then"));
             }
 
             // One that ends with an error when it is cancelled has nobody any more who looks at it. Apps report such errors.
@@ -2895,10 +2981,7 @@ namespace PFound.ContentDelivery.Core.Tests
 
             FolderSweep.KeepOnly(dir, new HashSet<string> { "pack1", "pointer.txt", "not written", "Kept" });
 
-            var left = new List<string>();
-            foreach (string path in Directory.GetFileSystemEntries(dir)) left.Add(Path.GetFileName(path));
-            left.Sort(StringComparer.Ordinal);
-            AssertEqual("Kept, Kept.meta, pack1, pack1.meta, pointer.txt", string.Join(", ", left), "the build and nothing else");
+            AssertEqual("Kept, Kept.meta, pack1, pack1.meta, pointer.txt", NamesOf(Directory.GetFileSystemEntries(dir)), "the build and nothing else");
             AssertEqual("pack1", File.ReadAllText(Path.Combine(dir, "pack1")), "what stays is not touched");
             Assert(File.Exists(Path.Combine(dir, "Kept", "deep", "pack1")), "and a folder keeps all that is in it");
         }
@@ -3602,13 +3685,13 @@ namespace PFound.ContentDelivery.Core.Tests
             if (!condition) throw new Exception("assertion failed: " + what);
         }
 
-        internal static void AssertEqual(object expected, object actual, string what)
+        internal static void AssertEqual<T>(T expected, T actual, string what)
         {
             if (!Equals(expected, actual))
                 throw new Exception("expected <" + expected + "> but got <" + actual + "> for " + what);
         }
 
-        private static void AssertThrows<TException>(Action action, string what) where TException : Exception
+        internal static void AssertThrows<TException>(Action action, string what) where TException : Exception
         {
             try { action(); }
             catch (TException) { return; }

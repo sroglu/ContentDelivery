@@ -310,7 +310,7 @@ namespace PFound.ContentDelivery.Core
 
     /// <summary>
     /// The folder of the downloads, as far as the note and the rules need it. What does not work there is an answer and no
-    /// exception, because a start goes on without it.
+    /// exception, because a start goes on without it. The real one tells the reason, see <see cref="FileTrouble"/>.
     /// </summary>
     internal interface IDownloadsFolder
     {
@@ -348,7 +348,7 @@ namespace PFound.ContentDelivery.Core
         public bool TryRead(string file, out byte[] bytes)
         {
             byte[] read = Array.Empty<byte>();
-            bool isRead = File.Exists(PathOf(file)) && Try(() => read = File.ReadAllBytes(PathOf(file)));
+            bool isRead = File.Exists(PathOf(file)) && Try(PathOf(file), "read", () => read = File.ReadAllBytes(PathOf(file)));
             bytes = read;
             return isRead;
         }
@@ -363,7 +363,7 @@ namespace PFound.ContentDelivery.Core
         public bool TryHash(string file, IContentHasher hasher, out string hash)
         {
             string computed = string.Empty;
-            bool isRead = File.Exists(PathOf(file)) && Try(() => computed = hasher.ComputeFile(PathOf(file)));
+            bool isRead = File.Exists(PathOf(file)) && Try(PathOf(file), "read", () => computed = hasher.ComputeFile(PathOf(file)));
             hash = computed;
             return isRead;
         }
@@ -372,36 +372,37 @@ namespace PFound.ContentDelivery.Core
         {
             var names = new List<string>();
             if (!Directory.Exists(_path)) return names; // nothing was ever loaded
-            Try(() =>
+            Try(_path, "read", () =>
             {
                 foreach (string path in Directory.GetFiles(_path)) names.Add(Path.GetFileName(path));
             });
             return names;
         }
 
-        public bool TryWriteUnfinished(string file, byte[] bytes) => Try(() =>
+        public bool TryWriteUnfinished(string file, byte[] bytes) => Try(PathOf(file), "written", () =>
         {
             Directory.CreateDirectory(_path);
             File.WriteAllBytes(UnfinishedFile.NameOf(PathOf(file)), bytes);
         });
 
-        public bool TryFinish(string file) => Try(() => UnfinishedFile.Finish(PathOf(file)));
+        public bool TryFinish(string file) => Try(PathOf(file), "written", () => UnfinishedFile.Finish(PathOf(file)));
 
-        public void MakeEmpty(string file) => Try(() => File.WriteAllBytes(PathOf(file), Array.Empty<byte>()));
+        public void MakeEmpty(string file) => Try(PathOf(file), "written", () => File.WriteAllBytes(PathOf(file), Array.Empty<byte>()));
 
-        public void Delete(string file) => Try(() => File.Delete(PathOf(file)));
+        public void Delete(string file) => FileTrouble.DeleteOrTell(PathOf(file));
 
         private string PathOf(string file) => Path.Combine(_path, file);
 
-        private static bool Try(Action work)
+        private static bool Try(string path, string what, Action work)
         {
             try
             {
                 work();
                 return true;
             }
-            catch (Exception e) when (e is IOException || e is UnauthorizedAccessException)
+            catch (Exception e) when (FileError.Is(e))
             {
+                FileTrouble.Tell(path, what, e);
                 return false;
             }
         }

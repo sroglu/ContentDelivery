@@ -13,7 +13,7 @@ namespace PFound.ContentDelivery.Core
 
         // The names that a piece can have: the one that a transport makes of ours, ours, and the one of earlier versions. In the
         // order in which a file gets them, so that LengthOf finds a file that is just being renamed.
-        private static readonly string[] s_endings = { Ending + ".tmp", Ending, ".tmp" };
+        private static readonly string[] s_endings = { Ending + TransportFile.Ending, Ending, TransportFile.Ending };
 
         /// <summary>The name of the file while it is written.</summary>
         public static string NameOf(string path) => path + Ending;
@@ -51,18 +51,11 @@ namespace PFound.ContentDelivery.Core
 
         /// <summary>
         /// Takes away what is there of the unfinished file. What cannot be deleted does no harm: nobody reads it, and the next
-        /// download writes over it or says why it cannot.
+        /// download writes over it or says why it cannot. <see cref="FileTrouble"/> tells it.
         /// </summary>
         public static void Delete(string path)
         {
-            foreach (string ending in s_endings)
-            {
-                try
-                {
-                    if (File.Exists(path + ending)) File.Delete(path + ending);
-                }
-                catch (Exception e) when (e is IOException || e is UnauthorizedAccessException) { }
-            }
+            foreach (string ending in s_endings) FileTrouble.DeleteOrTell(path + ending);
         }
     }
 }

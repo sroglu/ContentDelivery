@@ -18,6 +18,7 @@ namespace PFound.ContentDelivery.Editor
 
         // The currently-registered source, so a toggle/refresh can remove exactly it.
         private static EditorAssetSource s_registered;
+        private static bool s_isRegistered;
 
         static EditorFastPathMode()
         {
@@ -56,15 +57,13 @@ namespace PFound.ContentDelivery.Editor
         /// </summary>
         public static void Sync()
         {
-            if (s_registered != null)
-            {
-                AssetManager.UnregisterSource(s_registered);
-                s_registered = null;
-            }
+            if (s_isRegistered) AssetManager.UnregisterSource(s_registered);
+            s_isRegistered = false;
             if (!Enabled) return;
 
             s_registered = new EditorAssetSource(EditorAddressMap.Build());
             AssetManager.RegisterSource(s_registered, AssetSourcePlace.Project);
+            s_isRegistered = true;
         }
     }
 }

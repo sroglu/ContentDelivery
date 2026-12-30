@@ -5,6 +5,7 @@ using System.Text.RegularExpressions;
 using NUnit.Framework;
 using UnityEngine;
 using UnityEngine.TestTools;
+using static PFound.ContentDelivery.Tests.TestTools;
 
 namespace PFound.ContentDelivery.Tests
 {
@@ -18,7 +19,7 @@ namespace PFound.ContentDelivery.Tests
         [SetUp]
         public void SetUp()
         {
-            _root = Path.Combine(Application.temporaryCachePath, "pf_cd_downloads_" + Guid.NewGuid().ToString("N"));
+            _root = NewPlace("downloads");
             foreach (string file in new[]
             {
                 "AssetBundles/Android/a1", "AssetBundles/iOS/b2", "PFoundContent/cache/c3", // of earlier versions

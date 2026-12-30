@@ -127,11 +127,17 @@ namespace PFound.ContentDelivery.Core
 
             bool isSidecar =
                 leaf.EndsWith(".meta", StringComparison.OrdinalIgnoreCase) ||
-                leaf.StartsWith("catalog", StringComparison.OrdinalIgnoreCase) ||
+                IsCatalog(leaf) ||
                 string.Equals(leaf, EmbeddedCatalogPointerFileName, StringComparison.OrdinalIgnoreCase) ||
                 IsRemoteCatalogPointer(leaf);
             return !isSidecar;
         }
+
+        /// <summary>
+        /// Whether a file with this name is a catalog, see <see cref="CatalogNameVersion.Compose"/>. Capital letters do not matter,
+        /// as on many disks.
+        /// </summary>
+        public static bool IsCatalog(string fileName) => fileName.StartsWith("catalog", StringComparison.OrdinalIgnoreCase);
 
         private static string LeafName(string path)
         {

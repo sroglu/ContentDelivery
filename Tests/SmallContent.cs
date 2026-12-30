@@ -1,4 +1,5 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -6,9 +7,11 @@ using System.Text;
 using NUnit.Framework;
 using UnityEditor;
 using UnityEngine;
+using UnityEngine.TestTools;
 using PFound.ContentDelivery.Core;
 using PFound.ContentDelivery.Editor;
 using PFound.ContentDelivery.Transport;
+using static PFound.ContentDelivery.Tests.TestTools;
 using Object = UnityEngine.Object;
 
 namespace PFound.ContentDelivery.Tests
@@ -27,16 +30,25 @@ namespace PFound.ContentDelivery.Tests
         [OneTimeSetUp]
         public void MakeFolder()
         {
-            Root = Path.Combine(Application.temporaryCachePath, "pf_cd_small_" + Guid.NewGuid().ToString("N"));
+            Root = NewPlace("small");
             if (!AssetDatabase.IsValidFolder(Folder)) AssetDatabase.CreateFolder("Assets", Path.GetFileName(Folder));
         }
 
         [OneTimeTearDown]
         public void Cleanup()
         {
-            AssetDatabase.DeleteAsset(Folder);
+            bool isGone = AssetDatabase.DeleteAsset(Folder);
             if (Directory.Exists(Root)) Directory.Delete(Root, true);
             AssetDatabase.Refresh();
+            Assert.IsTrue(isGone, Folder);
+        }
+
+        // The last of all ends of a test, also after those of the classes above: one that closes what it has started still needs it.
+        [UnityTearDown]
+        public IEnumerator ForgetWhatWasStarted()
+        {
+            ForgetTheApp();
+            yield break;
         }
 
         // ----- making files -----
@@ -51,9 +63,13 @@ namespace PFound.ContentDelivery.Tests
         protected static void MakePicture(string name)
         {
             var random = new System.Random(name.Length);
-            var picture = new Texture2D(64, 64, TextureFormat.RGBA32, false);
-            picture.SetPixels32(Enumerable.Range(0, 64 * 64)
-                .Select(_ => new Color32((byte)random.Next(256), (byte)random.Next(256), (byte)random.Next(256), 255)).ToArray());
+            MakePicture(name, 64, () => new Color32((byte)random.Next(256), (byte)random.Next(256), (byte)random.Next(256), 255));
+        }
+
+        protected static void MakePicture(string name, int size, Func<Color32> pixel)
+        {
+            var picture = new Texture2D(size, size, TextureFormat.RGBA32, false);
+            picture.SetPixels32(Enumerable.Range(0, size * size).Select(_ => pixel()).ToArray());
             File.WriteAllBytes($"{Folder}/{name}.png", picture.EncodeToPNG());
             Object.DestroyImmediate(picture);
             AssetDatabase.ImportAsset($"{Folder}/{name}.png");
@@ -62,9 +78,16 @@ namespace PFound.ContentDelivery.Tests
         protected static void MakeSprite(string name)
         {
             MakePicture(name);
+            TurnIntoSprite(name);
+        }
+
+        protected static void TurnIntoSprite(string name, bool hasReadablePixels = false)
+        {
             var importer = (TextureImporter)AssetImporter.GetAtPath($"{Folder}/{name}.png");
             importer.textureType = TextureImporterType.Sprite;
             importer.spriteImportMode = SpriteImportMode.Single;
+            importer.isReadable = hasReadablePixels;
+            if (hasReadablePixels) importer.textureCompression = TextureImporterCompression.Uncompressed;
             importer.SaveAndReimport();
         }
 
@@ -100,6 +123,26 @@ namespace PFound.ContentDelivery.Tests
 
         protected static void MakeMaterial(string name, Shader shader, Texture picture = null) =>
             AssetDatabase.CreateAsset(new Material(shader) { mainTexture = picture }, $"{Folder}/{name}.mat");
+
+        // Materials with one shader, and each with a picture of its own.
+        protected static void MakePainted(params string[] names)
+        {
+            MakeShader("Painted");
+            foreach (string name in names)
+            {
+                MakePicture(name);
+                MakeMaterial(name, Load<Shader>("Painted.shader"), Load<Texture2D>(name + ".png"));
+            }
+        }
+
+        protected static void Repaint(int scale, params string[] materials)
+        {
+            foreach (string name in materials) Load<Material>(name + ".mat").mainTextureScale = new Vector2(scale, scale);
+            AssetDatabase.SaveAssets();
+        }
+
+        protected static string ScriptOf(string prefab) =>
+            AssetDatabase.GetAssetPath(MonoScript.FromMonoBehaviour(Load<GameObject>(prefab).GetComponent<ContentDeliveryRuntime>()));
 
         protected static void MakePrefab(string name, Action<GameObject> fill)
         {
@@ -177,6 +220,12 @@ namespace PFound.ContentDelivery.Tests
 
         // ----- opening -----
 
+        protected string FreshCache() => Path.Combine(Root, "cache", Guid.NewGuid().ToString("N"));
+
+        // The pictures of its materials, and how often each is repeated.
+        protected static string PaintOf(GameObject prefab) => string.Join(" ",
+            prefab.GetComponent<MeshRenderer>().sharedMaterials.Select(m => $"{m.mainTexture.name}*{m.mainTextureScale.x}"));
+
         /// <summary>
         /// An app that starts and knows the catalog of this build. What it has inside is from the build that it was installed
         /// with, and a folder is the server; without a value both are from this build. Without a cache it starts for the first
@@ -186,7 +235,7 @@ namespace PFound.ContentDelivery.Tests
             ContentBuildReport report, (Catalog Catalog, string Folder)? installed = null, string server = null, string cache = null)
         {
             var (inside, folder) = installed ?? (CatalogJson.Parse(report.CatalogJson), report.AppDirectory);
-            var places = new BundlePlaces(inside, folder, cache ?? Path.Combine(Root, "cache", Guid.NewGuid().ToString("N")));
+            var places = new BundlePlaces(inside, folder, cache ?? FreshCache());
             return new RemoteBundleAssetSource(
                 CatalogJson.Parse(report.CatalogJson), new UnityWebRequestTransport(), places, new Uri(server ?? report.PublishDirectory).AbsoluteUri);
         }
@@ -214,22 +263,22 @@ namespace PFound.ContentDelivery.Tests
         public PutAside(params string[] folders)
         {
             _paths = folders.Concat(folders.Select(f => f + ".meta")).ToArray();
+            PutBack(_paths.Where(path => IsThere(Aside(path)))); // a run before was cut off, and this is what it had put aside
             foreach (string path in _paths)
-            {
-                if (IsThere(Aside(path))) PutBack(path); // a run before was cut off, and this is what it had put aside
                 if (IsThere(path)) FileUtil.MoveFileOrDirectory(path, Aside(path));
-            }
         }
 
-        public void Dispose()
-        {
-            foreach (string path in _paths) PutBack(path);
-        }
+        public void Dispose() => PutBack(_paths);
 
-        private static void PutBack(string path)
+        // One that is stuck does not keep the others away: they are the content of the game.
+        private static void PutBack(IEnumerable<string> paths) =>
+            CollectionAssert.IsEmpty(paths.Where(path => !TryPutBack(path)).ToArray(), "not as they were");
+
+        private static bool TryPutBack(string path)
         {
-            if (IsThere(path)) FileUtil.DeleteFileOrDirectory(path);
+            if (IsThere(path) && !FileUtil.DeleteFileOrDirectory(path)) return false;
             if (IsThere(Aside(path))) FileUtil.MoveFileOrDirectory(Aside(path), path);
+            return !IsThere(Aside(path));
         }
 
         private static string Aside(string path) => path + "_aside~"; // Unity imports nothing with this ending

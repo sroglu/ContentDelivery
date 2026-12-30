@@ -1,5 +1,9 @@
 using System.Collections.Generic;
+using System.IO;
+using System.Threading;
+using System.Threading.Tasks;
 using Cysharp.Threading.Tasks;
+using NUnit.Framework;
 using UnityEngine;
 using UnityEngine.TestTools;
 using PFound.ContentDelivery.Core;
@@ -17,16 +21,14 @@ namespace PFound.ContentDelivery.Tests
     {
         public readonly Dictionary<string, Object> Map = new Dictionary<string, Object>();
         public readonly List<string> Released = new List<string>();
-        public UniTask Gate = UniTask.CompletedTask; // every load waits for it
-        public System.Exception Error;               // and then fails with it, when there is one
-        public System.Exception ReleaseError;        // every release fails with it, when there is one
+        public UniTask Gate = UniTask.CompletedTask; // every load waits for it, and fails when it fails
+        public System.Action Releasing = () => { };  // a release fails when this does
         public int LoadCalls;
 
         public async UniTask<T> LoadAsync<T>(AssetAddress address) where T : Object
         {
             LoadCalls++;
             await Gate;
-            if (Error != null) throw Error;
             Map.TryGetValue(address.Value, out var asset);
             return asset as T;
         }
@@ -34,7 +36,7 @@ namespace PFound.ContentDelivery.Tests
         public void Release(AssetAddress address)
         {
             Released.Add(address.Value);
-            if (ReleaseError != null) throw ReleaseError;
+            Releasing();
         }
 
         public TestAsset Add(string address)
@@ -50,17 +52,14 @@ namespace PFound.ContentDelivery.Tests
     internal sealed class FakeClosableSource : FakeAssetSource, IClosableAssetSource
     {
         public UniTask Closing = UniTask.CompletedTask;
-        public System.Exception ClosingError;
 
         public string ReasonToStayOpen => null;
-
         public bool IsClosed { get; private set; }
 
-        public async UniTask CloseAsync()
+        public UniTask CloseAsync()
         {
             IsClosed = true;
-            await Closing;
-            if (ClosingError != null) throw ClosingError;
+            return Closing;
         }
     }
 
@@ -114,6 +113,81 @@ namespace PFound.ContentDelivery.Tests
     {
         public HeardFailures() => AssetManager.LoadFailed += (address, reason) =>
             Add($"{address.Value}: {(reason == null ? "nobody has it" : reason.Message)}");
+    }
+
+    /// <summary>What more than one test class needs.</summary>
+    internal static class TestTools
+    {
+        /// <summary>The start of an app registers its source and the hook for atlases, and both would stay for the other tests.</summary>
+        public static void ForgetTheApp()
+        {
+            AssetManager.ResetForTests();
+            SpriteAtlasBinder.Disable();
+        }
+
+        /// <summary>Unity opens a bundle only while no other one of the same name is open. It is closed again.</summary>
+        public static void AssertUnityOpens(string file, string what)
+        {
+            var bundle = AssetBundle.LoadFromFile(file);
+            Assert.IsNotNull(bundle, what);
+            bundle.Unload(true);
+        }
+
+        /// <summary>Waits until it has failed, and returns the error.</summary>
+        public static async UniTask<System.Exception> ErrorOf(UniTask work)
+        {
+            try { await work; }
+            catch (System.Exception e) { return e; }
+            Assert.Fail("it did not fail");
+            return null;
+        }
+
+        public static UniTask<System.Exception> ErrorOf<T>(AsyncAssetLoadHandle<T> load) where T : Object
+        {
+            async UniTask End() => await load;
+            return ErrorOf(End());
+        }
+
+        /// <summary>A place outside of the project that no other run has.</summary>
+        public static string NewPlace(string name) =>
+            Path.Combine(Application.temporaryCachePath, "pf_cd_" + name + "_" + System.Guid.NewGuid().ToString("N"));
+    }
+
+    /// <summary>Wraps a transport and records the order of fetches, so a test can assert provisioning sequence.</summary>
+    internal sealed class RecordingTransport : IDownloadTransport
+    {
+        private readonly IDownloadTransport _inner;
+        public readonly List<string> Fetches = new List<string>(); // URLs, in call order
+
+        public RecordingTransport(IDownloadTransport inner) { _inner = inner; }
+
+        public Task<byte[]> DownloadBytesAsync(string url, CancellationToken cancellationToken = default)
+        {
+            Fetches.Add(url);
+            return _inner.DownloadBytesAsync(url, cancellationToken);
+        }
+
+        public Task DownloadToFileAsync(string url, string destinationPath, CancellationToken cancellationToken = default)
+        {
+            Fetches.Add(url);
+            return _inner.DownloadToFileAsync(url, destinationPath, cancellationToken);
+        }
+
+        /// <summary>Index of the first fetch whose URL ends with <paramref name="hash"/> (content-addressed name), or -1.</summary>
+        public int IndexOfHash(string hash)
+        {
+            for (int i = 0; i < Fetches.Count; i++)
+                if (Fetches[i].EndsWith(hash, System.StringComparison.Ordinal)) return i;
+            return -1;
+        }
+    }
+
+    /// <summary>Hands on what it hears, at once and on the same thread.</summary>
+    internal sealed class Listener<T> : System.IProgress<T>
+    {
+        private readonly System.Action<T> _hear;
+        public Listener(System.Action<T> hear) { _hear = hear; }
+        public void Report(T progress) => _hear(progress);
     }
 
     /// <summary>A device with so much room.</summary>

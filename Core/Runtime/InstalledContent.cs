@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
@@ -44,7 +45,8 @@ namespace PFound.ContentDelivery.Core
     ///         and never loads it again. One that has worked before has four such starts.</item>
     ///   <item>A start that ends while the app is in the background counts half: often only the child has gone home.</item>
     ///   <item>Often it is not the content but a file that this device has damaged. So after a start without that word all its
-    ///         files are compared, and a damaged one is deleted and comes again.</item>
+    ///         files are compared, and a damaged one is deleted and comes again. As long as the device does not delete it, another
+    ///         content is taken, and no start counts against this one.</item>
     ///   <item>Then the last content that has worked is taken, and without one the content of the app.</item>
     ///   <item>An app without content inside may have none of these. As long as nothing else can be taken, nothing is bad: the
     ///         content is taken again after its files were compared, and loaded again when one is missing. Often a child has only
@@ -136,8 +138,8 @@ namespace PFound.ContentDelivery.Core
         /// <param name="appVersion">The version of the app. Its catalogs carry it in their names.</param>
         /// <param name="catalogInTheApp">The file name of the catalog inside of the app; null when it has no content inside.</param>
         /// <param name="decode">
-        /// Opens the bytes of a catalog file, see <see cref="CatalogCodec"/>. Throws when they are damaged. It is called on
-        /// another thread too.
+        /// Opens the bytes of a catalog file, see <see cref="CatalogCodec"/>. Throws a <see cref="ContentDeliveryException"/>
+        /// when they are damaged. Any other error is a mistake in it and is not caught here. It is called on another thread too.
         /// </param>
         /// <param name="hasher">MUST match the hasher the contents are built with: a bundle is named by its hash.</param>
         public static async Task<InstalledContent> OpenAsync(
@@ -343,7 +345,8 @@ namespace PFound.ContentDelivery.Core
         /// The bundles that have to be loaded before a content is complete: they lie neither in the app nor among the downloads.
         /// Those of a pack are only named when this device has the pack in the chosen content.
         /// A file that is cut off is deleted here, because <see cref="BundleProvisioner"/> trusts a file by its name and would
-        /// never fetch it again. Nothing has to be loaded for a content that is not the one to load any more.
+        /// never fetch it again. When the device does not delete it, it is named each time, and <see cref="Ready"/> says no.
+        /// Nothing has to be loaded for a content that is not the one to load any more.
         /// <para>
         /// When the content was taken before and did not work, all its files are compared. That takes as long as in
         /// <see cref="OpenAsync"/>, so it is done beside the thread of the caller. Other calls may come in the meantime.
@@ -564,6 +567,10 @@ namespace PFound.ContentDelivery.Core
         private readonly Func<byte[], Catalog> _decode;
         private readonly IContentHasher _hasher;
 
+        // Damaged, and the device does not delete them. As long as such a file lies there, only its bytes can say that it is
+        // right, not its name and its size. For several threads: comparing bytes takes long and is best done beside the others.
+        private readonly ConcurrentDictionary<string, bool> _stuck = new ConcurrentDictionary<string, bool>(StringComparer.Ordinal);
+
         public DownloadedFiles(
             IDownloadsFolder folder, Func<CatalogBundle, bool> isInTheApp, Func<byte[], Catalog> decode, IContentHasher hasher)
         {
@@ -581,8 +588,8 @@ namespace PFound.ContentDelivery.Core
 
         /// <summary>
         /// The catalog lies in the folder with the right bytes, and every bundle it needs without any pack lies in the app or in
-        /// the folder with the right size. The bytes of a bundle are only read when its size is another one, that would take too
-        /// long for every start.
+        /// the folder with the right size. The bytes of a bundle are only read when its size is another one, or when it was damaged
+        /// and could not be deleted. For all of them that would take too long in every start.
         /// </summary>
         public bool TryOpenComplete(NotedContent content, out Catalog catalog) => TryOpenWith(content, s_noPacks, out catalog);
 
@@ -628,6 +635,7 @@ namespace PFound.ContentDelivery.Core
                 string file = AssetBundleLayout.NameOfDownload(bundle);
                 if (IsHere(bundle) && (!compareBytes || _isInTheApp(bundle) || HasRightBytes(file))) continue;
                 _folder.Delete(file); // when it lies there and is damaged
+                if (_folder.TryGetSize(file, out _)) _stuck[file] = true;
                 missing.Add(bundle);
             }
             return missing;
@@ -643,7 +651,8 @@ namespace PFound.ContentDelivery.Core
             bool isKnown = bundle.SizeBytes > 0 && bundle.Compression == BundleCompression.None;
             // Another size can also be a mistake in this catalog. The file may belong to a content that works, so its bytes
             // decide and not the catalog of one that nobody has tried yet.
-            return !isKnown || size == bundle.SizeBytes || HasRightBytes(file);
+            bool looksRight = (!isKnown || size == bundle.SizeBytes) && !_stuck.ContainsKey(file);
+            return looksRight || HasRightBytes(file);
         }
 
         // Its name is the hash of them.
@@ -671,7 +680,7 @@ namespace PFound.ContentDelivery.Core
             foreach (string file in files)
             {
                 string name = UnfinishedFile.FinishedNameOf(file);
-                bool isOurs = IsCatalog(name) || (areBundlesKnown && IsBundle(name));
+                bool isOurs = AssetBundleLayout.IsCatalog(name) || (areBundlesKnown && IsBundle(name));
                 // An unfinished file may be written just now. It is a leftover when the whole one is here already, but a catalog
                 // can be loaded once more.
                 bool isLeftover = name != file && name != loading.Catalog && files.Contains(name);
@@ -703,7 +712,7 @@ namespace PFound.ContentDelivery.Core
                 catalog = _decode(bytes);
                 return true;
             }
-            catch (Exception)
+            catch (ContentDeliveryException)
             {
                 return false; // damaged, whatever the decoder says about it
             }
@@ -713,9 +722,7 @@ namespace PFound.ContentDelivery.Core
         /// Whether <see cref="KeepOnly"/> takes a file with this name for a catalog. With another name it would never be deleted,
         /// or while it is in use, as something unfinished.
         /// </summary>
-        public static bool IsKnownAsCatalog(string file) => IsCatalog(file) && UnfinishedFile.FinishedNameOf(file) == file;
-
-        private static bool IsCatalog(string name) => name.StartsWith("catalog", StringComparison.Ordinal);
+        public static bool IsKnownAsCatalog(string file) => AssetBundleLayout.IsCatalog(file) && UnfinishedFile.FinishedNameOf(file) == file;
 
         // It is named by its hash.
         private static bool IsBundle(string name)

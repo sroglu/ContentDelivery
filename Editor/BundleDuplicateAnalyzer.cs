@@ -79,7 +79,7 @@ namespace PFound.ContentDelivery.Editor
                     if (e == null || e.Asset == null) continue;
                     string path = AssetDatabase.GetAssetPath(e.Asset);
                     if (string.IsNullOrEmpty(path)) continue;
-                    string bundle = separate ? groupBundle + "_" + e.Address : groupBundle;
+                    string bundle = separate ? BundleBuildPipeline.PerAssetBundleName(groupBundle, e.Address) : groupBundle;
                     if (!bundleToExplicit.TryGetValue(bundle, out var list))
                         bundleToExplicit[bundle] = list = new List<string>();
                     list.Add(path);
