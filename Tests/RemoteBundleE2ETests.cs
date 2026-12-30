@@ -399,5 +399,36 @@ namespace PFound.ContentDelivery.Tests
             Assert.IsTrue(File.Exists(Path.Combine(cache, hash)));
             CollectionAssert.IsEmpty(source.SnapshotBundleRows());
         });
+
+        // Unity says no to a file that is right, because the same bundle is open already. A game asks again and again.
+        [UnityTest]
+        public IEnumerator WhatUnityRefuses_IsTriedAgainAfterAPause_OrWhenABundleWasClosed() => UniTask.ToCoroutine(async () =>
+        {
+            string cache = FreshCache();
+            var source = OpenSource(_catalog, new UnityWebRequestTransport(), cache);
+            await source.PreloadAsync(AssetPhase.Deferred);
+            var other = AssetBundle.LoadFromFile(Path.Combine(cache, _hash));
+
+            using var log = new HeardInTheLog();
+            var refusal = await ErrorOf(source.LoadAsync<Material>(Address));
+            StringAssert.Contains("has the right bytes and stays", refusal.Message);
+            for (int i = 0; i < 20; i++)
+            {
+                var again = await ErrorOf(source.LoadAsync<GameObject>(PrefabAddress));
+                Assert.AreEqual(refusal.Message, again.Message);
+                Assert.AreEqual("e2e_bundle", again.Data[LoadedBundleRegistry.MissingBundle], "so that each address has only a short line in the log");
+            }
+            Assert.AreEqual(2, log.Texts.Count, "Unity has written one error, and we have written one");
+
+            await UniTask.WaitForSeconds(1.1f, ignoreTimeScale: true);
+            Assert.AreEqual(refusal.Message, (await ErrorOf(source.LoadAsync<Material>(Address))).Message);
+            Assert.AreEqual(4, log.Texts.Count, "it was tried again and told again");
+            StringAssert.EndsWith("(+20 since this was last said)", log.Texts[3].Split('\n')[0]);
+
+            other.Unload(true);
+            Assert.IsNotNull(await source.LoadAsync<Material>(Address), "the next pause has just begun, but nothing is in the way any more");
+            source.Release(Address);
+            AssertClosed(source, cache, _hash);
+        });
     }
 }

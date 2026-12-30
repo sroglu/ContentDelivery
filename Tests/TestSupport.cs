@@ -54,7 +54,13 @@ namespace PFound.ContentDelivery.Tests
         public UniTask Closing = UniTask.CompletedTask;
 
         public string ReasonToStayOpen => null;
-        public UniTask CloseAsync() => Closing;
+        public bool IsClosed { get; private set; }
+
+        public UniTask CloseAsync()
+        {
+            IsClosed = true;
+            return Closing;
+        }
     }
 
     /// <summary>A source whose catalog has every address. What it does not have is a mistake, and it says so.</summary>

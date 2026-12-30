@@ -21,7 +21,7 @@ namespace PFound.ContentDelivery.Core
             public Task<T> Load;
             public T Thing;
             public bool IsThere; // false while it loads, and when there is no such thing
-            public bool IsOutdated; // what the running load brings is not wanted any more
+            public TaskCompletionSource<bool> Outdated; // ends when what the running load brings is not wanted any more
 
             public Entry(TKey key) { Key = key; }
         }
@@ -105,17 +105,19 @@ namespace PFound.ContentDelivery.Core
         /// Nobody gets these things any more: the next request for their key loads anew. Who holds one keeps it, and when he
         /// gives it back, it is closed at once. Those that nobody holds are closed now.
         /// <para>
-        /// A load that still runs has to begin again, because nobody knows yet whether it would bring one of these things. Those
-        /// who wait for it get what comes then, and never hear of an error of the first one.
+        /// A load that still runs has to begin again, because nobody knows yet whether it would bring one of these things. The
+        /// next one begins in this call. It does not wait for the first one, which may never end; what that one still brings is
+        /// closed. Those who wait get what comes from the next one, and never hear of an error of the first.
         /// </para>
         /// </summary>
         public void SetAside(Func<T, bool> which)
         {
             if (which == null) throw new ArgumentNullException(nameof(which));
             var leaving = new List<Entry>();
+            var loading = new List<Entry>();
             foreach (var entry in _entries.Values)
             {
-                if (!entry.IsThere) entry.IsOutdated = true;
+                if (!entry.IsThere) loading.Add(entry);
                 else if (which(entry.Thing)) leaving.Add(entry);
             }
             foreach (var entry in leaving)
@@ -124,6 +126,7 @@ namespace PFound.ContentDelivery.Core
                 if (IsUnused(entry)) _close(entry.Key, entry.Thing);
                 else _setAside.Add(entry);
             }
+            foreach (var entry in loading) entry.Outdated.TrySetResult(true);
         }
 
         /// <summary>What was set aside and is not given back yet, with those who hold it.</summary>
@@ -198,29 +201,33 @@ namespace PFound.ContentDelivery.Core
         {
             do
             {
-                entry.IsOutdated = false;
-                T thing = null;
-                try
+                entry.Outdated = new TaskCompletionSource<bool>();
+                var running = load();
+                await Task.WhenAny(running, entry.Outdated.Task);
+                if (!entry.Outdated.Task.IsCompleted)
                 {
-                    thing = await load();
+                    entry.Thing = await running;
+                    entry.IsThere = entry.Thing != null;
+                    return;
                 }
-                catch (OperationCanceledException) when (entry.IsOutdated) { }
-                catch (Exception e) when (entry.IsOutdated)
-                {
-                    _overtaken(entry.Key, e);
-                }
-
-                if (entry.IsOutdated)
-                {
-                    if (thing != null) _close(entry.Key, thing);
-                }
-                else
-                {
-                    entry.Thing = thing;
-                    entry.IsThere = thing != null;
-                }
+                _ = CloseWhatComesAsync(entry.Key, running);
             }
-            while (entry.IsOutdated && entry.References.Count > 0);
+            while (entry.References.Count > 0);
+        }
+
+        // For a load that nobody waits for any more.
+        private async Task CloseWhatComesAsync(TKey key, Task<T> running)
+        {
+            try
+            {
+                var thing = await running;
+                if (thing != null) _close(key, thing);
+            }
+            catch (OperationCanceledException) { }
+            catch (Exception e)
+            {
+                _overtaken(key, e);
+            }
         }
 
         private bool GiveBack(Entry entry, TOwner owner)

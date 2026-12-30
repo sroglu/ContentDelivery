@@ -262,6 +262,8 @@ namespace PFound.ContentDelivery
             }
         }
 
+        public bool IsClosed => _work.IsClosed;
+
         /// <summary>
         /// Closes the source for good and gives back all its bundles. Downloads are cancelled: who waits for them, or for a
         /// preload, gets an <see cref="System.OperationCanceledException"/>. A bundle that is just being opened and an asset that

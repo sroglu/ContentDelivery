@@ -63,6 +63,8 @@ namespace PFound.ContentDelivery
                 if (open.Bundle != null) open.Bundle.Unload(false);
             });
         private readonly FailureLog<string> _failures = new FailureLog<string>();
+        // By hash: the bundles that Unity does not open although their bytes are right, the error for that, and what was open.
+        private readonly Dictionary<string, (string Error, List<AssetBundle> Open)> _refused = new Dictionary<string, (string, List<AssetBundle>)>();
 
         /// <param name="closing">From then on no bundle is opened any more, and what is opened just then is given back.</param>
         public LoadedBundleRegistry(BundleProvisioner provisioner, CancellationToken closing)
@@ -81,9 +83,12 @@ namespace PFound.ContentDelivery
             try
             {
                 foreach (var bundle in closure)
+                {
+                    ThrowWhenRefused(bundle);
                     open.Primary = (await _bundles.Take(
                         bundle.Hash, open, () => OpenAsync(bundle), reason => OnMissing(bundle, reason)).GetAsync()).Bundle;
-                _closing.ThrowIfCancellationRequested(); // the last of them was just being opened when it began
+                    _closing.ThrowIfCancellationRequested(); // this one was on its way when the closing began, and is the last one
+                }
                 return open;
             }
             catch
@@ -99,8 +104,19 @@ namespace PFound.ContentDelivery
             foreach (var bundle in open.Bundles) _bundles.GiveBack(bundle.Hash, open);
         }
 
+        // Another try would most likely end in the same way. It costs an error that Unity writes itself, and a look at the whole
+        // file. So it has to wait until there is a word for it in the log again. But Unity also says no when a bundle with the
+        // same name is open, and that can only be over when one of those that were open is closed. Then it is tried at once.
+        private void ThrowWhenRefused(CatalogBundle bundle)
+        {
+            if (!_refused.TryGetValue(bundle.Hash, out var refusal) || refusal.Open.Exists(other => other == null)) return;
+            if (!_failures.IsSilent(bundle.Hash)) return;
+            throw new ContentDeliveryException(refusal.Error) { Data = { [MissingBundle] = bundle.Name } };
+        }
+
         private async Task<OpenBundle> OpenAsync(CatalogBundle bundle)
         {
+            _refused.Remove(bundle.Hash); // it is tried again, and can end in another way
             string path;
             using (s_provisionMarker.Auto())
                 path = await _provisioner.EnsureBundleAsync(bundle, _closing);
@@ -122,8 +138,11 @@ namespace PFound.ContentDelivery
             }
 
             // Unity gives no exception, only a null, which would show up somewhere else.
+            var open = new List<AssetBundle>(AssetBundle.GetAllLoadedAssetBundles()); // one can be closed during the look at the file
             var (retryable, why) = await _provisioner.DeleteDamagedAsync(bundle);
-            throw new ContentDeliveryException($"Unity cannot open the bundle '{bundle.Name}' at '{path}'. {why}", retryable);
+            string error = $"Unity cannot open the bundle '{bundle.Name}' at '{path}'. {why}";
+            if (!retryable) _refused.Add(bundle.Hash, (error, open));
+            throw new ContentDeliveryException(error, retryable);
         }
 
         // Here every bundle ends that did not come, once for all who need it.

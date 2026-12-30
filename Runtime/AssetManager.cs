@@ -42,6 +42,8 @@ namespace PFound.ContentDelivery
         private static readonly FailureLog<AssetAddress> s_failures = new FailureLog<AssetAddress>();
         // The newest change of the content (ReplaceSourceAsync). It is over when the files of the content before are closed.
         private static Task s_change = Task.CompletedTask;
+        // Each change makes it another one. A load that began before knows by it that it does not count any more.
+        private static int s_contentNumber;
 
         // Deferred unload: when > 0, an entry whose ref-count reaches zero is kept resident for that many frames
         // (a re-load within the window revives it) before its source is released — the configurable alternative to
@@ -55,9 +57,9 @@ namespace PFound.ContentDelivery
         /// <summary>
         /// A load has failed: its address and the reason, which is null when no source knows the address. There is one when a
         /// source knows it and does not have the asset, or not as this type. Raised once for each load, however many wait for
-        /// it, and before they hear of it. Not raised for a load that was cancelled, and not for one that everybody gave back
-        /// before it had ended. An error in a listener is in the log and changes nothing for the others. A listener that asks
-        /// for the address again at once can make a ring: that load can fail at once too.
+        /// it, and before they hear of it. Not raised for a load that was cancelled because its source was closed, and not for
+        /// one that everybody gave back before it had ended. An error in a listener is in the log and changes nothing for the
+        /// others. A listener that asks for the address again at once can make a ring: that load can fail at once too.
         /// </summary>
         public static event System.Action<AssetAddress, System.Exception> LoadFailed = (_, _) => { };
 
@@ -87,14 +89,17 @@ namespace PFound.ContentDelivery
         /// that is closed for good. From the call on every request gets the thing of <paramref name="next"/>, also for an address
         /// that was loaded before, and so does who still waits for a load of <paramref name="old"/>. They all wait until the call
         /// is over, because Unity opens no bundle as long as one of the same name is open. For the same reason nothing may be
-        /// loaded from <paramref name="next"/> itself before that, like a scene. To preload it is fine.
+        /// loaded from <paramref name="next"/> itself before that, like a scene. To preload it is fine. A source that cannot be
+        /// closed (<see cref="IClosableAssetSource"/>) is not waited for, and what it still brings goes back to it.
         /// <para>
         /// Who holds a thing of <paramref name="old"/> keeps it until he gives it back, in the same way as always. What nobody
         /// holds and no object uses is freed here, with a garbage collection and <see cref="Resources.UnloadUnusedAssets"/>, and
         /// that takes a moment. So the place for this call is behind a loading page, when the screen is gone.
         /// </para>
         /// </summary>
-        /// <exception cref="System.ArgumentException"><paramref name="old"/> is not registered, or <paramref name="next"/> is.</exception>
+        /// <exception cref="System.ArgumentException">
+        /// <paramref name="old"/> is not registered, or <paramref name="next"/> is, or it is closed already. Nothing has changed.
+        /// </exception>
         /// <exception cref="System.InvalidOperationException">
         /// <paramref name="old"/> cannot be closed now, for example because of a scene. Nothing has changed.
         /// </exception>
@@ -106,16 +111,20 @@ namespace PFound.ContentDelivery
             int place = line.IndexOf(old);
             if (place < 0) throw new System.ArgumentException("It is not registered.", nameof(old));
             if (line.Contains(next)) throw new System.ArgumentException("It is registered already.", nameof(next));
+            if (next is IClosableAssetSource { IsClosed: true })
+                throw new System.ArgumentException("It is closed for good. To go back to its content, make a new source.", nameof(next));
             if (old is IClosableAssetSource { ReasonToStayOpen: string reason }) throw new System.InvalidOperationException(reason);
 
             var changeBefore = s_change;
             var isOver = new TaskCompletionSource<bool>();
             s_change = isOver.Task;
+            s_contentNumber++;
             try
             {
                 // Up to the first wait all belongs together: nobody can ask for something in between.
                 s_sources.Replace(old, next);
                 s_failures.Clear(); // what goes wrong from now on is news
+                s_loadingAs.Clear(); // every load that still runs begins again in SetAside, or nobody wants it any more
                 // The sources in front are asked first as before. What came from another one can be in next too.
                 var inFront = line.GetRange(0, place);
                 s_assets.SetAside(loaded => !inFront.Contains(loaded.Source));
@@ -285,30 +294,41 @@ namespace PFound.ContentDelivery
         /// <summary>Total references held on <paramref name="address"/> across ALL owners, also while it loads.</summary>
         public static int RefCount(AssetAddress address) => s_assets.CountOf(address);
 
-        /// <summary>Clears all cached entries, instances and registered sources (default Resources re-added). Tests only.</summary>
-        internal static void ResetForTests()
+        /// <summary>
+        /// Clears all cached entries, instances and registered sources (default Resources re-added). Tests only. What the test
+        /// before has left running ends for itself: it asks no source of the next one, and nobody hears that it has failed.
+        /// </summary>
+        /// <param name="onlyFakes">
+        /// No bundle was opened. Otherwise the loads of the next test wait for a change of the content that still runs: until it
+        /// is over there are open bundles, and Unity opens no other one of the same name.
+        /// </param>
+        internal static void ResetForTests(bool onlyFakes = false)
         {
             s_assets = NothingLoaded();
+            s_contentNumber++;
             s_loadingAs.Clear();
             s_instances.Clear();
             s_sources.Clear();
             RegisterSource(new ResourcesAssetSource(), AssetSourcePlace.Fallback);
             s_deferredUnloads.Clear();
             s_failures.Clear();
-            s_change = Task.CompletedTask;
+            if (onlyFakes) s_change = Task.CompletedTask;
+            else if (!s_change.IsCompleted) s_change = Task.WhenAny(s_change, Task.Delay(5000)); // it can wait for something that never comes now
             LoadFailed = (_, _) => { };
         }
 
         /// <summary>
         /// Loads <paramref name="address"/> (taking a reference) and instantiates a copy. The instance
-        /// holds the reference until passed to <see cref="Destroy"/>; null if the address cannot resolve, or when the
-        /// reference was released before the asset was there.
+        /// holds the reference until passed to <see cref="Destroy"/>, <see cref="UnloadAsset(AssetAddress)"/> does not touch it;
+        /// null if the address cannot resolve.
         /// </summary>
         public static UniTask<T> InstantiateAsync<T>(AssetAddress address) where T : Object =>
             InstantiateAsync<T>(address, AssetLoaderId.Global);
 
+        // Each copy is an owner of its own. Otherwise an UnloadAsset for a load of the same prefab could take what the copy
+        // stands on, and after a change of the content the two are not the same thing any more.
         public static UniTask<T> InstantiateAsync<T>(AssetAddress address, AssetLoaderId loader) where T : Object =>
-            InstantiateAsync<T>(address, new AssetOwner(loader));
+            InstantiateAsync<T>(address, AssetOwner.New(loader));
 
         internal static async UniTask<T> InstantiateAsync<T>(AssetAddress address, AssetOwner owner) where T : Object
         {
@@ -341,10 +361,12 @@ namespace PFound.ContentDelivery
             bool isLoadingAsOther = s_loadingAs.TryGetValue(op.Address, out var type) && type != typeof(T);
             // A re-load within the grace window revives the entry — cancel any pending deferred unload.
             s_deferredUnloads.Cancel(op.Address);
+            var assets = s_assets;
             System.Exception miss = null;
-            op.Reference = s_assets.Take(
-                op.Address, op.Owner, () => LoadFromSourcesAsync<T>(op.Address, why => miss = why),
-                reason => OnLoadFailed<T>(op.Address, reason ?? miss));
+            op.Reference = assets.Take(op.Address, op.Owner, () => LoadFromSourcesAsync<T>(op.Address, why => miss = why), reason =>
+            {
+                if (assets == s_assets) OnLoadFailed<T>(op.Address, reason ?? miss); // else it is a load of the test before
+            });
 
             var loaded = await op.Reference.GetAsync();
             if (loaded == null)
@@ -352,7 +374,11 @@ namespace PFound.ContentDelivery
                 // That another type found nothing says nothing about this one, so this one has to be asked for itself.
                 return isLoadingAsOther && !op.Reference.IsGivenBack ? await LoadInternal(op) : null;
             }
-            if (loaded.Asset is T asset) return asset;
+            if (loaded.Asset is T asset)
+            {
+                s_failures.Forget(op.Address);
+                return asset;
+            }
 
             op.Reference.GiveBack();
             Debug.LogError($"[ContentDelivery] '{op.Address.Value}' is loaded as {loaded.Asset.GetType().Name} and asked for as {typeof(T).Name}. Everybody who asks for an address has to ask for the same type.");
@@ -366,30 +392,43 @@ namespace PFound.ContentDelivery
         {
             // Marker spans the async resolve so the Profiler attributes the full time-to-resolve here.
             using var _ = s_resolveMarker.Auto();
+            int content = s_contentNumber;
             s_loadingAs[address] = typeof(T);
             try
             {
-                var change = s_change;
-                await change; // the files of the content before have to be closed first
+                await s_change; // the files of the content before have to be closed first
                 var asked = new List<IAssetSource>();
                 var reasons = new List<System.Exception>();
-                // When the content changes meanwhile, SharedLoads begins again. next must not be asked before.
-                while (change == s_change && TryGetNextSource(asked, out var source))
+                // When the content changes meanwhile, another load has begun for all who wait. This one asks nobody any more.
+                while (content == s_contentNumber && TryGetNextSource(asked, out var source))
                 {
                     asked.Add(source);
-                    var asset = source is IExplainingAssetSource explains
-                        ? await explains.LoadAsync<T>(address, reasons.Add)
-                        : await source.LoadAsync<T>(address);
-                    if (asset == null) continue;
-                    s_failures.Forget(address);
-                    return new LoadedAsset(asset, source);
+                    var asset = await LoadFromAsync<T>(source, address, content, reasons.Add);
+                    if (asset != null) return new LoadedAsset(asset, source);
                 }
                 missed(reasons.Count > 0 ? reasons[0] : null); // the source in front is the one that should have had it
                 return null;
             }
             finally
             {
-                s_loadingAs.Remove(address);
+                if (content == s_contentNumber) s_loadingAs.Remove(address); // else it is the mark of another load
+            }
+        }
+
+        private static async UniTask<T> LoadFromAsync<T>(
+            IAssetSource source, AssetAddress address, int content, System.Action<System.Exception> missed) where T : Object
+        {
+            try
+            {
+                return source is IExplainingAssetSource explains
+                    ? await explains.LoadAsync<T>(address, missed)
+                    : await source.LoadAsync<T>(address);
+            }
+            catch (System.OperationCanceledException e) when (content == s_contentNumber && !(source is IClosableAssetSource { IsClosed: true }))
+            {
+                // Nobody here has cancelled it. The source has given up by itself, for example when a time of its own was over,
+                // and as a cancellation neither the log nor the game would hear of it.
+                throw new ContentDeliveryException($"{source.GetType().Name} has given up: {e.Message}", e, retryable: true);
             }
         }
 
