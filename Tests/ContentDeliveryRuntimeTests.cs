@@ -1,8 +1,14 @@
+using System;
 using System.Collections;
+using System.IO;
 using System.Linq;
+using Cysharp.Threading.Tasks;
 using NUnit.Framework;
 using UnityEngine;
 using UnityEngine.TestTools;
+using PFound.ContentDelivery.Core;
+using static PFound.ContentDelivery.Tests.TestTools;
+using Object = UnityEngine.Object;
 
 namespace PFound.ContentDelivery.Tests
 {
@@ -12,16 +18,24 @@ namespace PFound.ContentDelivery.Tests
         private static ContentDeliveryRuntime[] Hosts() =>
             Resources.FindObjectsOfTypeAll<ContentDeliveryRuntime>().Where(host => host.gameObject.scene.IsValid()).ToArray();
 
+        private static async UniTask StartAnApp()
+        {
+            string file = NewPlace("catalog");
+            File.WriteAllBytes(file, CatalogBinary.Write(new Catalog(new[] { new CatalogBundle { Name = "a", Hash = "b" } }, Array.Empty<CatalogAsset>())));
+            await ContentDeliveryBootstrap.InitializeAsync(remoteBaseUrl: "", new Uri(file).AbsoluteUri);
+            File.Delete(file);
+        }
+
         [UnityTest]
-        public IEnumerator TheHost_IsThereOnce_UntilItIsRemovedOrDestroyed()
+        public IEnumerator TheHost_ComesWithTheStartOfAnApp_AndIsThereOnce_UntilItIsRemovedOrDestroyed()
         {
             ContentDeliveryRuntime.Install();
             Assert.IsFalse(ContentDeliveryRuntime.IsInstalled, "nothing plays");
 
             yield return new EnterPlayMode();
-            ContentDeliveryRuntime.Install();
-            ContentDeliveryRuntime.Install();
+            yield return StartAnApp().ToCoroutine();
             Assert.IsTrue(ContentDeliveryRuntime.IsInstalled);
+            ContentDeliveryRuntime.Install();
             Assert.AreEqual(1, Hosts().Length);
 
             ContentDeliveryRuntime.Uninstall();
@@ -38,6 +52,7 @@ namespace PFound.ContentDelivery.Tests
             Assert.AreEqual(1, Hosts().Length, "it can come again");
 
             ContentDeliveryRuntime.Uninstall();
+            ForgetTheApp();
             yield return new ExitPlayMode();
         }
     }
