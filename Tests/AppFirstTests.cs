@@ -103,8 +103,7 @@ namespace PFound.ContentDelivery.Tests
             if (isThere) File.WriteAllText(file, "this is no bundle"); else File.Delete(file);
             var source = App(report, app, cache: downloads);
 
-            LogAssert.Expect(LogType.Error, new Regex("Failed to read data for the AssetBundle '" + Path.GetFileName(file))); // Unity itself
-            LogAssert.Expect(LogType.Error, new Regex(Regex.Escape($"The bundle 'forest' did not come. Its place on this device is '{file}'")));
+            using var log = new HeardInTheLog(); // Unity writes a line of its own, a moment before ours or after it
             try
             {
                 await source.LoadAsync<GameObject>("tree");
@@ -118,7 +117,9 @@ namespace PFound.ContentDelivery.Tests
             }
             Assert.AreEqual(isThere, File.Exists(file), "it stays");
             Assert.IsFalse(Directory.Exists(downloads), "and nothing is written");
-            await UniTask.Yield(); // the line in the log comes a moment later
+            string word = $"[ContentDelivery] The bundle 'forest' did not come. Its place on this device is '{file}'.";
+            Assert.AreEqual(1, log.Texts.Count(text => text.StartsWith(word, System.StringComparison.Ordinal)), string.Join("\n", log.Texts));
+            await UniTask.Yield(); // for the line of Unity
         });
 
         // ----- an app in the store -----
