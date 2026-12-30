@@ -294,14 +294,16 @@ namespace PFound.ContentDelivery
 
         /// <summary>
         /// Loads <paramref name="address"/> (taking a reference) and instantiates a copy. The instance
-        /// holds the reference until passed to <see cref="Destroy"/>; null if the address cannot resolve, or when the
-        /// reference was released before the asset was there.
+        /// holds the reference until passed to <see cref="Destroy"/>, <see cref="UnloadAsset(AssetAddress)"/> does not touch it;
+        /// null if the address cannot resolve.
         /// </summary>
         public static UniTask<T> InstantiateAsync<T>(AssetAddress address) where T : Object =>
             InstantiateAsync<T>(address, AssetLoaderId.Global);
 
+        // Each copy is an owner of its own. Otherwise an UnloadAsset for a load of the same prefab could take what the copy
+        // stands on, and after a change of the content the two are not the same thing any more.
         public static UniTask<T> InstantiateAsync<T>(AssetAddress address, AssetLoaderId loader) where T : Object =>
-            InstantiateAsync<T>(address, new AssetOwner(loader));
+            InstantiateAsync<T>(address, AssetOwner.New(loader));
 
         internal static async UniTask<T> InstantiateAsync<T>(AssetAddress address, AssetOwner owner) where T : Object
         {

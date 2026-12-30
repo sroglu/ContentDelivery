@@ -541,6 +541,27 @@ namespace PFound.ContentDelivery.Tests
             CollectionAssert.AreEqual(new IAssetSource[] { other, old }, AssetManager.Sources.Take(2));
         });
 
+        // Without a loader: all who ask are one owner, and a copy is one of its own.
+        [UnityTest]
+        public IEnumerator UnloadAsset_DoesNotTakeWhatACopyStandsOn([Values] bool withAChange) => UniTask.ToCoroutine(async () =>
+        {
+            var old = Source("prefab");
+            var next = Source("prefab");
+            AssetManager.RegisterSource(old);
+            var copy = await AssetManager.InstantiateAsync<TestAsset>("prefab");
+            AssetManager.UnloadAsset("prefab");
+            Assert.AreEqual(1, AssetManager.RefCountFor("prefab", AssetLoaderId.Global), "the copy has it, and the report counts it as before");
+
+            if (withAChange) await AssetManager.ReplaceSourceAsync(old, next);
+            await Ask("prefab");
+            AssetManager.UnloadAsset("prefab"); // for the line before
+            CollectionAssert.AreEqual(withAChange ? new[] { "prefab" } : new string[0], next.Released);
+            CollectionAssert.IsEmpty(old.Released, "the copy is still there");
+            AssetManager.Destroy(copy);
+            CollectionAssert.AreEqual(new[] { "prefab" }, old.Released);
+            Assert.IsFalse(AssetManager.IsAssetLoaded("prefab"), "nothing stays open");
+        });
+
         [UnityTest]
         public IEnumerator AChange_WhatGoesWrongAfterItIsNews() => UniTask.ToCoroutine(async () =>
         {

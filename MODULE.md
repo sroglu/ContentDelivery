@@ -153,7 +153,8 @@ event Action LowMemoryHandled;
 rethrows the captured exception on a pipeline failure. `Release()` gives back the reference of this one
 request, once, and it may be called before the asset is there. `UnloadAsset` gives back one reference of the owner,
 and nobody knows which of his requests he means. All who ask without a loader are one owner. Use either `Release()`
-or `UnloadAsset` for a request, not both.
+or `UnloadAsset` for a request, not both. What a copy stands on belongs to the copy: `Destroy` gives it back, or the
+`Dispose` of its loader, and never `UnloadAsset`.
 
 **Scoped loader — `AssetLoader : IDisposable`:**
 ```csharp
@@ -612,7 +613,7 @@ async UniTask ChangeAsync()
 | --- | --- |
 | Asks after the call has begun | The thing of `next`, also for an address that was loaded before. He waits until the call is over |
 | Still waits for a load of `old` | The thing of `next` too. An error of `old` is no failure any more |
-| Holds a thing of `old` | He keeps it until he gives it back as always (`Release`, `UnloadAsset`, `Dispose`, `Destroy`). That never touches the thing of `next`. Whoever holds both gives back the old one first with `UnloadAsset` |
+| Holds a thing of `old` | He keeps it until he gives it back as always (`Release`, `UnloadAsset`, `Dispose`, `Destroy`). That never touches the thing of `next`. Whoever holds both gives back the old one first with `UnloadAsset`. So for one address use only one of the two, `Release` for each handle or `UnloadAsset` for each load: mixed, the thing of `next` can stay open |
 | Holds a thing of a source that stands before `old` | Nothing changes for him: that one is still asked first |
 
 - **What nobody holds is freed** by the call itself, with a garbage collection and `Resources.UnloadUnusedAssets`. That
