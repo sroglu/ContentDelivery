@@ -148,6 +148,7 @@ namespace PFound.ContentDelivery.Core.Tests
                 Run("GrowingPause: each key has its own, and a new trouble is told at once", () => GrowingPause_Forgets());
                 Run("ClosableWork: closing asks all work to stop, waits for the last of it and lets nothing new begin", () => ClosableWork_Closes());
                 InstalledContentTests.RunAll(temp);
+                ContentUpdateTests.RunAll(temp);
             }
             finally
             {
@@ -605,7 +606,7 @@ namespace PFound.ContentDelivery.Core.Tests
         }
 
         private static string Url(string hash) => "https://cdn/" + hash;
-        private static byte[] Payload(string s) => System.Text.Encoding.UTF8.GetBytes(s);
+        internal static byte[] Payload(string s) => System.Text.Encoding.UTF8.GetBytes(s);
 
         private static string Fresh(string root)
         {
@@ -618,9 +619,10 @@ namespace PFound.ContentDelivery.Core.Tests
         /// In-memory transport: a url→bytes map, a call counter, optional N-failures-first, optional N-hangs-first
         /// (each hangs until the token cancels — the stall watchdog), and a global corrupt-bytes toggle.
         /// </summary>
-        private sealed class FakeTransport : IDownloadTransport
+        internal sealed class FakeTransport : IDownloadTransport
         {
             private readonly Dictionary<string, byte[]> _content = new Dictionary<string, byte[]>(StringComparer.Ordinal);
+            public readonly ConcurrentQueue<string> Asked = new ConcurrentQueue<string>(); // the addresses, in this order
             public int Calls;
             public int FailFirst;
             public int HangFirst;
@@ -632,6 +634,7 @@ namespace PFound.ContentDelivery.Core.Tests
             public async Task<byte[]> DownloadBytesAsync(string url, CancellationToken cancellationToken = default)
             {
                 int call = Interlocked.Increment(ref Calls);
+                Asked.Enqueue(url);
                 if (call <= HangFirst) await Task.Delay(System.Threading.Timeout.Infinite, cancellationToken);
                 if (call <= FailFirst) throw new IOException("simulated transient failure");
                 if (Corrupt || call <= CorruptFirst) return Payload("corrupt-bytes-that-will-not-match-" + call);
@@ -648,11 +651,13 @@ namespace PFound.ContentDelivery.Core.Tests
         /// own: what happens after so many bytes. As a real transport it writes under another name and leaves nothing behind
         /// when it fails.
         /// </summary>
-        private sealed class BadLine : IDownloadProgressTransport
+        internal sealed class BadLine : IDownloadProgressTransport
         {
             private readonly IDownloadTransport _server;
             private readonly Queue<(int After, Func<CancellationToken, Task> Happens)> _troubles =
                 new Queue<(int, Func<CancellationToken, Task>)>();
+            private readonly List<(string Url, int After, Func<CancellationToken, Task> Happens)> _troublesOfFiles =
+                new List<(string, int, Func<CancellationToken, Task>)>();
             private int _running;
 
             public BadLine(IDownloadTransport server) { _server = server; }
@@ -666,6 +671,22 @@ namespace PFound.ContentDelivery.Core.Tests
             {
                 _troubles.Enqueue((after, happens));
                 return this;
+            }
+
+            /// <summary>For the next download of this file, whatever comes before it.</summary>
+            public BadLine Trouble(string url, int after, Func<CancellationToken, Task> happens)
+            {
+                _troublesOfFiles.Add((url, after, happens));
+                return this;
+            }
+
+            private (int After, Func<CancellationToken, Task> Happens) TakeTroubleOf(string url)
+            {
+                int own = _troublesOfFiles.FindIndex(trouble => trouble.Url == url);
+                if (own < 0) return _troubles.Count > 0 ? _troubles.Dequeue() : (int.MaxValue, null);
+                var (_, after, happens) = _troublesOfFiles[own];
+                _troublesOfFiles.RemoveAt(own);
+                return (after, happens);
             }
 
             public Task<byte[]> DownloadBytesAsync(string url, CancellationToken cancellationToken = default) =>
@@ -701,7 +722,7 @@ namespace PFound.ContentDelivery.Core.Tests
                 Interlocked.Increment(ref _running);
                 try
                 {
-                    var (after, happens) = _troubles.Count > 0 ? _troubles.Dequeue() : (int.MaxValue, null);
+                    var (after, happens) = TakeTroubleOf(url);
                     byte[] all = await _server.DownloadBytesAsync(url, cancellationToken);
                     for (int sent = 0; sent < all.Length;)
                     {
@@ -725,12 +746,12 @@ namespace PFound.ContentDelivery.Core.Tests
         }
 
         // What can happen to a download.
-        private static Task LineBreaks(CancellationToken _) => throw new NetworkException("the line broke");
-        private static Task IsSilent(CancellationToken cancellationToken) => Task.Delay(Timeout.Infinite, cancellationToken);
-        private static Task DiskIsFull(CancellationToken _) => throw new IOException("Disk full. Path /cache/x", unchecked((int)0x80070027)); // as Unity's .NET says it
+        internal static Task LineBreaks(CancellationToken _) => throw new NetworkException("the line broke");
+        internal static Task IsSilent(CancellationToken cancellationToken) => Task.Delay(Timeout.Infinite, cancellationToken);
+        internal static Task DiskIsFull(CancellationToken _) => throw new IOException("Disk full. Path /cache/x", unchecked((int)0x80070027)); // as Unity's .NET says it
 
         /// <summary>A device with so much room, or one that does not say it.</summary>
-        private sealed class FakeDiskSpace : IDiskSpace
+        internal sealed class FakeDiskSpace : IDiskSpace
         {
             public long? Free;
             public bool TryGetFree(string folder, out long bytes)
@@ -816,7 +837,7 @@ namespace PFound.ContentDelivery.Core.Tests
         }
 
         // For what happens on its own while a test goes on. A few steps of a test need far less.
-        private static async Task Until(Func<bool> isSo, string what)
+        internal static async Task Until(Func<bool> isSo, string what)
         {
             for (var clock = System.Diagnostics.Stopwatch.StartNew(); !isSo(); await Task.Delay(1))
                 Assert(clock.Elapsed < TimeSpan.FromSeconds(10), "never came: " + what);
@@ -2057,7 +2078,7 @@ namespace PFound.ContentDelivery.Core.Tests
             Assert(!DiskFull.IsReasonFor(new NetworkException("no answer")), "and one with the network");
         }
 
-        private static async Task<bool> IsCancelled(Task task)
+        internal static async Task<bool> IsCancelled(Task task)
         {
             try { await task; return false; }
             catch (OperationCanceledException) { return true; }
@@ -3447,12 +3468,12 @@ namespace PFound.ContentDelivery.Core.Tests
             return true;
         }
 
-        private static void Assert(bool condition, string what)
+        internal static void Assert(bool condition, string what)
         {
             if (!condition) throw new Exception("assertion failed: " + what);
         }
 
-        private static void AssertEqual(object expected, object actual, string what)
+        internal static void AssertEqual(object expected, object actual, string what)
         {
             if (!Equals(expected, actual))
                 throw new Exception("expected <" + expected + "> but got <" + actual + "> for " + what);

@@ -183,7 +183,7 @@ namespace PFound.ContentDelivery.Core
                 string path;
                 try
                 {
-                    path = await ProvisionWithRetryAsync(item, noRoom, cancellationToken);
+                    path = await RetryAsync(() => ProvisionOnceAsync(item, noRoom, cancellationToken), cancellationToken);
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                 {
@@ -201,7 +201,11 @@ namespace PFound.ContentDelivery.Core
         // A failure is one of three kinds, each retried under its own budget/backoff (or not at all).
         private enum FailureKind { Fatal, Transient, Integrity }
 
-        private async Task<string> ProvisionWithRetryAsync(Item item, Exception noRoom, CancellationToken cancellationToken)
+        /// <summary>
+        /// Goes on until an attempt succeeds or the options allow no more of them. For the bundles, and for what has to come
+        /// before them: a catalog needs the same patience with a bad line.
+        /// </summary>
+        internal async Task<T> RetryAsync<T>(Func<Task<T>> attempt, CancellationToken cancellationToken)
         {
             int transientBudget = Math.Max(1, _options.MaxItemRetries);
             int integrityBudget = Math.Max(1, _options.MaxIntegrityRetries);
@@ -212,9 +216,7 @@ namespace PFound.ContentDelivery.Core
                 cancellationToken.ThrowIfCancellationRequested();
                 try
                 {
-                    Exception obstacle = _provisioner.Places.IsMissing(item.Bundle) ? noRoom ?? _options.FindObstacle() : null;
-                    if (obstacle != null) throw obstacle;
-                    return await ProvisionOnceAsync(item, cancellationToken);
+                    return await attempt();
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
                 catch (Exception e)
@@ -241,8 +243,10 @@ namespace PFound.ContentDelivery.Core
 
         // Wraps one provision attempt in the stall watchdog: if no byte arrives within StallTimeout it is cancelled and
         // surfaced as a transient failure so the retry loop can try afresh.
-        private async Task<string> ProvisionOnceAsync(Item item, CancellationToken cancellationToken)
+        private async Task<string> ProvisionOnceAsync(Item item, Exception noRoom, CancellationToken cancellationToken)
         {
+            Exception obstacle = _provisioner.Places.IsMissing(item.Bundle) ? noRoom ?? _options.FindObstacle() : null;
+            if (obstacle != null) throw obstacle;
             if (_options.StallTimeout <= TimeSpan.Zero)
                 return await _provisioner.EnsureBundleAsync(item.Bundle, item, cancellationToken);
 
