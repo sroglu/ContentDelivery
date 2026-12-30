@@ -66,7 +66,7 @@ namespace PFound.ContentDelivery
 #endif
         }
 
-        // They had their downloads there.
+        // Where earlier versions had their downloads.
         internal static string[] FoldersOfEarlierVersions(string persistentDataPath) => new[]
         {
             Path.Combine(persistentDataPath, AssetBundleLayout.AssetBundlesFolder),
