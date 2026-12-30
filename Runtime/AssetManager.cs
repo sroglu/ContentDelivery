@@ -491,6 +491,9 @@ namespace PFound.ContentDelivery
         /// <summary>The live source chain, for the memory reporter to collect bundle residency from.</summary>
         internal static IReadOnlyList<IAssetSource> Sources => s_sources;
 
+        /// <summary>Whether a source stands at this place in the line.</summary>
+        internal static bool HasSourceAt(AssetSourcePlace place) => s_sources.HasRank((int)place);
+
         /// <summary>
         /// Snapshots every resident asset entry into detached <see cref="AssetMemoryRow"/>s (address, type, total
         /// and per-owner ref-counts, resolving source), and after them what somebody still holds of content that was replaced.

@@ -38,14 +38,17 @@ namespace PFound.ContentDelivery
         /// <param name="baseUrl">The folder of the bundles on the server; empty = there is no server.</param>
         /// <param name="hasher">Content hasher; null = xxHash3. MUST match the hasher the catalog was built with.</param>
         /// <param name="diskSpace">Says how much room there is for downloads; null = the device is asked.</param>
+        /// <param name="findObstacle">
+        /// Says why nothing may be downloaded just now, see <see cref="BundleProvisioner"/>; null = nothing is ever in the way.
+        /// </param>
         public RemoteBundleAssetSource(
             Catalog catalog, IDownloadTransport transport, BundlePlaces places, string baseUrl,
-            IContentHasher hasher = null, IDiskSpace diskSpace = null)
+            IContentHasher hasher = null, IDiskSpace diskSpace = null, System.Func<System.Exception> findObstacle = null)
         {
             _catalog = catalog;
             _provisioner = new BundleProvisioner(
                 transport, places, baseUrl,
-                hasher: hasher ?? new XxHash3ContentHasher(), diskSpace: diskSpace ?? new DeviceDiskSpace());
+                hasher: hasher ?? new XxHash3ContentHasher(), diskSpace: diskSpace ?? new DeviceDiskSpace(), findObstacle: findObstacle);
             _registry = new LoadedBundleRegistry(_provisioner, _work.Closing);
         }
 
@@ -86,6 +89,9 @@ namespace PFound.ContentDelivery
             }
             loads.Push(open);
         }
+
+        /// <summary>A bundle could not be opened, and not the content was to blame but its file on this device.</summary>
+        internal bool HasFoundDamage => _registry.HasFoundDamage;
 
         /// <summary>Reports the bundles this source currently holds resident (for the memory report).</summary>
         public IReadOnlyList<BundleMemoryRow> SnapshotBundleRows() => _registry.SnapshotMemoryRows();
@@ -150,8 +156,8 @@ namespace PFound.ContentDelivery
         /// </summary>
         /// <returns>
         /// How it ended. A bundle that failed is no exception, because the others are there and can be used: it is in
-        /// <see cref="SchedulerResult.Failures"/> with its reason, and a warning says so too. Without any missing bundle
-        /// all numbers are 0.
+        /// <see cref="SchedulerResult.Failures"/> with its reason, and in the log like one that a load needs. Without any
+        /// missing bundle all numbers are 0.
         /// </returns>
         public async UniTask<SchedulerResult> PreloadAsync(
             int maxPhaseInclusive, System.IProgress<SchedulerProgress> progress, CancellationToken cancellationToken = default)
@@ -160,8 +166,7 @@ namespace PFound.ContentDelivery
             using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _work.Closing);
             var result = await new DownloadScheduler(_provisioner)
                 .ProvisionAsync(BuildPreloadQueue(maxPhaseInclusive), progress, stop.Token).AsUniTask();
-            if (result.Failed > 0)
-                Debug.LogWarning($"[ContentDelivery] {result.Failed} bundle(s) could not be downloaded:\n{string.Join("\n", result.Failures)}");
+            foreach (var failure in result.Failures) _registry.OnMissing(failure.Bundle, failure.Error);
             return result;
         }
 

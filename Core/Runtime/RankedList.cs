@@ -46,6 +46,9 @@ namespace PFound.ContentDelivery.Core
             return wasThere;
         }
 
+        /// <summary>Whether an item with this rank is there.</summary>
+        public bool HasRank(int rank) => _ranks.Contains(rank);
+
         public void Clear()
         {
             _items.Clear();

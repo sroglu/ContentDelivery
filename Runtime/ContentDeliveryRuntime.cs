@@ -3,22 +3,27 @@ using UnityEngine;
 namespace PFound.ContentDelivery
 {
     /// <summary>
-    /// The optional engine-lifecycle host for the content system's two frame/OS-driven concerns that a static
-    /// <see cref="AssetManager"/> cannot service on its own:
+    /// The optional engine-lifecycle host for the content system's three frame/OS-driven concerns that no plain class can
+    /// service on its own:
     /// <list type="bullet">
     /// <item>pumping the deferred-unload queue every frame (so <see cref="AssetManager.DeferredUnloadFrames"/> can
-    /// release entries once their grace window elapses), and</item>
+    /// release entries once their grace window elapses),</item>
     /// <item>forwarding <c>Application.lowMemory</c> to <see cref="AssetManager.HandleLowMemory"/> (release
-    /// non-pinned residency + unused-asset sweep + GC under memory pressure).</item>
+    /// non-pinned residency + unused-asset sweep + GC under memory pressure), and</item>
+    /// <item>telling the <see cref="ContentSession"/> that the app goes into the background, because a start that ends there
+    /// says less against its content.</item>
     /// </list>
     /// A single hidden, <c>DontDestroyOnLoad</c> instance is created by <see cref="Install"/> (idempotent; the
-    /// bootstrap calls it). It survives scene loads and is not required for immediate-unload use — install it only
-    /// when you enable deferred unload or want the low-memory hook.
+    /// bootstrap and the session call it). It survives scene loads and is not required for immediate-unload use without a
+    /// session — install it only when you enable deferred unload or want the low-memory hook.
     /// </summary>
     [DisallowMultipleComponent]
     public sealed class ContentDeliveryRuntime : MonoBehaviour
     {
         private static ContentDeliveryRuntime s_instance;
+
+        /// <summary>The app goes into the background (true) or is in front again (false).</summary>
+        internal static event System.Action<bool> Paused = _ => { };
 
         /// <summary>Whether the host is currently installed.</summary>
         public static bool IsInstalled => s_instance != null;
@@ -43,6 +48,13 @@ namespace PFound.ContentDelivery
             s_instance = null;
             if (Application.isPlaying) Destroy(go); else DestroyImmediate(go);
         }
+
+        // Without a reload of the domain, the session of the last play mode would still hear of it and write its note.
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+        private static void ForgetLastPlayMode() => Paused = _ => { };
+
+        // Not Application.focusChanged: that is not enough on Android.
+        private void OnApplicationPause(bool isPaused) => Paused(isPaused);
 
         private void OnEnable() => Application.lowMemory += OnLowMemory;
         private void OnDisable() => Application.lowMemory -= OnLowMemory;

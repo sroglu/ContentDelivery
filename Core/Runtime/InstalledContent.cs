@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.Threading;
+using System.Threading.Tasks;
 
 namespace PFound.ContentDelivery.Core
 {
@@ -13,8 +15,8 @@ namespace PFound.ContentDelivery.Core
         WentBack,
 
         /// <summary>
-        /// It has to be loaded: its catalog, then <see cref="InstalledContent.MissingBundles"/>, then
-        /// <see cref="InstalledContent.Ready"/>.
+        /// It has to be loaded: its catalog (<see cref="InstalledContent.Keep"/>), then
+        /// <see cref="InstalledContent.MissingBundlesAsync"/>, then <see cref="InstalledContent.Ready"/>.
         /// </summary>
         Load,
 
@@ -32,8 +34,8 @@ namespace PFound.ContentDelivery.Core
     }
 
     /// <summary>
-    /// Decides which content a start of the app takes. A content is a catalog and the bundles it names. One is inside of the
-    /// app: it is always there, always whole, and it works. Newer ones come from a server, and such a one can be broken, so that
+    /// Decides which content a start of the app takes. A content is a catalog and the bundles it names. One is inside of most
+    /// apps: it is always there, always whole, and it works. Newer ones come from a server, and such a one can be broken, so that
     /// the first screen does not open or the app even ends. The children who use it cannot repair that. Therefore:
     /// <list type="bullet">
     ///   <item>New content is on trial until the app says that it works.</item>
@@ -43,26 +45,30 @@ namespace PFound.ContentDelivery.Core
     ///   <item>Often it is not the content but a file that this device has damaged. So after a start without that word all its
     ///         files are compared, and a damaged one is deleted and comes again.</item>
     ///   <item>Then the last content that has worked is taken, and without one the content of the app.</item>
+    ///   <item>An app without content inside may have none of these. As long as nothing else can be taken, nothing is bad: the
+    ///         content is taken again after its files were compared, and loaded again when one is missing. Often a child has only
+    ///         closed the app at its loading page, and it would open nothing until the owner publishes again.</item>
     ///   <item>When the owner goes back to an earlier content on the server, the devices go back too.</item>
     ///   <item>After an update of the app the content inside of it wins, and all others are forgotten.</item>
     /// </list>
     /// What a device knows about its contents stands in a note among the downloads (<see cref="ContentNote"/>). It is written
     /// before a content on trial is touched, so an app that ends at any moment does not try the same one for ever. A start
     /// without news does not write it: with a content that has worked, an empty file lies beside it until the word comes, and
-    /// with the content of the app nothing is written at all.
+    /// with the content of the app nothing is written at all. Only the first start of another version of the app writes a new one.
     /// <para>
-    /// A start: <see cref="Open"/>. When the server has named a catalog, <see cref="Judge"/>, and if it says so the download: the
-    /// catalog into its place, then <see cref="MissingBundles"/>, then <see cref="Ready"/>, and when that says no, all three once
-    /// more. <see cref="Begin"/> before anything of the content is opened; what the server says after that is for the next start.
-    /// When the first screen stands <see cref="Works"/> and <see cref="Sweep"/>, otherwise <see cref="Fails"/>, and the session
-    /// goes on with the content of the app. <see cref="GoesToBackground"/> and <see cref="ComesToFront"/> whenever that happens.
+    /// A start: <see cref="OpenAsync"/>. When the server has named a catalog, <see cref="Judge"/>, and if it says so the download:
+    /// <see cref="Keep"/> for the catalog, then <see cref="MissingBundlesAsync"/>, then <see cref="Ready"/>, and when that says no, all
+    /// three once more; <see cref="ContentUpdate"/> does all of that. <see cref="Begin"/> before anything of the content is
+    /// opened; what the server says after that is for the next start. When the first screen stands <see cref="Works"/> and
+    /// <see cref="Sweep"/>, otherwise <see cref="LookForDamageAsync"/> and <see cref="Fails"/>, and the session goes on with the
+    /// content of the app. <see cref="GoesToBackground"/> and <see cref="ComesToFront"/> whenever that happens.
     /// </para>
     /// Not made for several threads: the calls have to come one after another. Nothing here asks the network.
     /// </summary>
     public sealed class InstalledContent
     {
-        // Each start that has taken a content and has not said that it works raises the doubt about it. When the content has
-        // worked before, something else is to blame more often.
+        // Each start that has taken a content and has not said that it works raises the doubt about it, up to this. When the
+        // content has worked before, something else is to blame more often.
         private const int IsBadAt = 8;
         private const int StartOnTrial = 4;
         private const int StartOfGood = 2;
@@ -72,7 +78,8 @@ namespace PFound.ContentDelivery.Core
         private readonly ContentNote _note;
         private readonly string _versionInNames; // of the app, as the names of its catalogs spell it
         private NotedContent _chosen;            // none is the content of the app
-        private string _loading = string.Empty;  // the catalog of what is loaded in this session
+        private NotedContent _inUse;             // since the beginning. With Fails nothing is chosen any more, and it can be in use still
+        private NotedContent _loading;           // in this session. Its hash is there as soon as its catalog is
         private int _doubtBefore;                // about the content in use, before this start
         private bool _isInBackground;
         private bool _hasBegun;
@@ -83,44 +90,65 @@ namespace PFound.ContentDelivery.Core
             _files = files;
             _file = new NoteFile(folder);
             _note = _file.Read(appVersion, catalogInTheApp);
-            _versionInNames = CatalogNameVersion.Parse(CatalogNameVersion.Compose("app", appVersion, 0)).AppVersion;
+            IsFirstStartOfThisVersion = _file.IsOfAnotherVersion;
+            _versionInNames = CatalogNameVersion.SpellAppVersion(appVersion);
 
             // The last start has taken the good content and has not said how it was. When there is a doubt about it in the note,
             // it stands for that same start: with one the marker is not made.
             if (_file.IsMarked && !_note.Good.IsNone && _note.DoubtOf(_note.Good.Catalog) == 0)
                 _note.SetDoubt(_note.Good.Catalog, StartOfGood);
 
-            // Before another one is chosen: a trial that only made room for the next content could come back with its two starts.
-            foreach (string catalog in _note.WithDoubt(IsBadAt)) _note.CallBad(catalog);
             foreach (NotedContent content in new[] { _note.Good, _note.Trial, _note.Next })
                 if (_note.DoubtOf(content.Catalog) > 0) _files.DeleteDamaged(content);
+            CallBadWhatIsGivenUp(); // after that, because only now it is certain what else can be taken
             Choose();
         }
 
-        /// <param name="folder">Where the downloads of this app lie, all directly in it. It does not have to be there yet.</param>
+        // Also those that have no place in the line: a trial that only made room for the next content could come back with its two
+        // starts.
+        private void CallBadWhatIsGivenUp()
+        {
+            foreach (string catalog in _note.WithDoubt(IsBadAt))
+                if (IsAnotherLeft(catalog)) _note.CallBad(catalog);
+        }
+
+        // Can this device do without that content? For one that has never worked itself it cannot.
+        private bool IsAnotherLeft(string catalog) =>
+            HasContentInside || (catalog != _note.Good.Catalog && _files.IsComplete(_note.Good));
+
+        private bool HasContentInside => _note.CatalogInTheApp.Length > 0;
+
+        /// <summary>
+        /// Reads what this device knows about its contents, and chooses one. After a start without the good word this compares
+        /// all bundles of that content. For 100 MB that takes half a second on a Mac with SHA-256, so it is done beside the
+        /// thread of the caller.
+        /// </summary>
+        /// <param name="places">What lies inside of the app, and where its downloads lie. That folder may not be there yet.</param>
         /// <param name="appVersion">The version of the app. Its catalogs carry it in their names.</param>
         /// <param name="catalogInTheApp">The file name of the catalog inside of the app; null when it has no content inside.</param>
-        /// <param name="isInTheApp">
-        /// Whether a bundle, of any catalog, lies inside of the app. Then nobody looks for it in the folder.
-        /// </param>
         /// <param name="decode">
-        /// Opens the bytes of a catalog file, see <see cref="CatalogCodec"/>. Throws when they are damaged.
+        /// Opens the bytes of a catalog file, see <see cref="CatalogCodec"/>. Throws when they are damaged. It is called on
+        /// another thread too.
         /// </param>
-        /// <param name="hasher">Has made the hashes that <see cref="Ready"/> gets, and the names of the bundles.</param>
-        /// <remarks>
-        /// After a start without the good word this reads all bundles of that content and compares them. For 100 MB that takes
-        /// half a second on a Mac with SHA-256, so it is best called away from the main thread. The three functions run there too.
-        /// </remarks>
-        public static InstalledContent Open(
-            string folder, string appVersion, string catalogInTheApp,
-            Func<CatalogBundle, bool> isInTheApp, Func<byte[], Catalog> decode, IContentHasher hasher)
+        /// <param name="hasher">MUST match the hasher the contents are built with: a bundle is named by its hash.</param>
+        public static async Task<InstalledContent> OpenAsync(
+            BundlePlaces places, string appVersion, string catalogInTheApp, Func<byte[], Catalog> decode, IContentHasher hasher,
+            CancellationToken cancellationToken = default)
         {
-            var downloads = new DownloadsFolder(folder ?? throw new ArgumentNullException(nameof(folder)));
+            InstalledContent opened = null;
+            await BesideCaller.RunAsync(() => opened = Open(places, appVersion, catalogInTheApp, decode, hasher), cancellationToken);
+            return opened;
+        }
+
+        internal static InstalledContent Open(
+            BundlePlaces places, string appVersion, string catalogInTheApp, Func<byte[], Catalog> decode, IContentHasher hasher)
+        {
+            if (places == null) throw new ArgumentNullException(nameof(places));
+            var downloads = new DownloadsFolder(places.DownloadsFolder);
             return new InstalledContent(
                 downloads, appVersion ?? throw new ArgumentNullException(nameof(appVersion)), catalogInTheApp ?? string.Empty,
                 new DownloadedFiles(
-                    downloads,
-                    isInTheApp ?? throw new ArgumentNullException(nameof(isInTheApp)),
+                    downloads, places.IsInTheApp,
                     decode ?? throw new ArgumentNullException(nameof(decode)),
                     hasher ?? throw new ArgumentNullException(nameof(hasher))));
         }
@@ -129,15 +157,26 @@ namespace PFound.ContentDelivery.Core
         /// The content that this session takes or has taken, by the file name of its catalog. It can change until
         /// <see cref="Begin"/>, and with <see cref="Fails"/>.
         /// <para>
-        /// Null when there is none at all, in an app without content inside. Such an app has to be ready for that in every start,
-        /// also after <see cref="Begin"/>: when the only content that it had is bad, it has none until the owner publishes
-        /// another one.
+        /// Null when there is none at all, in an app without content inside. Such an app has to be ready for that in every start:
+        /// nothing was loaded yet, or a file was damaged or is gone. After <see cref="Fails"/> it has none either.
         /// </para>
         /// </summary>
-        public string Chosen => !_chosen.IsNone ? _chosen.Catalog : _note.CatalogInTheApp.Length > 0 ? _note.CatalogInTheApp : null;
+        public string Chosen => !_chosen.IsNone ? _chosen.Catalog : HasContentInside ? _note.CatalogInTheApp : null;
+
+        /// <summary>
+        /// What stands in the catalog of <see cref="Chosen"/>, when that is a download. Null when it is the content of the app:
+        /// whoever has named it to <see cref="OpenAsync"/> has it.
+        /// </summary>
+        public Catalog ChosenDownload { get; private set; }
 
         /// <summary>Whether <see cref="Chosen"/> lies inside of the app. All others lie among the downloads.</summary>
         public bool IsContentOfTheApp => _chosen.IsNone;
+
+        /// <summary>
+        /// Another version of the app has written what this device knows about its contents, so all that lies among the downloads
+        /// is from before this version. It is only so until the note is written anew, in <see cref="Begin"/>.
+        /// </summary>
+        public bool IsFirstStartOfThisVersion { get; }
 
         /// <summary>
         /// The chosen content still has to show that it works. That is new content, and also a good one after a start that has not
@@ -150,16 +189,27 @@ namespace PFound.ContentDelivery.Core
         // and the server may still name it.
         private void Choose()
         {
-            if (_files.IsComplete(_note.Next))
+            if (TryChoose(_note.Next))
             {
                 _note.Trial = _note.Next;
                 _note.Next = default;
-                _chosen = _note.Trial;
             }
-            else _chosen = _files.IsComplete(_note.Trial) ? _note.Trial : GoodOrNone();
+            else if (!TryChoose(_note.Trial) && !TryChoose(_note.Good)) ChooseTheApp();
         }
 
-        private NotedContent GoodOrNone() => _files.IsComplete(_note.Good) ? _note.Good : default;
+        private bool TryChoose(NotedContent content)
+        {
+            if (!_files.TryOpenComplete(content, out Catalog catalog)) return false;
+            _chosen = content;
+            ChosenDownload = catalog;
+            return true;
+        }
+
+        private void ChooseTheApp()
+        {
+            _chosen = default;
+            ChosenDownload = null;
+        }
 
         /// <summary>
         /// What does it mean that the server names this catalog? Before <see cref="Begin"/> it can change <see cref="Chosen"/>.
@@ -172,16 +222,17 @@ namespace PFound.ContentDelivery.Core
             var named = CatalogNameVersion.Parse(catalog);
             bool isInTheApp = catalog == _note.CatalogInTheApp; // it fits and it works, whatever its name looks like
             if (!isInTheApp && !DownloadedFiles.IsKnownAsCatalog(catalog)) return ContentVerdict.NoCatalog;
-            if (!isInTheApp && _note.IsBad(catalog)) return ContentVerdict.KnownAsBad;
+            if (!isInTheApp && _note.IsBad(catalog) && IsAnotherLeft(catalog)) return ContentVerdict.KnownAsBad;
             if (!isInTheApp && IsForAnotherApp(named)) return ContentVerdict.ForAnotherApp;
 
             // A content that is older than the app stands for the one inside: nobody has published since the app was built, or the
             // owner has gone back to that time.
-            bool isOlder = IsNewer(CatalogNameVersion.Parse(_note.CatalogInTheApp), named);
+            bool isOlder = named.IsOlderThan(CatalogNameVersion.Parse(_note.CatalogInTheApp));
             bool hasGoneBack = isInTheApp || isOlder ? ForgetAll() : ForgetWhatCameAfter(catalog, named);
 
             bool isHere = isInTheApp || isOlder || _files.IsComplete(_note.Find(catalog));
-            _loading = isHere ? string.Empty : catalog;
+            if (isHere) _loading = default;
+            else if (!IsToLoad(catalog)) _loading = new NotedContent(catalog, string.Empty); // otherwise its catalog may be here
 
             // The chosen one can have lost a file since it was chosen, and the last file of another one can have come a moment ago.
             if (!_hasBegun && (hasGoneBack || isHere != (catalog == _chosen.Catalog))) Choose();
@@ -205,7 +256,7 @@ namespace PFound.ContentDelivery.Core
         private bool ForgetAll() => Drop(ref _note.Good) | Drop(ref _note.Trial) | Drop(ref _note.Next);
 
         private static bool DropNewer(ref NotedContent content, CatalogNameVersion than) =>
-            IsNewer(CatalogNameVersion.Parse(content.Catalog), than) && Drop(ref content);
+            than.IsOlderThan(CatalogNameVersion.Parse(content.Catalog)) && Drop(ref content);
 
         private static bool Drop(ref NotedContent content)
         {
@@ -214,34 +265,56 @@ namespace PFound.ContentDelivery.Core
             return wasThere;
         }
 
-        // A name without a version in it is never newer and never older.
-        private static bool IsNewer(CatalogNameVersion version, CatalogNameVersion than) =>
-            version.Parsed && than.Parsed && version.CompareTo(than) > 0;
-
         private bool IsForAnotherApp(CatalogNameVersion named) =>
             named.Parsed && named.CompareTo(new CatalogNameVersion(_versionInNames, named.Build)) != 0;
+
+        private bool IsToLoad(string catalog) => !_loading.IsNone && catalog == _loading.Catalog;
+
+        /// <summary>
+        /// Lays the catalog that has to be loaded among the downloads. It comes before its bundles: <see cref="Sweep"/> reads
+        /// there which of them it must not delete.
+        /// </summary>
+        /// <param name="catalog">The name that <see cref="Judge"/> wants to have loaded.</param>
+        /// <param name="file">
+        /// The bytes as they came from the server. Whoever has loaded them has checked them, see
+        /// <see cref="CatalogCodec.DecodeChecked"/>. Every later start sees whether the file has still the same ones.
+        /// </param>
+        /// <returns>
+        /// Whether it lies there. False when the device is full or the folder must not be written, and when it is not the one to
+        /// load any more: the server can name something else while it comes.
+        /// </returns>
+        public bool Keep(string catalog, byte[] file)
+        {
+            if (!IsToLoad(catalog) || !_files.TryWrite(catalog, file, out string hash)) return false;
+            _loading = new NotedContent(catalog, hash);
+            return true;
+        }
 
         /// <summary>
         /// The bundles that have to be loaded before a content is complete: they lie neither in the app nor among the downloads.
         /// A file that is cut off is deleted here, because <see cref="BundleProvisioner"/> trusts a file by its name and would
-        /// never fetch it again. Nothing has to be loaded for a content that is not the one to load any more: the server can
-        /// name something else while its catalog comes.
+        /// never fetch it again. Nothing has to be loaded for a content that is not the one to load any more.
+        /// <para>
+        /// When the content was taken before and did not work, all its files are compared. That takes as long as in
+        /// <see cref="OpenAsync"/>, so it is done beside the thread of the caller. Other calls may come in the meantime.
+        /// </para>
         /// </summary>
-        /// <param name="catalog">
-        /// The name that <see cref="Judge"/> wants to have loaded. The file has to lie in its place each time before this is
-        /// called: <see cref="Sweep"/> reads there which bundles it must not delete.
-        /// </param>
+        /// <param name="catalog">The name that <see cref="Judge"/> wants to have loaded. First its file, see <see cref="Keep"/>.</param>
         /// <param name="opened">
         /// What stands in it. Whoever has loaded it has checked it: the file name of a bundle must be no path, because this can
         /// delete that file.
         /// </param>
-        public IReadOnlyList<CatalogBundle> MissingBundles(string catalog, Catalog opened)
+        /// <exception cref="OperationCanceledException">The caller has cancelled.</exception>
+        public async Task<IReadOnlyList<CatalogBundle>> MissingBundlesAsync(
+            string catalog, Catalog opened, CancellationToken cancellationToken = default)
         {
             if (opened == null) throw new ArgumentNullException(nameof(opened));
-            if (catalog != _loading) return Array.Empty<CatalogBundle>();
-            if (!_files.Has(catalog)) throw new InvalidOperationException("First the file '" + catalog + "' has to lie among the downloads.");
+            if (!IsToLoad(catalog)) return Array.Empty<CatalogBundle>();
+            if (_loading.Hash.Length == 0) throw new InvalidOperationException("First the file '" + catalog + "' has to lie among the downloads.");
 
-            var missing = _files.DeleteBrokenAndListMissing(opened, compareBytes: _note.DoubtOf(catalog) > 0);
+            bool wasTaken = _note.DoubtOf(catalog) > 0 || _note.IsBad(catalog); // and did not work. Perhaps a file is to blame
+            IReadOnlyList<CatalogBundle> missing = Array.Empty<CatalogBundle>();
+            await BesideCaller.RunAsync(() => missing = _files.DeleteBrokenAndListMissing(opened, compareBytes: wasTaken), cancellationToken);
             if (!_hasBegun) Choose(); // the chosen one can have needed a file that was damaged
             return missing;
         }
@@ -250,23 +323,20 @@ namespace PFound.ContentDelivery.Core
         /// The content that had to be loaded is here. Before <see cref="Begin"/> it is chosen at once, later it waits for the
         /// next start.
         /// </summary>
-        /// <param name="hash">Of the bytes of the catalog as they came from the server. A later start compares it with the file.</param>
         /// <returns>
         /// Whether that is true. False when a file of it is missing or damaged: one that was here when the download began can be
-        /// deleted since, <see cref="MissingBundles"/> names it then. False also when it is not the one to load any more. Nothing
-        /// is noted then, so a content that waits keeps its place.
+        /// deleted since, <see cref="MissingBundlesAsync"/> names it then. False also when it is not the one to load any more, and
+        /// when its catalog was not kept since the server has named it. Nothing is noted then, so a content that waits keeps its
+        /// place.
         /// </returns>
-        public bool Ready(string catalog, string hash)
+        public bool Ready(string catalog)
         {
-            if (string.IsNullOrEmpty(hash)) throw new ArgumentException("The hash of the catalog file is missing.", nameof(hash));
+            if (!IsToLoad(catalog) || _loading.Hash.Length == 0 || !_files.IsComplete(_loading)) return false;
 
-            var content = new NotedContent(catalog, hash);
-            if (catalog != _loading || !_files.IsComplete(content)) return false;
-
-            _loading = string.Empty;
             // It has a place in the note already when only a file of it was missing, and keeps that: a good content that has got a
             // lost bundle back is still the last one that has worked.
-            _note.Add(content);
+            _note.Add(_loading);
+            _loading = default;
             if (!_hasBegun) Choose();
             _file.TryWrite(_note);
             return true;
@@ -274,7 +344,7 @@ namespace PFound.ContentDelivery.Core
 
         /// <summary>
         /// This session takes the chosen content now, before anything of it is opened. Returns <see cref="Chosen"/>: when the note
-        /// cannot be written, no content on trial is taken but the next one in the line.
+        /// cannot be written, no content on trial is taken but the next one in the line, if there is one.
         /// </summary>
         public string Begin()
         {
@@ -284,10 +354,11 @@ namespace PFound.ContentDelivery.Core
             // First the count, then the content. Without the note nobody would count, and a content that ends the app would be
             // taken for ever.
             while (!TryCountStart())
-                _chosen = _chosen.Catalog == _note.Trial.Catalog ? GoodOrNone() : default;
+                if (_chosen.Catalog != _note.Trial.Catalog || !TryChoose(_note.Good)) ChooseTheApp();
             WriteAll(); // what this start has found out. Without it the next one finds out the same.
             // When there is no room even for that, the content is taken all the same. It has worked.
             if (!_chosen.IsNone && !IsOnTrial) _file.Mark();
+            _inUse = _chosen;
             return Chosen;
         }
 
@@ -297,13 +368,14 @@ namespace PFound.ContentDelivery.Core
             if (_file.TryWrite(_note)) _file.Unmark();
         }
 
-        // False when it has to be counted and that does not work.
+        // False when it has to be counted and that does not work. When nothing else is left it is taken for ever anyway, so then
+        // the count does not matter.
         private bool TryCountStart()
         {
             _doubtBefore = _note.DoubtOf(_chosen.Catalog);
             if (!IsOnTrial) return true;
             CountStart();
-            if (_file.TryWrite(_note)) return true;
+            if (_file.TryWrite(_note) || !IsAnotherLeft(_chosen.Catalog)) return true;
             _note.SetDoubt(_chosen.Catalog, _doubtBefore);
             return false;
         }
@@ -315,13 +387,14 @@ namespace PFound.ContentDelivery.Core
         private void CountStart()
         {
             int start = _chosen.Catalog == _note.Good.Catalog ? StartOfGood : StartOnTrial;
-            _note.SetDoubt(_chosen.Catalog, _doubtBefore + (_isInBackground ? start / 2 : start));
+            _note.SetDoubt(_chosen.Catalog, Math.Min(IsBadAt, _doubtBefore + (_isInBackground ? start / 2 : start)));
         }
 
         /// <summary>
         /// The app goes into the background and often does not come back from there. Until <see cref="ComesToFront"/> this start
         /// counts half. Both can be called at any time and more than once, but not while another call is still running. The note
-        /// is written before this returns, because the app may stand still right after it.
+        /// is written before this returns, because the app may stand still right after it. When nothing changes, nothing is
+        /// written: some systems say at the beginning of an app that it comes to the front.
         /// </summary>
         public void GoesToBackground() => SetBackground(true);
 
@@ -330,6 +403,7 @@ namespace PFound.ContentDelivery.Core
 
         private void SetBackground(bool isInBackground)
         {
+            if (isInBackground == _isInBackground) return;
             _isInBackground = isInBackground;
             if (!_hasBegun || _hasWorked || _chosen.IsNone) return; // nothing is counted
             CountStart();
@@ -351,19 +425,37 @@ namespace PFound.ContentDelivery.Core
             {
                 _note.Forget(_chosen.Catalog);
                 _note.Good = _chosen;
+                CallBadWhatIsGivenUp(); // until now there may have been nothing else to take
             }
             _file.TryWrite(_note);
             _file.Unmark();
         }
 
         /// <summary>
-        /// The app says that the content does not work. The session goes on with the content of the app. False when that one was
-        /// in use already: then nothing has changed.
+        /// Before the app gives up the content in use: is only a file on this device to blame? All of its files are compared with
+        /// their hashes, and a damaged one is deleted when that is possible. That takes as long as in <see cref="OpenAsync"/>, so
+        /// it is done beside the thread of the caller. Other calls may come in the meantime.
+        /// </summary>
+        /// <returns>Whether a file was damaged or is gone, for <see cref="Fails"/>.</returns>
+        public async Task<bool> LookForDamageAsync()
+        {
+            RequireBegun();
+            NotedContent content = _chosen;
+            if (content.IsNone) return false; // nothing inside of the app is ever compared or deleted
+            bool isDamaged = false;
+            await BesideCaller.RunAsync(() => isDamaged = _files.DeleteDamaged(content), CancellationToken.None);
+            return isDamaged;
+        }
+
+        /// <summary>
+        /// The app says that the content does not work. The session goes on with the content of the app, and an app without one
+        /// with what it has: <see cref="Sweep"/> leaves that alone. False when the content of the app was in use already: then
+        /// nothing has changed.
         /// </summary>
         /// <param name="fileWasDamaged">
-        /// Only a file on this device is to blame, and it is deleted when that was possible. The content may be loaded again. But
-        /// this start counts, also for a content that had worked before: a device that damages its files again and again must not
-        /// try it for ever.
+        /// Only a file on this device is to blame, see <see cref="LookForDamageAsync"/>. The content may be loaded again. But this
+        /// start counts, also for a content that had worked before: a device that damages its files again and again must not try
+        /// it for ever, as long as it has something else.
         /// </param>
         public bool Fails(bool fileWasDamaged)
         {
@@ -372,10 +464,15 @@ namespace PFound.ContentDelivery.Core
 
             string catalog = _chosen.Catalog;
             CountStart(); // for one that has worked before only the marker has done it yet
-            if (!fileWasDamaged || _note.DoubtOf(catalog) >= IsBadAt) _note.CallBad(catalog);
-            _chosen = default;
+            bool isToBlame = !fileWasDamaged || _note.DoubtOf(catalog) >= IsBadAt;
+            if (isToBlame && IsAnotherLeft(catalog))
+            {
+                _note.CallBad(catalog);
+                if (IsToLoad(catalog)) _loading = default; // the owner had taken it back and named it again in this session
+            }
+            ChooseTheApp();
+            if (HasContentInside) _inUse = default;
             _hasWorked = false;
-            if (_note.IsBad(_loading)) _loading = string.Empty; // the owner had taken it back and named it again in this session
             WriteAll();
             return true;
         }
@@ -384,7 +481,8 @@ namespace PFound.ContentDelivery.Core
         /// Deletes what nobody needs any more: catalogs, bundles and unfinished files. The good content stays, the one on trial,
         /// the one that waits, the one in use and the one that this session loads, each with its catalog and all its bundles.
         /// Only after <see cref="Works"/>: until then an earlier content can be the last way out. What an earlier session has
-        /// loaded in part goes too, unless the server has named it again. So this is best called when the server has answered.
+        /// loaded in part goes too, unless the server has named it again. So this is best called when the server has answered, or when
+        /// no earlier session of this version can have loaded anything (<see cref="IsFirstStartOfThisVersion"/>).
         /// </summary>
         public void Sweep()
         {
@@ -393,7 +491,7 @@ namespace PFound.ContentDelivery.Core
             // When the device was full, the note on the disk is an older one, and the next start goes by that one.
             ContentNote onDisk = _file.Read(_note.AppVersion, _note.CatalogInTheApp);
             _files.KeepOnly(
-                new[] { _chosen, _note.Good, _note.Trial, _note.Next, onDisk.Good, onDisk.Trial, onDisk.Next }, _loading);
+                new[] { _inUse, _note.Good, _note.Trial, _note.Next, onDisk.Good, onDisk.Trial, onDisk.Next }, _loading);
             WriteAll(); // now there may be room for it
             _file.DeleteLeftover();
         }
@@ -423,34 +521,48 @@ namespace PFound.ContentDelivery.Core
             _hasher = hasher;
         }
 
+        public bool IsComplete(NotedContent content) => TryOpenComplete(content, out _);
+
         /// <summary>
         /// The catalog lies in the folder with the right bytes, and every bundle it names lies in the app or in the folder with
         /// the right size. The bytes of a bundle are only read when its size is another one, that would take too long for every
         /// start.
         /// </summary>
-        public bool IsComplete(NotedContent content)
+        public bool TryOpenComplete(NotedContent content, out Catalog catalog)
         {
-            if (content.IsNone || !TryOpen(content, out Catalog catalog)) return false;
+            catalog = null;
+            if (content.IsNone || !TryOpen(content, out catalog)) return false;
             foreach (CatalogBundle bundle in catalog.AllBundles)
                 if (!IsHere(bundle)) return false;
             return true;
         }
 
-        public bool Has(string file) => _folder.TryGetSize(file, out _);
-
-        /// <summary>A disk changes bytes and not the size, so <see cref="IsComplete"/> does not see that.</summary>
-        public void DeleteDamaged(NotedContent content)
+        /// <summary>
+        /// Lays a file there, whole or not at all. False when the device is full or the folder must not be written.
+        /// </summary>
+        public bool TryWrite(string file, byte[] bytes, out string hash)
         {
-            if (TryOpen(content, out Catalog catalog)) DeleteBrokenAndListMissing(catalog, compareBytes: true);
+            hash = _hasher.Compute(bytes);
+            if (_folder.TryWriteUnfinished(file, bytes) && _folder.TryFinish(file)) return true;
+            _folder.Delete(UnfinishedFile.NameOf(file)); // it takes room
+            return false;
         }
+
+        /// <summary>
+        /// A disk changes bytes and not the size, so <see cref="IsComplete"/> does not see that. Returns whether a file was
+        /// damaged or is gone. A damaged catalog stays: nobody opens it, and the next download writes over it.
+        /// </summary>
+        public bool DeleteDamaged(NotedContent content) =>
+            !TryOpen(content, out Catalog catalog) || DeleteBrokenAndListMissing(catalog, compareBytes: true).Count > 0;
 
         public IReadOnlyList<CatalogBundle> DeleteBrokenAndListMissing(Catalog catalog, bool compareBytes)
         {
             var missing = new List<CatalogBundle>();
             foreach (CatalogBundle bundle in catalog.AllBundles)
             {
-                if (IsHere(bundle) && (!compareBytes || _isInTheApp(bundle) || HasRightBytes(FileNameOf(bundle)))) continue;
-                _folder.Delete(FileNameOf(bundle)); // when it lies there and is damaged
+                string file = AssetBundleLayout.NameOfDownload(bundle);
+                if (IsHere(bundle) && (!compareBytes || _isInTheApp(bundle) || HasRightBytes(file))) continue;
+                _folder.Delete(file); // when it lies there and is damaged
                 missing.Add(bundle);
             }
             return missing;
@@ -459,7 +571,7 @@ namespace PFound.ContentDelivery.Core
         private bool IsHere(CatalogBundle bundle)
         {
             if (_isInTheApp(bundle)) return true;
-            string file = FileNameOf(bundle);
+            string file = AssetBundleLayout.NameOfDownload(bundle);
             if (!_folder.TryGetSize(file, out long size)) return false;
             // The catalog knows the size of the download. A packed bundle lies here unpacked, and nobody has said how large.
             bool isKnown = bundle.SizeBytes > 0 && bundle.Compression == BundleCompression.None;
@@ -472,16 +584,12 @@ namespace PFound.ContentDelivery.Core
         private bool HasRightBytes(string file) =>
             _folder.TryHash(file, _hasher, out string hash) && string.Equals(hash, file, StringComparison.OrdinalIgnoreCase);
 
-        // As BundleProvisioner.GetCachePath names it.
-        private static string FileNameOf(CatalogBundle bundle) =>
-            string.IsNullOrEmpty(bundle.UncompressedHash) ? bundle.Hash : bundle.UncompressedHash;
-
         /// <summary>
         /// Deletes every catalog, every bundle and every unfinished file that belongs to none of these contents. Files of
         /// others stay.
         /// </summary>
-        /// <param name="loading">The catalog of what is loaded just now, empty when nothing is.</param>
-        public void KeepOnly(IEnumerable<NotedContent> contents, string loading)
+        /// <param name="loading">What is loaded just now, none when nothing is.</param>
+        public void KeepOnly(IEnumerable<NotedContent> contents, NotedContent loading)
         {
             var needed = new HashSet<string>(StringComparer.Ordinal);
             // When a catalog cannot be read, nobody knows which bundles it needs. Then all of them stay.
@@ -489,16 +597,16 @@ namespace PFound.ContentDelivery.Core
             foreach (NotedContent content in contents)
                 if (!content.IsNone && needed.Add(content.Catalog)) areBundlesKnown &= TryAddBundles(content, needed);
             // Not so for this one: until its catalog is here, no bundle was loaded for it.
-            if (loading.Length > 0 && needed.Add(loading)) TryAddBundles(new NotedContent(loading, string.Empty), needed);
+            if (!loading.IsNone && needed.Add(loading.Catalog)) TryAddBundles(loading, needed);
 
             var files = new HashSet<string>(_folder.Files(), StringComparer.Ordinal);
             foreach (string file in files)
             {
-                string name = WithoutLeftoverEnding(file);
+                string name = UnfinishedFile.FinishedNameOf(file);
                 bool isOurs = IsCatalog(name) || (areBundlesKnown && IsBundle(name));
                 // An unfinished file may be written just now. It is a leftover when the whole one is here already, but a catalog
                 // can be loaded once more.
-                bool isLeftover = name != file && name != loading && files.Contains(name);
+                bool isLeftover = name != file && name != loading.Catalog && files.Contains(name);
                 if (isOurs && (isLeftover || !needed.Contains(name))) _folder.Delete(file);
             }
         }
@@ -507,7 +615,7 @@ namespace PFound.ContentDelivery.Core
         {
             if (!TryOpen(content, out Catalog catalog)) return false;
             foreach (CatalogBundle bundle in catalog.AllBundles)
-                if (!_isInTheApp(bundle)) files.Add(FileNameOf(bundle));
+                if (!_isInTheApp(bundle)) files.Add(AssetBundleLayout.NameOfDownload(bundle));
             return true;
         }
 
@@ -532,7 +640,7 @@ namespace PFound.ContentDelivery.Core
         /// Whether <see cref="KeepOnly"/> takes a file with this name for a catalog. With another name it would never be deleted,
         /// or while it is in use, as something unfinished.
         /// </summary>
-        public static bool IsKnownAsCatalog(string file) => IsCatalog(file) && WithoutLeftoverEnding(file) == file;
+        public static bool IsKnownAsCatalog(string file) => IsCatalog(file) && UnfinishedFile.FinishedNameOf(file) == file;
 
         private static bool IsCatalog(string name) => name.StartsWith("catalog", StringComparison.Ordinal);
 
@@ -543,12 +651,5 @@ namespace PFound.ContentDelivery.Core
                 if (!Uri.IsHexDigit(letter)) return false;
             return name.Length >= ShortestHash;
         }
-
-        // The endings of UnfinishedFile, and those that a transport puts behind them.
-        private static string WithoutLeftoverEnding(string file) =>
-            Without(Without(file, ".tmp"), UnfinishedFile.NameOf(string.Empty));
-
-        private static string Without(string file, string ending) =>
-            file.EndsWith(ending, StringComparison.Ordinal) ? file.Substring(0, file.Length - ending.Length) : file;
     }
 }

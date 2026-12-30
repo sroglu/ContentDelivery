@@ -42,6 +42,11 @@ namespace PFound.ContentDelivery.Core
         [Obsolete("Has no effect. The free room is asked where the provisioner writes.")]
         public string CacheDirectory;
 
+        // Asked before each attempt for a bundle that is not there yet, on the thread of the caller. The error it gives is the
+        // one of that attempt, and nobody is asked for the bundle; with null as the answer nothing is in the way. For what can
+        // change while a run goes on: a tablet leaves its Wi-Fi, and the rest would come over mobile data.
+        public Func<Exception> FindObstacle = () => null;
+
         // Optional: fed the aggregate bytes/sec each time that a bundle is finished or has failed, so it can classify the
         // connection Good/Bad and raise transition events (see DownloadSpeedMeter). Null = no speed classification.
         public DownloadSpeedMeter SpeedMeter;
@@ -113,12 +118,19 @@ namespace PFound.ContentDelivery.Core
     {
         private readonly BundleProvisioner _provisioner;
         private readonly DownloadSchedulerOptions _options;
+        private volatile bool _isSlow;
 
         public DownloadScheduler(BundleProvisioner provisioner, DownloadSchedulerOptions options = null)
         {
             _provisioner = provisioner ?? throw new ArgumentNullException(nameof(provisioner));
             _options = options ?? new DownloadSchedulerOptions();
         }
+
+        /// <summary>
+        /// From now on one bundle comes after the other, also in a run that has begun: the app is in use by now, and it needs the
+        /// line and the processor itself. What is on its way comes to its end.
+        /// </summary>
+        public void SlowDown() => _isSlow = true;
 
         /// <summary>
         /// Brings the bundles into the cache. One that fails does not stop the others, the result names it with its error. When
@@ -145,7 +157,7 @@ namespace PFound.ContentDelivery.Core
             var run = new Run(bundles, progress, _options.SpeedMeter);
             int atOnce = _options.Concurrency == SchedulerConcurrency.Sequential ? 1 : Math.Max(1, _options.MaxConcurrency);
             var workers = new Task[Math.Min(atOnce, bundles.Count)];
-            for (int i = 0; i < workers.Length; i++) workers[i] = WorkAsync(run, noRoom, cancellationToken);
+            for (int i = 0; i < workers.Length; i++) workers[i] = WorkAsync(run, isFirst: i == 0, noRoom, cancellationToken);
             await Task.WhenAll(workers);
 
             cancellationToken.ThrowIfCancellationRequested();
@@ -163,21 +175,15 @@ namespace PFound.ContentDelivery.Core
             return bytes;
         }
 
-        // Takes one bundle after the other until none is left.
-        private async Task WorkAsync(Run run, Exception noRoom, CancellationToken cancellationToken)
+        // Takes one bundle after the other until none is left. When it has to be slow, only the first one goes on.
+        private async Task WorkAsync(Run run, bool isFirst, Exception noRoom, CancellationToken cancellationToken)
         {
-            while (!cancellationToken.IsCancellationRequested && run.TryTakeNext(out Item item))
+            while ((isFirst || !_isSlow) && !cancellationToken.IsCancellationRequested && run.TryTakeNext(out Item item))
             {
-                if (noRoom != null && _provisioner.Places.IsMissing(item.Bundle))
-                {
-                    run.HasFailed(item, noRoom);
-                    continue;
-                }
-
                 string path;
                 try
                 {
-                    path = await ProvisionWithRetryAsync(item, cancellationToken);
+                    path = await RetryAsync(() => ProvisionOnceAsync(item, noRoom, cancellationToken), cancellationToken);
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                 {
@@ -195,7 +201,11 @@ namespace PFound.ContentDelivery.Core
         // A failure is one of three kinds, each retried under its own budget/backoff (or not at all).
         private enum FailureKind { Fatal, Transient, Integrity }
 
-        private async Task<string> ProvisionWithRetryAsync(Item item, CancellationToken cancellationToken)
+        /// <summary>
+        /// Goes on until an attempt succeeds or the options allow no more of them. For the bundles, and for what has to come
+        /// before them: a catalog needs the same patience with a bad line.
+        /// </summary>
+        internal async Task<T> RetryAsync<T>(Func<Task<T>> attempt, CancellationToken cancellationToken)
         {
             int transientBudget = Math.Max(1, _options.MaxItemRetries);
             int integrityBudget = Math.Max(1, _options.MaxIntegrityRetries);
@@ -206,7 +216,7 @@ namespace PFound.ContentDelivery.Core
                 cancellationToken.ThrowIfCancellationRequested();
                 try
                 {
-                    return await ProvisionOnceAsync(item, cancellationToken);
+                    return await attempt();
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
                 catch (Exception e)
@@ -233,8 +243,10 @@ namespace PFound.ContentDelivery.Core
 
         // Wraps one provision attempt in the stall watchdog: if no byte arrives within StallTimeout it is cancelled and
         // surfaced as a transient failure so the retry loop can try afresh.
-        private async Task<string> ProvisionOnceAsync(Item item, CancellationToken cancellationToken)
+        private async Task<string> ProvisionOnceAsync(Item item, Exception noRoom, CancellationToken cancellationToken)
         {
+            Exception obstacle = _provisioner.Places.IsMissing(item.Bundle) ? noRoom ?? _options.FindObstacle() : null;
+            if (obstacle != null) throw obstacle;
             if (_options.StallTimeout <= TimeSpan.Zero)
                 return await _provisioner.EnsureBundleAsync(item.Bundle, item, cancellationToken);
 

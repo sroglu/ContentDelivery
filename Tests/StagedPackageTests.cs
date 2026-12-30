@@ -1,10 +1,16 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+using Cysharp.Threading.Tasks;
 using NUnit.Framework;
 using UnityEditor;
 using UnityEngine;
+using UnityEngine.TestTools;
 using PFound.ContentDelivery.Core;
 using PFound.ContentDelivery.Editor;
 using Object = UnityEngine.Object;
@@ -97,8 +103,38 @@ namespace PFound.ContentDelivery.Tests
             Assert.AreEqual("a", opened.Catalog.AllBundles.Single(bundle => bundle.Local).Name, "the other one comes from the server");
             string catalog = opened.FileName;
             CollectionAssert.AreEquivalent(new[] { "local.bundle", catalog, Pointer, Pointer + ".meta" }, FilesIn(_inside));
-            CollectionAssert.AreEquivalent(
-                new[] { "local", "remote", catalog, AssetBundleLayout.RemoteCatalogPointerFileName }, FilesIn(_publish));
+            string ofThisVersion = AssetBundleLayout.RemoteCatalogPointerFileNameFor(_config.AppVersion()), general = AssetBundleLayout.RemoteCatalogPointerFileName;
+            CollectionAssert.AreEquivalent(new[] { "local", "remote", catalog, ofThisVersion, general }, FilesIn(_publish));
+            foreach (string pointer in new[] { ofThisVersion, general })
+            {
+                RemoteCatalogPointerReader.TryParseCatalogFileName(File.ReadAllText(Path.Combine(_publish, pointer)), out string named);
+                Assert.AreEqual(catalog, named, pointer);
+            }
+        }
+
+        private sealed class HeardUploads : ICdnUploader
+        {
+            public readonly List<string> Keys = new List<string>();
+
+            public Task UploadFileAsync(string localPath, string remoteKey, CancellationToken cancellationToken = default)
+            {
+                Keys.Add(remoteKey);
+                return Task.CompletedTask;
+            }
+        }
+
+        [Test]
+        public void Upload_NamesTheCatalog_OnlyWhenAllOfItIsThere()
+        {
+            Stage(offline: false);
+            var uploads = new HeardUploads();
+            CdnUpload.UploadPublishDirectoryAsync(uploads, _publish).GetAwaiter().GetResult(); // this uploader never waits
+
+            string catalog = OpenAsTheApp().FileName;
+            CollectionAssert.AreEquivalent(FilesIn(_publish), uploads.Keys, "every file, once");
+            CollectionAssert.AreEquivalent(new[] { "local", "remote" }, uploads.Keys.Take(2), "first what the catalog names");
+            Assert.AreEqual(catalog, uploads.Keys[2], "then the catalog");
+            Assert.IsTrue(uploads.Keys.Skip(3).All(AssetBundleLayout.IsRemoteCatalogPointer), "the pointers last");
         }
 
         [Test]
@@ -141,6 +177,23 @@ namespace PFound.ContentDelivery.Tests
             Assert.AreEqual("before", File.ReadAllText(Path.Combine(_inside, Pointer)));
             CollectionAssert.AreEqual(new[] { "remote" }, FilesIn(_publish), "and no pointer names this one for the apps");
         }
+
+        [UnityTest]
+        public IEnumerator TheButtonThatAsksTheServer_ReadsThePointerOfThisVersion() => UniTask.ToCoroutine(async () =>
+        {
+            using var server = new TestServer();
+            string folder = AssetBundleLayout.PlatformSubPath("iOS") + "/";
+            server.Put(folder + AssetBundleLayout.RemoteCatalogPointerFileName, Encoding.UTF8.GetBytes(AssetBundleLayout.CatalogFileNameKey + "=catalog_for_others.lzma"));
+            server.Put(folder + AssetBundleLayout.RemoteCatalogPointerFileNameFor(_config.AppVersion()),
+                Encoding.UTF8.GetBytes(AssetBundleLayout.CatalogFileNameKey + "=catalog_for_this_app.lzma"));
+            _config.Environments.Add(new ContentEnvironmentEntry { Name = "test", BaseUrl = server.Url });
+
+            var asking = _config.CheckRemoteAsync();
+            _config.Environments.Clear(); // the inspector is still in use
+            var status = await asking;
+            StringAssert.Contains("catalog_for_this_app.lzma", status["test / iOS"]);
+            StringAssert.Contains("missing", status["test / Android"]);
+        });
 
         // All groups of the build are still without an entry, or their files are gone.
         [TestCase(false)]

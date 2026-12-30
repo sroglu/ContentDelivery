@@ -42,10 +42,13 @@ namespace PFound.ContentDelivery.Core
         {
             string modeToken = string.IsNullOrEmpty(mode) ? string.Empty : $"_{mode}";
             string hashToken = string.IsNullOrEmpty(hash) ? string.Empty : $"_{hash}";
-            return $"catalog_{gameId}_v{Sanitize(appVersion)}_b{build}{modeToken}{hashToken}.lzma";
+            return $"catalog_{gameId}_v{SpellAppVersion(appVersion)}_b{build}{modeToken}{hashToken}.lzma";
         }
 
-        private static string Sanitize(string appVersion) =>
+        /// <summary>
+        /// The version of an app as the names of files have it: in the name of a catalog an underscore divides the parts.
+        /// </summary>
+        public static string SpellAppVersion(string appVersion) =>
             string.IsNullOrEmpty(appVersion) ? "0" : appVersion.Replace('_', '-').Replace(' ', '-');
 
         /// <summary>
@@ -82,6 +85,11 @@ namespace PFound.ContentDelivery.Core
             int v = CompareAppVersions(AppVersion, other.AppVersion);
             return v != 0 ? v : Build.CompareTo(other.Build);
         }
+
+        /// <summary>
+        /// Whether this content was made before the other one. A name without a version in it is never older and never newer.
+        /// </summary>
+        public bool IsOlderThan(CatalogNameVersion other) => Parsed && other.Parsed && CompareTo(other) < 0;
 
         // Dotted numeric compare with ordinal fallback for any non-numeric segment.
         private static int CompareAppVersions(string a, string b)

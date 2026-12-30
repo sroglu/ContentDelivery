@@ -29,6 +29,7 @@ namespace PFound.ContentDelivery.Core
         private readonly string _baseUrl;
         private readonly int _maxAttempts;
         private readonly IDiskSpace _diskSpace;
+        private readonly Func<Exception> _findObstacle;
         // Bounds how many bundles are checked and unpacked at once (CPU-bound + holds a working buffer each) — a
         // count-based mem/CPU guard; leaves a core for the main thread.
         private readonly SemaphoreSlim _storeGate = new SemaphoreSlim(Math.Max(1, Environment.ProcessorCount - 1));
@@ -41,9 +42,13 @@ namespace PFound.ContentDelivery.Core
         /// <param name="baseUrl">The folder of the bundles on the server; empty = there is no server.</param>
         /// <param name="hasher">Content hasher; null = SHA-256. MUST match the hasher the catalog was built with.</param>
         /// <param name="diskSpace">Says how much room there is; null = .NET is asked, which has no answer on a tablet.</param>
+        /// <param name="findObstacle">
+        /// Asked before each attempt of a download, on the thread of the caller. The error it gives is the one of that attempt, and
+        /// the server is not asked; with null as the answer nothing is in the way. Null = nothing ever is.
+        /// </param>
         public BundleProvisioner(
             IDownloadTransport transport, BundlePlaces places, string baseUrl,
-            int maxAttempts = 3, IContentHasher hasher = null, IDiskSpace diskSpace = null)
+            int maxAttempts = 3, IContentHasher hasher = null, IDiskSpace diskSpace = null, Func<Exception> findObstacle = null)
         {
             if (maxAttempts < 1) throw new ArgumentOutOfRangeException(nameof(maxAttempts));
             Places = places ?? throw new ArgumentNullException(nameof(places));
@@ -52,6 +57,7 @@ namespace PFound.ContentDelivery.Core
             _baseUrl = baseUrl;
             _maxAttempts = maxAttempts;
             _diskSpace = diskSpace ?? new DriveDiskSpace();
+            _findObstacle = findObstacle ?? (() => null);
         }
 
         /// <summary>Where the bundles are.</summary>
@@ -181,8 +187,8 @@ namespace PFound.ContentDelivery.Core
                 cancellationToken.ThrowIfCancellationRequested();
                 try
                 {
-                    var noRoom = FindLackOfRoom(bundle.SizeBytes, "The bundle '" + bundle.Name + "'");
-                    if (noRoom != null) throw noRoom;
+                    Exception obstacle = _findObstacle() ?? FindLackOfRoom(bundle.SizeBytes, "The bundle '" + bundle.Name + "'");
+                    if (obstacle != null) throw obstacle;
                     Directory.CreateDirectory(Places.DownloadsFolder);
                     if (bundle.Compression == BundleCompression.None)
                         await FetchPlainAsync(bundle, url, loadablePath, received, cancellationToken);
@@ -328,7 +334,7 @@ namespace PFound.ContentDelivery.Core
             string path = GetCachePath(bundle);
             (bool, string) end = default;
             await InTurnAsync(path, isDownload: false, s_nobody,
-                _ => RunBesideCaller(() => end = DeleteWhenDamaged(path), CancellationToken.None), CancellationToken.None);
+                _ => BesideCaller.RunAsync(() => end = DeleteWhenDamaged(path), CancellationToken.None), CancellationToken.None);
             return end;
         }
 
@@ -340,7 +346,7 @@ namespace PFound.ContentDelivery.Core
                                "Or the app itself is damaged: " + WhatToDo);
 
             (bool IsDamaged, bool Retryable, string Finding) file = default;
-            await RunBesideCaller(() => file = Look(path, hash), CancellationToken.None);
+            await BesideCaller.RunAsync(() => file = Look(path, hash), CancellationToken.None);
             return file.IsDamaged
                 ? (false, "It lies inside of the app. " + file.Finding + ". The app itself is damaged: " + WhatToDo)
                 : (file.Retryable, "It lies inside of the app. " + file.Finding);
@@ -388,24 +394,12 @@ namespace PFound.ContentDelivery.Core
 
         private static bool IsFileError(Exception e) => e is IOException || e is UnauthorizedAccessException;
 
-        // Hashing, unpacking and writing a large bundle takes longer than a frame, and the thread of the caller may be the
-        // one that draws.
-        private static Task RunBesideCaller(Action work, CancellationToken cancellationToken)
-        {
-#if UNITY_WEBGL && !UNITY_EDITOR
-            work(); // a browser has no other thread, a Task.Run would never end there
-            return Task.CompletedTask;
-#else
-            return Task.Run(work, cancellationToken);
-#endif
-        }
-
         private async Task StoreBesideCallerAsync(Action work, CancellationToken cancellationToken)
         {
             await _storeGate.WaitAsync(cancellationToken);
             try
             {
-                await RunBesideCaller(work, cancellationToken);
+                await BesideCaller.RunAsync(work, cancellationToken);
             }
             finally
             {

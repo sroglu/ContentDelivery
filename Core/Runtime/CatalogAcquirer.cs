@@ -85,8 +85,10 @@ namespace PFound.ContentDelivery.Core
             if (string.IsNullOrEmpty(required))
                 return Instead(remote.IsOffline ? NoServer : pointer.Error);
 
-            // The error of the pointer is told with every later problem: it is the reason why the name of the config was tried.
-            if (embedded != null && IsOlder(required, embeddedFileName))
+            // The server can name a catalog that is older than the app: it was set back, or nobody has published since. The
+            // content of the app is made for the app, so it wins. The error of the pointer is told with every later problem: it
+            // is the reason why the name of the config was tried.
+            if (embedded != null && CatalogNameVersion.Parse(required).IsOlderThan(CatalogNameVersion.Parse(embeddedFileName)))
                 return Instead(Both(pointer.Error, "'" + required + "' is older than the app"));
 
             string trouble = null; // with the copy in the cache
@@ -118,15 +120,6 @@ namespace PFound.ContentDelivery.Core
 
         private static string Both(string problem, string next) =>
             problem == null ? next : next == null ? problem : problem + "; " + next;
-
-        // The server can name a catalog that is older than the app: it was set back, or nobody has published since. The
-        // content of the app is made for the app, so it wins.
-        private static bool IsOlder(string name, string than)
-        {
-            var version = CatalogNameVersion.Parse(name);
-            var other = CatalogNameVersion.Parse(than);
-            return version.Parsed && other.Parsed && version.CompareTo(other) < 0;
-        }
 
         private bool TryOpen(string copy, out Catalog catalog, out string trouble)
         {
