@@ -107,6 +107,7 @@ namespace PFound.ContentDelivery.Core.Tests
                 Run("A catalog is newer by the version of the app first, then by its number", () => CatalogName_Order());
                 Run("Each name of an unfinished file leads to the name of the finished one", () => UnfinishedFile_Names());
                 Run("A pointer names a file in its folder and never a path", () => Pointer_NamesNoPath());
+                Run("The apps of each version have a pointer of their own", () => Pointer_ForOneVersion());
                 Run("Newest catalog is downloaded, then opened from the cache", () => Acquire_DownloadsThenOpensCached(temp));
                 Run("Newest catalog is the one inside of the app: nothing is downloaded", () => Acquire_EmbeddedIsNewest(temp));
                 Run("No answer, no file or a damaged file open the catalog inside of the app and say why", () => Acquire_FallsBackToEmbedded(temp));
@@ -2288,6 +2289,30 @@ namespace PFound.ContentDelivery.Core.Tests
                 Assert(!pointer.Resolved && pointer.CatalogFileName == null, "such a pointer names no catalog: " + path);
                 Assert(pointer.Error.Contains("names no catalog") && pointer.Error.Contains(path), "and says what it names, but it says '" + pointer.Error + "'");
             }
+        }
+
+        private static void Pointer_ForOneVersion()
+        {
+            foreach (var (version, file) in new[]
+            {
+                ("1.0", "remote-catalog-pointer-1.0.txt"), ("2_0 beta", "remote-catalog-pointer-2-0-beta.txt"), ("", "remote-catalog-pointer-0.txt"),
+            })
+            {
+                AssertEqual(file, AssetBundleLayout.RemoteCatalogPointerFileNameFor(version), "it spells the version as the names of the catalogs do");
+                Assert(AssetBundleLayout.IsRemoteCatalogPointer(file) && !AssetBundleLayout.IsShippableBundle("Android/" + file), "it is no bundle: " + file);
+            }
+            Assert(AssetBundleLayout.IsRemoteCatalogPointer(AssetBundleLayout.RemoteCatalogPointerFileName), "the general one is a pointer too");
+            foreach (string other in new[] { AssetBundleLayout.EmbeddedCatalogPointerFileName, NewerName, "00112233445566ff", "" })
+                Assert(!AssetBundleLayout.IsRemoteCatalogPointer(other), "no pointer on the server: '" + other + "'");
+
+            var server = ServerNaming(OlderName);
+            var reader = new RemoteCatalogPointerReader(server);
+            Assert(!Wait(reader.TryReadPointerAsync("https://cdn", "Android", "1.1", default)).Resolved,
+                "nothing is published for this version, and the general pointer can name the content of another one");
+            server.Put(ServerFolder + AssetBundleLayout.RemoteCatalogPointerFileNameFor("1.1"), Payload(AssetBundleLayout.CatalogFileNameKey + "=" + NewerName));
+            AssertEqual(NewerName, Wait(reader.TryReadPointerAsync("https://cdn", "Android", "1.1", default)).CatalogFileName, "the one of the version");
+            AssertEqual(OlderName, Wait(reader.TryReadPointerAsync("https://cdn", "Android")).CatalogFileName, "the general one");
+            AssertEqual(3, server.Calls, "each time one file was asked for");
         }
 
         /// <summary>A server whose pointer names this catalog. The catalog itself is only there when the test puts it.</summary>

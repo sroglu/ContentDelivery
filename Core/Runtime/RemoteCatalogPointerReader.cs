@@ -30,7 +30,8 @@ namespace PFound.ContentDelivery.Core
 
     /// <summary>
     /// Learns the current remote catalog file name without listing any directory: it fetches one fixed pointer file
-    /// (<see cref="AssetBundleLayout.RemoteCatalogPointerFileName"/>) from the platform folder and reads the
+    /// (<see cref="AssetBundleLayout.RemoteCatalogPointerFileName"/>, or the one for the version of the app,
+    /// <see cref="AssetBundleLayout.RemoteCatalogPointerFileNameFor"/>) from the platform folder and reads the
     /// <see cref="AssetBundleLayout.CatalogFileNameKey"/> entry out of it. That is how the app discovers which
     /// versioned catalog to pull. Fail-soft: an offline, missing or unparsable pointer, and one that does not come within
     /// the time limit, comes back unresolved, with the reason in <see cref="RemoteCatalogPointer.Error"/>, and only a
@@ -49,14 +50,26 @@ namespace PFound.ContentDelivery.Core
             _timeLimit = timeLimit ?? TimedDownload.DefaultLimit;
         }
 
-        public async Task<RemoteCatalogPointer> TryReadPointerAsync(
-            string originUrl, string platformFolder, CancellationToken cancellationToken = default)
+        /// <summary>Reads the general pointer, the same one for the apps of all versions.</summary>
+        public Task<RemoteCatalogPointer> TryReadPointerAsync(
+            string originUrl, string platformFolder, CancellationToken cancellationToken = default) =>
+            TryReadAsync(originUrl, platformFolder, AssetBundleLayout.RemoteCatalogPointerFileName, cancellationToken);
+
+        /// <summary>
+        /// Reads the pointer for the apps of this version. The general one is not asked instead when it is not there: that one
+        /// can name content for another version.
+        /// </summary>
+        public Task<RemoteCatalogPointer> TryReadPointerAsync(
+            string originUrl, string platformFolder, string appVersion, CancellationToken cancellationToken) =>
+            TryReadAsync(originUrl, platformFolder, AssetBundleLayout.RemoteCatalogPointerFileNameFor(appVersion), cancellationToken);
+
+        private async Task<RemoteCatalogPointer> TryReadAsync(
+            string originUrl, string platformFolder, string pointerFile, CancellationToken cancellationToken)
         {
             if (string.IsNullOrEmpty(originUrl)) return RemoteCatalogPointer.NotFound; // offline
 
             string url = AssetBundleLayout.CombineUrl(
-                AssetBundleLayout.CombineUrl(originUrl, AssetBundleLayout.PlatformSubPath(platformFolder)),
-                AssetBundleLayout.RemoteCatalogPointerFileName);
+                AssetBundleLayout.CombineUrl(originUrl, AssetBundleLayout.PlatformSubPath(platformFolder)), pointerFile);
 
             try
             {

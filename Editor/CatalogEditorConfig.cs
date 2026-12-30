@@ -1,6 +1,8 @@
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Threading;
+using Cysharp.Threading.Tasks;
 using Sirenix.OdinInspector;
 using UnityEditor;
 using UnityEngine;
@@ -153,21 +155,27 @@ namespace PFound.ContentDelivery.Editor
 
         [FoldoutGroup("Build Readiness (LOCAL only — not the CDN)")]
         [Button("Check Remote / CDN availability (network)")]
-        void CheckRemote()
+        void CheckRemote() => CheckRemoteAsync().Forget();
+
+        // What the apps of this version get. Nobody may stand still for it: an answer arrives on the thread that waits, and the
+        // editor would hang.
+        internal async UniTask<IReadOnlyDictionary<string, string>> CheckRemoteAsync()
         {
             _remoteStatus.Clear();
             var reader = new RemoteCatalogPointerReader(ContentDeliveryBootstrap.DefaultTransport);
-            foreach (var env in Environments)
+            string version = AppVersion();
+            foreach (var env in Environments.ToArray()) // somebody can edit them in the meantime
             {
                 string origin = ResolveTokens(env.BaseUrl);
                 if (string.IsNullOrEmpty(origin)) continue;
                 foreach (var p in new[] { "StandaloneOSX", "iOS", "Android" })
                 {
-                    var ptr = reader.TryReadPointerAsync(origin, p).GetAwaiter().GetResult();
+                    var ptr = await reader.TryReadPointerAsync(origin, p, version, CancellationToken.None);
                     _remoteStatus[$"{env.Name} / {p}"] = ptr.Resolved ? $"✓ {ptr.CatalogFileName}" : "✗ missing / unreachable";
                 }
             }
-            Debug.Log($"[ContentDelivery] Remote availability checked — {_remoteStatus.Count} env/platform combo(s).");
+            Debug.Log($"[ContentDelivery] Remote availability checked — {_remoteStatus.Count} env/platform combo(s), for the app {version}.");
+            return _remoteStatus;
         }
 
         [FoldoutGroup("Build Readiness (LOCAL only — not the CDN)"), ShowInInspector, ReadOnly]
