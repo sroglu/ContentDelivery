@@ -396,8 +396,7 @@ namespace PFound.ContentDelivery.Tests
             AssetManager.LoadFailed += (_, _) => change = AssetManager.ReplaceSourceAsync(red, Open(_blue));
             var loads = Enumerable.Range(0, 20).Select(i => Ask(Pictures[i % Pictures.Length])).ToArray();
 
-            LogAssert.Expect(LogType.Error, new Regex("The bundle 'core' did not come"));
-            LogAssert.Expect(LogType.Error, new Regex($"Load failed for '{Pictures[0]}' as Sprite: the bundle 'core' did not come"));
+            using var log = new HeardInTheLog();
             server.Answer();
             await UniTask.WaitUntil(() => loads[0].IsDone);
             Assert.AreEqual(1, told.Count, "the others have not failed");
@@ -408,6 +407,10 @@ namespace PFound.ContentDelivery.Tests
                 else Assert.AreEqual(Color.blue, ColorOf(await loads[i]));
             }
             Assert.AreEqual(Color.blue, ColorOf(await Ask(Pictures[0])), "and works when somebody asks again");
+
+            Assert.AreEqual(2, log.Texts.Count, "not a word of the other four pictures, which needed the same bundle");
+            StringAssert.Contains("The bundle 'core' did not come", log.Texts[0]);
+            StringAssert.Contains($"Load failed for '{Pictures[0]}' as Sprite: the bundle 'core' did not come", log.Texts[1]);
         });
 
         private static async UniTask<T> AwaitOnce<T>(AsyncAssetLoadHandle<T> load) where T : Object => await load;

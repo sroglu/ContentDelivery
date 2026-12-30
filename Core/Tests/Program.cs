@@ -3,6 +3,7 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using PFound.ContentDelivery.Core;
@@ -2776,11 +2777,13 @@ namespace PFound.ContentDelivery.Core.Tests
             public readonly SharedLoads<string, string, string> Loads;
             public readonly List<string> Unused = new List<string>();
             public readonly List<Exception> Failures = new List<Exception>();
+            public readonly List<string> Overtaken = new List<string>();
             public int Loaded, Closed;
 
             public SlowThing(bool isClosedLater = false)
             {
-                Loads = new SharedLoads<string, string, string>((key, thing) => Closed++, isClosedLater ? Unused.Add : (Action<string>)null);
+                Loads = new SharedLoads<string, string, string>(
+                    (key, thing) => Closed++, isClosedLater ? Unused.Add : (Action<string>)null, (key, e) => Overtaken.Add(key + ": " + e.Message));
             }
 
             public SharedLoads<string, string, string>.Reference Take(string owner) =>
@@ -2804,7 +2807,7 @@ namespace PFound.ContentDelivery.Core.Tests
             for (int i = 0; i < 100; i++) references.Add(slow.Take("owner " + i % 7));
             var waiting = references.ConvertAll(reference => reference.GetAsync());
 
-            Assert(!slow.Loads.IsLoaded("key"), "it is not there yet");
+            Assert(!slow.Loads.IsLoaded("key") && !slow.Loads.Loaded.Any(), "it is not there yet");
             AssertEqual(100, slow.Loads.CountOf("key"), "and everybody holds it already");
             slow.Comes("thing");
             foreach (var one in waiting) AssertEqual("thing", Wait(one), "all get it");
@@ -3145,7 +3148,17 @@ namespace PFound.ContentDelivery.Core.Tests
             slow.Comes(null);
             AssertEqual(null, Wait(ann), "this one counts");
             AssertEqual(1, slow.Failures.Count, "and is told");
+            AssertEqual("key: the first one", string.Join(", ", slow.Overtaken), "the error of the first one is not lost, but it is no failure");
             AssertEqual(0, slow.Closed, "there was nothing to close");
+
+            // The first load is cancelled, which a change does to most of them.
+            slow = new SlowThing();
+            ann = slow.Take("ann").GetAsync();
+            slow.Loads.SetAside(_ => true);
+            slow.Fails(new OperationCanceledException());
+            slow.Comes("second");
+            AssertEqual("second", Wait(ann), "it begins again like any other");
+            AssertEqual(0, slow.Overtaken.Count, "and that is no error");
 
             // Nobody waits any more.
             slow = new SlowThing();
@@ -3157,6 +3170,7 @@ namespace PFound.ContentDelivery.Core.Tests
             AssertEqual(null, Wait(ann), "she has given it back, and hears no error either");
             AssertEqual(1, slow.Loaded, "so it is not loaded again");
             Assert(slow.Loads.CountOf("key") == 0 && slow.Failures.Count == 0, "nothing is left of it");
+            AssertEqual(1, slow.Overtaken.Count, "but its error");
         }
 
         private static void SharedLoads_OldOneFirst()
