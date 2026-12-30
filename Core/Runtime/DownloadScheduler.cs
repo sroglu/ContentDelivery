@@ -286,6 +286,7 @@ namespace PFound.ContentDelivery.Core
             public readonly CatalogBundle Bundle;
             public long Arrived; // the most that an attempt had
             public string Path;
+            public bool HasFailed;
             public Exception Error;
 
             public Item(Run run, CatalogBundle bundle)
@@ -312,6 +313,8 @@ namespace PFound.ContentDelivery.Core
         /// </summary>
         private sealed class Run
         {
+            private static readonly IProgress<SchedulerProgress> s_nobody = new Progress<SchedulerProgress>(); // for those who do not want to know
+
             private readonly Item[] _items;
             private readonly IProgress<SchedulerProgress> _progress;
             private readonly DownloadSpeedMeter _speedMeter;
@@ -321,8 +324,8 @@ namespace PFound.ContentDelivery.Core
 
             public Run(IReadOnlyList<CatalogBundle> bundles, IProgress<SchedulerProgress> progress, DownloadSpeedMeter speedMeter)
             {
-                _progress = progress;
-                _speedMeter = speedMeter;
+                _progress = progress ?? s_nobody;
+                _speedMeter = speedMeter ?? new DownloadSpeedMeter(0); // nobody listens to this one
                 _items = new Item[bundles.Count];
                 bool areSizesKnown = true;
                 long bytes = 0;
@@ -374,6 +377,7 @@ namespace PFound.ContentDelivery.Core
             {
                 lock (_items)
                 {
+                    item.HasFailed = true;
                     item.Error = error;
                     _state.Failed++;
                     Tell(isEndOfOne: true);
@@ -387,7 +391,7 @@ namespace PFound.ContentDelivery.Core
                 for (int i = 0; i < _items.Length; i++)
                 {
                     paths[i] = _items[i].Path;
-                    if (_items[i].Error != null) failures.Add(new BundleFailure(_items[i].Bundle, _items[i].Error));
+                    if (_items[i].HasFailed) failures.Add(new BundleFailure(_items[i].Bundle, _items[i].Error));
                 }
                 return new SchedulerResult
                 {
@@ -412,8 +416,8 @@ namespace PFound.ContentDelivery.Core
 
                 // Classify the connection off the same aggregate rate (Good/Bad transitions raise events on the meter). Not
                 // with every byte: the first ones come after a wait for the server, a good connection would begin as a bad one.
-                if (isEndOfOne && _speedMeter != null) _speedMeter.Sample(_state.BytesPerSecond);
-                if (_progress != null) _progress.Report(_state);
+                if (isEndOfOne) _speedMeter.Sample(_state.BytesPerSecond);
+                _progress.Report(_state);
             }
         }
     }
