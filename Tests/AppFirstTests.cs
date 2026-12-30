@@ -120,6 +120,43 @@ namespace PFound.ContentDelivery.Tests
             await UniTask.Yield(); // the line in the log comes a moment later
         });
 
+        // Unity opens no bundle twice, and none beside another one with the same name. Then it gives nothing, as for a damaged file.
+        [UnityTest]
+        public IEnumerator AWholeBundleOfTheApp_IsNotCalledDamaged_WhenSomebodyHasItOpen() => UniTask.ToCoroutine(async () =>
+        {
+            LogAssert.ignoreFailingMessages = true; // Unity says why in the log, and this is about our own error
+            var yesterday = Build(BundleCompression.None, LocalGroup("forest", "tree.prefab"));
+            var app = Installed(yesterday);
+            Repaint("bark", 2);
+            var today = Build(BundleCompression.None, LocalGroup("forest", "tree.prefab"));
+            Repaint("bark", 1);
+            string downloads = Path.Combine(Root, "downloads_beside_an_open_bundle");
+            var source = App(yesterday, app, cache: downloads);
+
+            var second = App(yesterday, app, cache: downloads);
+            await AssertRefusedUntil(await second.LoadAsync<GameObject>("tree"), () => second.Release("tree"));
+
+            var service = ContentCatalogService.Initialize(
+                "small", app.Catalog, new ContentServiceOptions { PlatformFolder = app.Folder, CacheDirectory = downloads });
+            await AssertRefusedUntil(service.LoadAsset<GameObject>("tree"), () => service.Unload("tree"));
+
+            var newer = App(today, app, cache: downloads); // other bytes, and the same name
+            await AssertRefusedUntil(await newer.LoadAsync<GameObject>("tree"), () => newer.Release("tree"));
+
+            async UniTask AssertRefusedUntil(GameObject open, Action close)
+            {
+                Assert.IsTrue(open);
+                string refusal = null;
+                try { await source.LoadAsync<GameObject>("tree"); }
+                catch (ContentDeliveryException error) { refusal = error.Message; }
+                close();
+                StringAssert.Contains("lies inside of the app. The file has the right bytes", refusal);
+                StringAssert.DoesNotContain("damaged", refusal);
+                Assert.AreEqual("bark*1", PictureOf(await source.LoadAsync<GameObject>("tree")));
+                source.Release("tree");
+            }
+        });
+
         // ----- an app in the store -----
 
         /// <summary>

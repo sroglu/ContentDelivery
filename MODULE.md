@@ -547,7 +547,7 @@ sub-asset selectors for sprite-in-atlas / mesh-in-fbx). An address unknown to th
 | An address is asked for as another type than it is loaded as | `null`, no reference, and an error in the log that names both types. A base type is fine |
 | A bundle fails after some of its dependencies were opened | They are given back |
 | A source cannot release an asset | An error in the log. The asset counts as released all the same, and the others are released too |
-| Unity cannot open the file of a bundle | An error with the name, the path and what became of the file. A download that is damaged or cannot be read is deleted, so the next request fetches it again. A file with the right bytes stays. Nothing inside of the app is ever deleted: the error says that the app itself is damaged |
+| Unity cannot open the file of a bundle | An error with the name, the path and what became of the file. A download that is damaged or cannot be read is deleted, so the next request fetches it again. A file with the right bytes stays: Unity had another reason and says it in the log, for example that a bundle with this name is open already. Nothing inside of the app is ever deleted. When its file is damaged, the error says that the app itself is. In an Android app nobody can check that, there the error names both reasons |
 
 **Never ask for a component.** A bundle finds an asset by its main type only, so `LoadAssetAsync<Transform>`
 returns nothing in a build, while the open project finds it. In the editor and in development builds this is an

@@ -122,7 +122,7 @@ namespace PFound.ContentDelivery.Core.Tests
                 Run("A bundle that cannot be read is deleted too, but not when the app has too many files open", () => DeleteDamaged_NotReadable(temp));
                 Run("A damaged bundle that cannot be deleted stays, and the reason is told", () => DeleteDamaged_NotDeletable(temp));
                 Run("A deletion and a download that wait for each other keep their errors for themselves", () => DeleteDamaged_KeepsItsErrors(temp));
-                Run("The bundles inside of the app are never deleted", () => DeleteDamaged_NotInsideOfTheApp(temp));
+                Run("The bundles inside of the app are never deleted, and only a damaged one is called damaged", () => DeleteDamaged_NotInsideOfTheApp(temp));
                 Run("SharedLoads: a hundred at once make one load, the last one closes it, once", () => SharedLoads_ManyAtOnce());
                 Run("SharedLoads: an error reaches all, nothing is kept, the next request works", () => SharedLoads_ErrorReachesAll());
                 Run("SharedLoads: what is not there is not kept", () => SharedLoads_NothingFound());
@@ -1904,19 +1904,41 @@ namespace PFound.ContentDelivery.Core.Tests
 
         private static void DeleteDamaged_NotInsideOfTheApp(string root)
         {
-            string inside = Fresh(root), downloads = Fresh(root);
-            var bundle = new CatalogBundle { Name = "b", Hash = ContentHash.Compute(Payload("right")), Local = true };
-            string path = Path.Combine(inside, bundle.Hash + ".bundle");
-            File.WriteAllBytes(path, Payload("wrong"));
+            string inside = Fresh(root), right = ContentHash.Compute(Payload("right"));
+            var bundle = new CatalogBundle { Name = "b", Hash = "of the packed one", UncompressedHash = right, Local = true };
+            string path = Path.Combine(inside, right + ".bundle");
+            var hasher = new WatchedHasher();
 
-            foreach (string folder in new[] { inside, Package }) // in the package of an Android app .NET finds no file, that must not count as gone
+            (bool Retryable, string Why) LookIn(string folder, IContentHasher reader) => OneThread.Run(() =>
+                new BundleProvisioner(new FakeTransport(), new BundlePlaces(CatalogOf(bundle), folder, Fresh(root)), "https://cdn/", hasher: reader)
+                    .DeleteDamagedAsync(bundle));
+
+            void AssertDamaged(string finding, (bool Retryable, string Why) end)
             {
-                var app = new BundleProvisioner(new FakeTransport(), new BundlePlaces(CatalogOf(bundle), folder, downloads), "https://cdn/");
-                var (retryable, why) = Wait(app.DeleteDamagedAsync(bundle));
-                Assert(!retryable, "no other request brings another file");
-                Assert(why.Contains("The app itself is damaged"), "it says what is broken, and not: " + why);
+                Assert(!end.Retryable, "no other request brings another file");
+                Assert(end.Why.Contains(finding) && end.Why.Contains("The app itself is damaged"), "it says what is broken, and not: " + end.Why);
             }
+
+            // Then Unity has another reason, and who installs the app again gains nothing.
+            File.WriteAllBytes(path, Payload("right"));
+            var whole = LookIn(inside, hasher);
+            Assert(!whole.Retryable && whole.Why.Contains("has the right bytes") && !whole.Why.Contains("damaged"), "it is whole, and not: " + whole.Why);
+            var busy = LookIn(inside, new FakeReader(_ => throw new IOException("Too many open files", unchecked((int)0x80070004))));
+            Assert(busy.Retryable, "it opens as soon as others are closed");
+            Assert(busy.Why.Contains("Too many open files") && !busy.Why.Contains("damaged"), "that says nothing about the file, and not: " + busy.Why);
+
+            AssertDamaged("cannot be read (a broken block)", LookIn(inside, new FakeReader(_ => throw new IOException("a broken block"))));
+            File.WriteAllBytes(path, Payload("wrong"));
+            AssertDamaged("has wrong bytes", LookIn(inside, hasher));
             Assert(File.Exists(path), "it stays");
+            File.Delete(path);
+            AssertDamaged("cannot be read (Could not find file", LookIn(inside, hasher));
+            foreach (int thread in hasher.Threads)
+                Assert(thread != Thread.CurrentThread.ManagedThreadId, "reading it does not hold up the thread of the caller");
+
+            // In the package of an Android app .NET finds no file. That must not count as gone, and nobody can say which of the two it is.
+            var (retryable, why) = LookIn(Package, hasher);
+            Assert(!retryable && why.Contains("open already") && why.Contains("the app itself is damaged"), "it names both reasons, and not: " + why);
         }
 
         // ---- the newest catalog ------------------------------------------------------------------

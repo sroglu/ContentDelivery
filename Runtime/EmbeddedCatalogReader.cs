@@ -74,10 +74,10 @@ namespace PFound.ContentDelivery
         }
 
         private static string Combine(string dir, string file) =>
-            dir.Contains("://") ? AssetBundleLayout.CombineUrl(dir, file) : Path.Combine(dir, file);
+            AssetBundleLayout.IsUrl(dir) ? AssetBundleLayout.CombineUrl(dir, file) : Path.Combine(dir, file);
 
         // Both throw when the file cannot be read.
         private static async UniTask<byte[]> ReadBytesAsync(string path) =>
-            path.Contains("://") ? await new UnityWebRequestTransport().DownloadBytesAsync(path) : File.ReadAllBytes(path);
+            AssetBundleLayout.IsUrl(path) ? await new UnityWebRequestTransport().DownloadBytesAsync(path) : File.ReadAllBytes(path);
     }
 }
