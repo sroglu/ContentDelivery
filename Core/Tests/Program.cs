@@ -2862,8 +2862,10 @@ namespace PFound.ContentDelivery.Core.Tests
             Assert(pause.IsOver("a", 101, out int silent), "somebody tries again a second later");
             AssertEqual(1, silent, "one time was silent");
             Assert(!pause.IsOver("a", 102, out _), "the pause is longer now");
+            Assert(pause.IsSilent("a", 102.9), "so there is no need to try it again");
+            Assert(!pause.IsSilent("a", 103) && !pause.IsSilent("new", 103), "until there is a word for it");
             Assert(pause.IsOver("a", 103, out silent), "two seconds");
-            AssertEqual(1, silent, "it counts from the last word on");
+            AssertEqual(2, silent, "it counts from the last word on, also what was not tried");
 
             pause.Forget("a");
             Assert(pause.IsOver("a", 103, out silent), "it had worked, so this is a new trouble");

@@ -26,16 +26,23 @@ namespace PFound.ContentDelivery.Core
         public bool IsOver(TKey key, double now, out int silent)
         {
             silent = 0;
+            if (IsSilent(key, now)) return false;
             if (!_told.TryGetValue(key, out var told)) _told.Add(key, told = new Told());
-            else if (now < told.Until)
-            {
-                told.Silent++;
-                return false;
-            }
             silent = told.Silent;
             told.Silent = 0;
             told.Until = now + told.Next;
             told.Next = Math.Min(told.Next * 2, Longest);
+            return true;
+        }
+
+        /// <summary>
+        /// For something that is not even tried again before there is a word for it. As long as the pause runs, this is true and
+        /// counts as one more time without a word. Else it is time to try, and to ask <see cref="IsOver"/> when that has failed.
+        /// </summary>
+        public bool IsSilent(TKey key, double now)
+        {
+            if (!_told.TryGetValue(key, out var told) || now >= told.Until) return false;
+            told.Silent++;
             return true;
         }
 

@@ -25,6 +25,12 @@ namespace PFound.ContentDelivery
             Debug.LogFormat(LogType.Error, LogOption.NoStacktrace, null, "{0}", told);
         }
 
+        /// <summary>
+        /// It was told a moment ago. Then this is one more time without a word, and it is not worth another try. When it is
+        /// false, <see cref="Tell"/> has a word for the next try.
+        /// </summary>
+        public bool IsSilent(TKey key) => _pause.IsSilent(key, Time.realtimeSinceStartupAsDouble);
+
         /// <summary>It works now.</summary>
         public void Forget(TKey key) => _pause.Forget(key);
 
