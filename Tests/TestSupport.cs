@@ -54,8 +54,11 @@ namespace PFound.ContentDelivery.Tests
 
         public string ReasonToStayOpen => null;
 
+        public bool IsClosed { get; private set; }
+
         public async UniTask CloseAsync()
         {
+            IsClosed = true;
             await Closing;
             if (ClosingError != null) throw ClosingError;
         }

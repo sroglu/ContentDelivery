@@ -22,12 +22,14 @@ namespace PFound.ContentDelivery.Core
         /// <summary>Is cancelled as soon as the closing begins. Work that waits for something passes it on.</summary>
         public CancellationToken Closing => _closing.Token;
 
+        /// <summary>True from the call of <see cref="CloseAsync"/> on, also while the last work still runs.</summary>
+        public bool IsClosed => _closing.IsCancellationRequested;
+
         /// <summary>Work begins. It has ended when the result is disposed.</summary>
         /// <exception cref="ObjectDisposedException">It is closed, or just being closed.</exception>
         public Running Begin()
         {
-            if (_closing.IsCancellationRequested)
-                throw new ObjectDisposedException(_owner, "It is closed. Nothing can be loaded from it any more.");
+            if (IsClosed) throw new ObjectDisposedException(_owner, "It is closed. Nothing can be loaded from it any more.");
             _running++;
             return new Running(this);
         }
@@ -42,7 +44,7 @@ namespace PFound.ContentDelivery.Core
 
         private void EndWhenNothingRuns()
         {
-            if (_running == 0 && _closing.IsCancellationRequested) _ended.TrySetResult(true);
+            if (_running == 0 && IsClosed) _ended.TrySetResult(true);
         }
 
         /// <summary>One piece of work.</summary>

@@ -92,7 +92,9 @@ namespace PFound.ContentDelivery
         /// that takes a moment. So the place for this call is behind a loading page, when the screen is gone.
         /// </para>
         /// </summary>
-        /// <exception cref="System.ArgumentException"><paramref name="old"/> is not registered, or <paramref name="next"/> is.</exception>
+        /// <exception cref="System.ArgumentException">
+        /// <paramref name="old"/> is not registered, or <paramref name="next"/> is, or it is closed already. Nothing has changed.
+        /// </exception>
         /// <exception cref="System.InvalidOperationException">
         /// <paramref name="old"/> cannot be closed now, for example because of a scene. Nothing has changed.
         /// </exception>
@@ -104,6 +106,8 @@ namespace PFound.ContentDelivery
             int place = line.IndexOf(old);
             if (place < 0) throw new System.ArgumentException("It is not registered.", nameof(old));
             if (line.Contains(next)) throw new System.ArgumentException("It is registered already.", nameof(next));
+            if (next is IClosableAssetSource { IsClosed: true })
+                throw new System.ArgumentException("It is closed for good. To go back to its content, make a new source.", nameof(next));
             if (old is IClosableAssetSource { ReasonToStayOpen: string reason }) throw new System.InvalidOperationException(reason);
 
             var changeBefore = s_change;

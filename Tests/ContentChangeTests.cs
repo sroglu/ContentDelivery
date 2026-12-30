@@ -438,6 +438,19 @@ namespace PFound.ContentDelivery.Tests
             Assert.IsInstanceOf<ArgumentException>(await ErrorOf(AssetManager.ReplaceSourceAsync(blue, Open(_blue)).AsAsyncUnitUniTask()), "it is gone");
         });
 
+        [UnityTest]
+        public IEnumerator AChangeBackToTheFirstSource_IsRefused_BecauseThatOneIsClosed() => UniTask.ToCoroutine(async () =>
+        {
+            var red = Open(_red);
+            var blue = Open(_blue);
+            AssetManager.RegisterSource(red);
+            var change = AssetManager.ReplaceSourceAsync(red, blue);
+            StringAssert.Contains("closed for good", (await ErrorOf(AssetManager.ReplaceSourceAsync(blue, red).AsAsyncUnitUniTask())).Message, "while it is being closed");
+            await change;
+            Assert.IsInstanceOf<ArgumentException>(await ErrorOf(AssetManager.ReplaceSourceAsync(blue, red).AsAsyncUnitUniTask()), "and later");
+            Assert.AreEqual(Color.blue, ColorOf(await Ask("hero")), "the content that works is still in use");
+        });
+
         // The red pictures in memory. Those of the project are blue since the second build, so these came out of a bundle.
         private static Texture2D[] RedPictures() => Resources.FindObjectsOfTypeAll<Texture2D>()
             .Where(t => Pictures.Contains(t.name) && t.isReadable && t.GetPixel(8, 8) == Color.red).ToArray();

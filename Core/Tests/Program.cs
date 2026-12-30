@@ -2823,8 +2823,8 @@ namespace PFound.ContentDelivery.Core.Tests
         {
             var idle = new ClosableWork("the shop");
             idle.Begin().Dispose();
-            Assert(!idle.Closing.IsCancellationRequested, "nobody has closed it, however little it has to do");
-            Assert(idle.CloseAsync().IsCompleted, "nothing runs, so it is closed at once");
+            Assert(!idle.IsClosed && !idle.Closing.IsCancellationRequested, "nobody has closed it, however little it has to do");
+            Assert(idle.CloseAsync().IsCompleted && idle.IsClosed, "nothing runs, so it is closed at once");
 
             var work = new ClosableWork("the shop");
             work.Begin().Dispose(); // ended long before the closing, and says nothing about it
@@ -2833,6 +2833,7 @@ namespace PFound.ContentDelivery.Core.Tests
             var stopped = Task.Delay(Timeout.Infinite, work.Closing);
             var closed = work.CloseAsync();
             var closedAgain = work.CloseAsync();
+            Assert(work.IsClosed, "who wants to use it is told so from now on, not only when the last work has ended");
             Assert(stopped.IsCanceled, "what waits for something is told to stop");
             var late = Catch<ObjectDisposedException>(() => work.Begin(), "nothing new begins");
             Assert(late.Message.Contains("is closed") && late.Message.Contains("the shop"), "who comes later is told why: " + late.Message);

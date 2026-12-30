@@ -530,10 +530,12 @@ namespace PFound.ContentDelivery.Tests
         {
             var old = Source("a");
             var other = Source();
+            var closed = new FakeClosableSource();
+            await closed.CloseAsync();
             AssetManager.RegisterSource(old);
             AssetManager.RegisterSource(other);
             await Ask("a");
-            foreach (var (from, to) in new (IAssetSource, IAssetSource)[] { (null, Source()), (old, null), (Source(), Source()), (old, old), (old, other) })
+            foreach (var (from, to) in new (IAssetSource, IAssetSource)[] { (null, Source()), (old, null), (Source(), Source()), (old, old), (old, other), (old, closed) })
                 Assert.IsInstanceOf<System.ArgumentException>(await ErrorOf(AssetManager.ReplaceSourceAsync(from, to)));
             Assert.IsTrue(AssetManager.IsAssetLoaded("a"), "nothing has changed");
             CollectionAssert.AreEqual(new IAssetSource[] { other, old }, AssetManager.Sources.Take(2));

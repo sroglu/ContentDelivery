@@ -211,6 +211,7 @@ UniTask PreloadPhasesSequentialAsync(AssetPhase | int maxPhaseInclusive);  // ph
 ```csharp
 UniTask CloseAsync();              // for good: stops downloads, waits for what Unity works on, gives back all bundles
 string  ReasonToStayOpen { get; }  // why CloseAsync would refuse now (a scene is in use); null = it would not
+bool    IsClosed { get; }          // from the call of CloseAsync on. To go back to its content, make a new source
 // A load on a closed source fails with an ObjectDisposedException that says so. Assets that somebody holds live on.
 // The source that the AssetManager asks is closed by ReplaceSourceAsync (§8).
 ```
