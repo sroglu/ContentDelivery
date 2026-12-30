@@ -81,7 +81,7 @@ namespace PFound.ContentDelivery.Tests
             // Payloads here are published via the SHA-256 ContentHash helper, so pin the source to SHA-256
             // (the app default is xxHash3; the build pipeline names with the same hasher the source verifies with).
             var source = new RemoteBundleAssetSource(
-                catalog, new UnityWebRequestTransport(), _cache, Url(_remote), new Sha256ContentHasher());
+                catalog, new UnityWebRequestTransport(), new BundlePlaces(_cache), Url(_remote), new Sha256ContentHasher());
 
             await source.PreloadAsync(AssetPhase.Essential);
             Assert.IsTrue(File.Exists(Path.Combine(_cache, essHash)), "essential bundle should be provisioned");
@@ -109,7 +109,7 @@ namespace PFound.ContentDelivery.Tests
                 });
             var disk = new FakeDiskSpace { Free = forest.Length + lake.Length - 1 };
             var source = new RemoteBundleAssetSource(
-                catalog, new UnityWebRequestTransport(), _cache, Url(_remote), new Sha256ContentHasher(), disk);
+                catalog, new UnityWebRequestTransport(), new BundlePlaces(_cache), Url(_remote), new Sha256ContentHasher(), disk);
 
             foreach (string name in new[] { "forest", "lake" })
                 LogAssert.Expect(LogType.Error, new Regex($"The bundle '{name}' did not come.*bytes, and only"));
@@ -171,7 +171,7 @@ namespace PFound.ContentDelivery.Tests
 
             var recorder = new RecordingTransport(new UnityWebRequestTransport());
             var source = new RemoteBundleAssetSource(
-                catalog, recorder, _cache, Url(_remote), new Sha256ContentHasher());
+                catalog, recorder, new BundlePlaces(_cache), Url(_remote), new Sha256ContentHasher());
 
             await source.PreloadPhasesSequentialAsync(AssetPhase.Standard);
 

@@ -65,12 +65,6 @@ namespace PFound.ContentDelivery.Core
             _schedulerOptions = schedulerOptions;
         }
 
-        /// <summary>For an app without content inside: every bundle is a download and goes into <paramref name="cacheDirectory"/>.</summary>
-        public CatalogContentDownloader(
-            IDownloadTransport transport, string cacheDirectory, RemoteContentConfig remoteConfig,
-            IContentHasher hasher, DownloadSchedulerOptions schedulerOptions = null, IDiskSpace diskSpace = null)
-            : this(transport, new BundlePlaces(cacheDirectory), remoteConfig, hasher, schedulerOptions, diskSpace) { }
-
         /// <summary>
         /// Provisions every bundle of the catalog that is missing (<see cref="BundlePlaces"/>), in pack-grouped then
         /// standalone order, deduplicated. <paramref name="progress"/> is pushed the aggregate of the run as bytes arrive.

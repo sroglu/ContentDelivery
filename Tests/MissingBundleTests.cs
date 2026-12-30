@@ -56,7 +56,7 @@ namespace PFound.ContentDelivery.Tests
                     new CatalogBundle { Name = "yard", Hash = "fedcba9876543210", SizeBytes = 1000, Dependencies = new[] { "core" } },
                 },
                 Addresses.Select((a, i) => new CatalogAsset { Address = a, Bundle = i % 2 == 0 ? "core" : "yard", AssetName = a }).ToArray());
-            var source = new RemoteBundleAssetSource(catalog, new UnityWebRequestTransport(), Path.Combine(_root, "cache"), Server,
+            var source = new RemoteBundleAssetSource(catalog, new UnityWebRequestTransport(), new BundlePlaces(Path.Combine(_root, "cache")), Server,
                 diskSpace: new FakeDiskSpace { Free = hasRoom ? 1 << 30 : 10 });
             AssetManager.RegisterSource(source);
             return source;

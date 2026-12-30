@@ -54,7 +54,7 @@ namespace PFound.ContentDelivery.Core
                 if (bundle.Local) _inTheApp[AssetBundleLayout.NameInTheApp(bundle)] = bundle.SizeBytes;
         }
 
-        /// <summary>For an app without content inside.</summary>
+        /// <summary>For an app without content inside: every bundle is a download.</summary>
         public BundlePlaces(string downloadsFolder) : this(null, null, downloadsFolder) { }
 
         /// <summary>Looks in the app first, then among the downloads.</summary>

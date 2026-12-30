@@ -110,6 +110,7 @@ namespace PFound.ContentDelivery
         /// Same as <see cref="InitializeAsync(string,string,string,IDownloadTransport,IContentHasher)"/>, but
         /// the server is taken from <paramref name="environments"/>' active environment (dev / staging / prod).
         /// Content is environment-agnostic — only the CDN origin differs — so nothing else about the wiring changes.
+        /// The bundles are looked for in <c>AssetBundles/&lt;platform&gt;/</c> below the origin, not in the origin itself.
         /// </summary>
         public static UniTask<RemoteBundleAssetSource> InitializeAsync(
             ContentEnvironments environments,
@@ -119,7 +120,8 @@ namespace PFound.ContentDelivery
             IContentHasher hasher = null)
         {
             if (environments == null) throw new ArgumentNullException(nameof(environments));
-            return InitializeAsync(environments.ResolveRemoteBaseUrl(), catalogUrl, cacheDirectory, transport, hasher);
+            var server = new RemoteContentConfig(environments.ResolveRemoteBaseUrl(), ContentPlatform.ActivePlatformFolder(), catalogFileName: null);
+            return InitializeAsync(server.ResolveContentUrl(), catalogUrl, cacheDirectory, transport, hasher);
         }
 
         /// <summary>

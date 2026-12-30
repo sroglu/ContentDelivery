@@ -320,7 +320,9 @@ The inspectors of these assets validate all the time and show what is wrong in r
 apps that build without a complaint and then miss content: a **group whose asset was deleted** but is still
 named in a set, and a **missing or damaged catalog inside of the app** for the platform (in the manifest always,
 in the config while `OfflineBuild` is on). Both read it the way the app does and name the file that does not open.
-A third one is about a publish: the next catalog would **not get a higher build number** than the last one.
+A third one is about a publish: the next catalog would **not get a higher build number** than the last one or than
+the one inside of the app. A fourth one is about a server of your own on this machine: its files would lie in a folder
+that **every start of an app deletes** (§2).
 
 **Authoring-inspector convention (Odin selector is broken on this Unity):** the Odin enum/dropdown
 selector window throws `MissingMethodException` when clicked on this Unity version. So EVERY dropdown in
@@ -422,21 +424,25 @@ before you use them once more.
 device: Android stops backing up an app with more than 25 MB, and then the save of the player is lost with it. On Android
 it lies in the folder for such files (`getNoBackupFilesDir()`), on iOS below `persistentDataPath` with the mark for it,
 elsewhere below `persistentDataPath`; in each of them `PFoundContent/<platform>/`. The two folders of earlier versions
-(`persistentDataPath/AssetBundles`, `persistentDataPath/PFoundContent/cache`) are deleted when they are found. So
-`file://{persistentDataPath}` is no address for a server of your own on this machine: its files would lie in the first.
+(`persistentDataPath/AssetBundles`, `persistentDataPath/PFoundContent/cache`) are deleted when they are found, with a line
+in the log. So `file://{persistentDataPath}` is no address for a server of your own on this machine: its files would lie in
+the first, and the config shows it in red. `file://{persistentDataPath}/server` is one.
 
 **What an app in the store gets.** With a new catalog it downloads each bundle whose hash it does not have, a Local one
 like a Remote one. The list says how much that is: compare it with the one of the app. A bundle can have a new hash
-though nobody has touched its group:
+though nobody has changed the assets of its group:
 - a file that it shares with others has changed
 - a group begins to use a file that only one bundle had, or stops: the file moves to a shared bundle, or back
 - a group uses a shader of a shared bundle in a new way: Unity packs it with the variants of all its users
+- a group goes from Local to Remote, or back: only a Remote bundle is packed with LZMA, so the two are different files
 
 Three things to know before a publish:
 - **The number.** An app tells by the app version and the build number in the name of a catalog which one is newer, and
   it does not take an older one than its own. So a catalog that is published without a new app must have a higher number
   than the one inside of the newest app. Each build raises it, unless `ReuseLastBuildNumber` is on or a
-  `BuildNumberOverride` is not higher. Then the config says so in red, except for an offline build.
+  `BuildNumberOverride` is not higher. It lies in the config, so a button or an older file out of git can set it back. The
+  config says all of this in red, except for an offline build. It compares with the last build and with the catalog in the
+  folder inside of the app. What the app in the store has it does not know.
 - **New code needs a new app.** A bundle only names the scripts that its prefabs use, the app has to bring them. All apps
   that ask one server address get the same catalog.
 - **Apps from before this version of the module** must never get a catalog of this one, for example because the new app
@@ -459,8 +465,12 @@ it, and the bundles are opened in it. Never spell the path a second time. When t
 are missing on a device, and the editor does not show it. The bundles that ship wait in `ContentBuild/app/` until the
 package is made, outside of `Assets`, so that none goes into the app twice. One that is missing there stops the
 build. After a build the folder holds exactly that build: its bundles that ship, its catalog and the pointer.
-Everything else in it is deleted (`FolderSweep`), so do not keep files of your own there. The same goes for files that lie
-right in `PFoundContent/`: earlier versions of the module put the Local bundles there first, and they would ship too.
+Everything else in it is deleted (`FolderSweep`), so do not keep files of your own there.
+
+Earlier versions of the module left Local bundles in two more places. Nobody opens them any more, and every app would take
+them along. So a build deletes them, and so does "App Clear Embedded Package": all files that lie right in
+`StreamingAssets/PFoundContent/`, and each folder in `StreamingAssets/AssetBundles/` that holds an
+`embedded-catalog-pointer.txt`, for all platforms. Other folders there are not touched.
 
 **Pointer-driven resolution** (embedded + remote): each staged catalog is named by a pointer file, so the
 runtime never predicts the hash-stamped name — `embedded-catalog-pointer.txt` (StreamingAssets) and
@@ -518,7 +528,8 @@ Texture2D tex = await handle;
 handle.Release();
 ```
 
-An overload takes a `ContentEnvironments` for env-selected origins. For app-owned catalog control,
+An overload takes a `ContentEnvironments`: the origins by name, and which one is active. It makes the folder on the server
+out of the origin by itself. For app-owned catalog control,
 `ContentCatalogService.Initialize(name, catalog, options)` (you deserialize the `Catalog`), or
 `ContentCatalogService.AcquireCatalogAsync(remoteConfig, options)` (fail-soft, §2), then
 `DownloadCatalogContentAsync(...)` to provision the missing bundles up front.
@@ -560,7 +571,7 @@ sub-asset selectors for sprite-in-atlas / mesh-in-fbx). An address unknown to th
 | An address is asked for as another type than it is loaded as | `null`, no reference, and an error in the log that names both types. A base type is fine |
 | A bundle fails after some of its dependencies were opened | They are given back |
 | A source cannot release an asset | An error in the log. The asset counts as released all the same, and the others are released too |
-| Unity cannot open the file of a bundle | An error with the name, the path and what became of the file. A download that is damaged or cannot be read is deleted, so the next request fetches it again. A file with the right bytes stays. Nothing inside of the app is ever deleted: the error says that the app itself is damaged |
+| Unity cannot open the file of a bundle | An error with the name, the path and what became of the file. A download that is damaged or cannot be read is deleted, so the next request fetches it again. A file with the right bytes stays: Unity had another reason and says it in the log, for example that a bundle with this name is open already. Nothing inside of the app is ever deleted. When its file is damaged, the error says that the app itself is. In an Android app nobody can check that, there the error names both reasons |
 
 **Never ask for a component.** A bundle finds an asset by its main type only, so `LoadAssetAsync<Transform>`
 returns nothing in a build, while the open project finds it. In the editor and in development builds this is an
