@@ -22,8 +22,8 @@ namespace PFound.ContentDelivery.Editor
 
     /// <summary>
     /// The editor build-configuration for content delivery, centered on <see cref="OfflineBuild"/>:
-    /// <b>true</b> embeds every group into StreamingAssets (no CDN); <b>false</b> honors per-group distribution and
-    /// stages remote groups for upload. Carries the platform/scope/group-selection, game id, the monotonic catalog
+    /// <b>true</b> puts every group into the app and publishes nothing (no CDN); <b>false</b> publishes every group, and the
+    /// Local ones ship inside of the app too. Carries the platform/scope/group-selection, game id, the monotonic catalog
     /// build number (folded into the versioned catalog name), the upload target and the shared environments. Odin
     /// inspector; the selector-window drawers are replaced with plain popups (Odin's OdinEditorWindow is broken on
     /// this Unity version). Editor-only SO.
@@ -34,9 +34,9 @@ namespace PFound.ContentDelivery.Editor
         [InfoBox("@AuthoringValidation.Errors(this)", InfoMessageType.Error, "@AuthoringValidation.HasErrors(this)")]
         [InfoBox("@AuthoringValidation.Warnings(this)", InfoMessageType.Warning, "@AuthoringValidation.HasWarnings(this)")]
         [InfoBox("Ready — no authoring issues.", InfoMessageType.Info, "@AuthoringValidation.Ready(this)")]
-        [InfoBox("@OfflineBuild ? \"OFFLINE: every group is embedded into StreamingAssets; remote/env/upload are ignored.\" " +
-                 ": \"ONLINE: per-group distribution is honored; remote groups upload to the active environment.\"", InfoMessageType.None)]
-        [Tooltip("Force ALL groups into StreamingAssets and strip remote entries from the catalog (offline package).")]
+        [InfoBox("@OfflineBuild ? \"OFFLINE: every group ships inside of the app and nothing is published; env/upload are ignored.\" " +
+                 ": \"ONLINE: every group is published for the active environment, and the Local ones also ship inside of the app.\"", InfoMessageType.None)]
+        [Tooltip("For an app without a server: ALL groups ship inside of it, also the Remote ones, and nothing is published.")]
         public bool OfflineBuild = false;
 
         [FoldoutGroup("Environments (shared source — no drift)", expanded: true)]

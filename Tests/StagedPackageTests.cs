@@ -49,11 +49,12 @@ namespace PFound.ContentDelivery.Tests
         private static string[] FilesIn(string folder) =>
             Directory.GetFileSystemEntries(folder).Select(Path.GetFileName).ToArray();
 
-        // A Local bundle and a Remote one, where the pipeline puts them. Offline it makes both of them Local.
+        // A Local bundle and a Remote one, where the pipeline puts them. Offline it makes both of them Local and publishes none.
         private void Stage(bool offline)
         {
             File.WriteAllText(Path.Combine(_built, "local.bundle"), "local");
-            File.WriteAllText(offline ? Path.Combine(_built, "remote.bundle") : Path.Combine(_publish, "remote"), "remote");
+            if (offline) File.WriteAllText(Path.Combine(_built, "remote.bundle"), "remote");
+            else foreach (string name in new[] { "local", "remote" }) File.WriteAllText(Path.Combine(_publish, name), name);
             _config.OfflineBuild = offline;
 
             Stage(new Catalog(
@@ -85,7 +86,7 @@ namespace PFound.ContentDelivery.Tests
             string catalog = opened.FileName;
             CollectionAssert.AreEquivalent(new[] { "local.bundle", catalog, Pointer, Pointer + ".meta" }, FilesIn(_inside));
             CollectionAssert.AreEquivalent(
-                new[] { "remote", catalog, AssetBundleLayout.RemoteCatalogPointerFileName }, FilesIn(_publish));
+                new[] { "local", "remote", catalog, AssetBundleLayout.RemoteCatalogPointerFileName }, FilesIn(_publish));
         }
 
         [Test]
@@ -96,6 +97,7 @@ namespace PFound.ContentDelivery.Tests
             var opened = OpenAsTheApp();
             CollectionAssert.AreEquivalent(
                 new[] { "local.bundle", "remote.bundle", opened.FileName, Pointer, Pointer + ".meta" }, FilesIn(_inside));
+            CollectionAssert.IsEmpty(FilesIn(_publish), "there is no server");
             foreach (var bundle in opened.Catalog.AllBundles)
             {
                 Assert.IsTrue(bundle.Local, bundle.Name + ": there is no server to ask");

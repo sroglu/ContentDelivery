@@ -189,12 +189,8 @@ namespace PFound.ContentDelivery.Tests
         [UnityTest]
         public IEnumerator AppBuild_LeavesInTheAppWhatItNeeds([Values] bool isOffline) => UniTask.ToCoroutine(async () =>
         {
-            var config = ScriptableObject.CreateInstance<CatalogEditorConfig>();
-            config.OfflineBuild = isOffline;
-            config.BuildPlatform = (ContentBuildTarget)EditorUserBuildSettings.activeBuildTarget;
-            AssetDatabase.CreateAsset(config, $"{Folder}/config{isOffline}.asset");
-            config.hideFlags = HideFlags.DontUnloadUnusedAsset; // only this test holds it, and a build unloads such an asset
-            using (new PutAside("Assets/StreamingAssets", "ContentBuild")) // here a game has its own content
+            var config = MakeConfig("config" + isOffline, isOffline);
+            using (PutContentOfTheGameAside())
             {
                 var report = CatalogEditorBuildRunner.Build(config, Start_Seaside_Village_Cards());
                 var catalog = (await EmbeddedCatalogReader.TryReadEmbeddedCatalogAsync()).Catalog;
@@ -212,6 +208,7 @@ namespace PFound.ContentDelivery.Tests
                 Assert.AreEqual(inside, string.Join(", ", catalog.AllBundles.Where(b => b.Local).Select(b => b.Name)));
                 Assert.AreEqual(inside, string.Join(", ", report.Layout.Bundles.Where(b => b.Local).Select(b => b.Name)));
                 Assert.AreEqual(isOffline, File.ReadAllText(report.LayoutTextFile).Contains(", Remote 0.0 KB.\n"), "the list tells how large the app gets");
+                if (isOffline) CollectionAssert.IsEmpty(Directory.GetFiles(report.PublishDirectory), "there is nothing to publish");
             }
         });
 

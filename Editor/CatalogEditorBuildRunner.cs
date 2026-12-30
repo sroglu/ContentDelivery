@@ -14,8 +14,8 @@ namespace PFound.ContentDelivery.Editor
     /// of the app (<see cref="ContentPlatform.GetEmbeddedAssetBundlePath"/>) that the runtime reads: the Local
     /// bundles, the catalog under the config's file name, and the embedded-catalog pointer file
     /// (<see cref="AssetBundleLayout.EmbeddedCatalogPointerFileName"/>).
-    /// The <see cref="CatalogEditorConfig.OfflineBuild"/> switch makes every bundle Local (so it is directly
-    /// <c>LoadFromFile</c>-able), and the catalog has zero remote entries. Editor-only.
+    /// The <see cref="CatalogEditorConfig.OfflineBuild"/> switch makes every bundle Local, so the app has all of them inside, and
+    /// nothing is published. Without it every bundle is published. Editor-only.
     /// Upload is delegated to an app-provided <see cref="ICdnUploader"/> (the config's index selects which).
     /// </summary>
     public static class CatalogEditorBuildRunner
@@ -109,7 +109,7 @@ namespace PFound.ContentDelivery.Editor
             return result;
         }
 
-        /// <summary>Publishes the online (remote) portion of a prior build via an app-provided uploader.</summary>
+        /// <summary>Publishes a prior online build via an app-provided uploader.</summary>
         public static async System.Threading.Tasks.Task UploadAsync(CatalogEditorConfig config, ICdnUploader uploader, string publishDirectory)
         {
             if (config.OfflineBuild) { Debug.Log("[ContentDelivery] OfflineBuild — nothing to upload."); return; }
@@ -165,7 +165,7 @@ namespace PFound.ContentDelivery.Editor
             File.WriteAllBytes(Path.Combine(embeddedDir, catalogFileName), stored);
             File.WriteAllText(Path.Combine(embeddedDir, AssetBundleLayout.EmbeddedCatalogPointerFileName), catalogFileName);
 
-            // Publish/CDN dir (online only): the SAME single .lzma catalog beside the remote bundles, plus a remote
+            // Publish/CDN dir (online only): the SAME single .lzma catalog beside the bundles, plus a remote
             // pointer naming it — so the runtime resolver discovers the catalog by name (RemoteCatalogPointerReader),
             // never having to predict the hash-stamped file name.
             if (!config.OfflineBuild && !string.IsNullOrEmpty(report.PublishDirectory))

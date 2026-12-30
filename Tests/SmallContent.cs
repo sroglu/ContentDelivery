@@ -147,6 +147,20 @@ namespace PFound.ContentDelivery.Tests
             return group;
         }
 
+        /// <summary>A whole app build works in the project itself, where a game has its own content. Until the end of the test that is away.</summary>
+        internal static PutAside PutContentOfTheGameAside() => new PutAside("Assets/StreamingAssets", "ContentBuild");
+
+        /// <summary>For a whole app build.</summary>
+        protected static CatalogEditorConfig MakeConfig(string name, bool isOffline)
+        {
+            var config = ScriptableObject.CreateInstance<CatalogEditorConfig>();
+            config.OfflineBuild = isOffline;
+            config.BuildPlatform = (ContentBuildTarget)EditorUserBuildSettings.activeBuildTarget;
+            AssetDatabase.CreateAsset(config, $"{Folder}/{name}.asset");
+            config.hideFlags = HideFlags.DontUnloadUnusedAsset; // only the test holds it, and a build unloads such an asset
+            return config;
+        }
+
         protected ContentBuildReport Build(BundleCompression compression, params AssetGroup[] groups) => BundleBuildPipeline.Build(
             groups, Path.Combine(Root, "output"), EditorUserBuildSettings.activeBuildTarget, null, compression);
 

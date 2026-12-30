@@ -22,7 +22,8 @@ namespace PFound.ContentDelivery.Editor
     /// <summary>Result of a content build: where the publish-ready files live and the catalog that maps them.</summary>
     public struct ContentBuildReport
     {
-        public string PublishDirectory;   // folder of content-addressed REMOTE bundle files, ready to upload
+        public string PublishDirectory;   // folder with EVERY bundle file, content-addressed, ready to upload; empty after an
+                                          // offline build
         public string CatalogJson;        // the catalog document IN-MEMORY (no catalog file is written here — the
                                           // config-aware CatalogEditorBuildRunner is the single catalog-file producer)
         public int BundleCount;
@@ -80,11 +81,12 @@ namespace PFound.ContentDelivery.Editor
         /// Transfer compression for the stored objects of Remote bundles. <c>Lzma</c> (default) builds bundles
         /// uncompressed (so our LZMA is effective) then LZMA-compresses each — smaller downloads than Unity's LZ4; the
         /// runtime decompresses. <c>None</c> keeps Unity's LZ4 chunk compression and stores the bundle as-is. Local
-        /// bundles are always <c>None</c>, because the app opens them where they lie.
+        /// bundles are always <c>None</c>, also on the server: the app opens its own where they lie, and the hash of the stored
+        /// bytes is one name for both.
         /// </param>
         /// <param name="isOffline">
-        /// For an app without a server: every bundle is Local, whatever its group says. Each file lies in the same bundle as in
-        /// a build for a server.
+        /// For an app without a server: every bundle is Local, whatever its group says, and nothing is published. Each file lies
+        /// in the same bundle as in a build for a server.
         /// </param>
         public static ContentBuildReport Build(
             IReadOnlyList<AssetGroup> groups, string outputDirectory, BuildTarget target,
@@ -155,8 +157,9 @@ namespace PFound.ContentDelivery.Editor
 
             string catalogJson = CatalogBuilder.ToJson(addresses, built, packs, version);
 
-            // Publish (remote origin / CDN): only Remote bundles need uploading. Local bundles ship in the build. They wait
-            // beside the project until the package is staged (CatalogEditorBuildRunner): a place in Assets would ship them too.
+            // Every bundle goes to the server, also a Local one: an app that is in the store does not have the new one inside.
+            // What ships waits beside the project until the package is staged (CatalogEditorBuildRunner). A place in Assets
+            // would ship it a second time.
             string publish = MakeEmptyFolder(outputDirectory, "publish");
             string app = MakeEmptyFolder(outputDirectory, "app");
 
@@ -164,9 +167,8 @@ namespace PFound.ContentDelivery.Editor
             foreach (var bundle in CatalogJson.Parse(catalogJson).AllBundles)
             {
                 byte[] stored = storedBytes[bundle.Name];
-                File.WriteAllBytes(
-                    bundle.Local ? Path.Combine(app, AssetBundleLayout.NameInTheApp(bundle)) : Path.Combine(publish, AssetBundleLayout.NameOnServer(bundle)),
-                    stored);
+                if (!isOffline) File.WriteAllBytes(Path.Combine(publish, AssetBundleLayout.NameOnServer(bundle)), stored);
+                if (bundle.Local) File.WriteAllBytes(Path.Combine(app, AssetBundleLayout.NameInTheApp(bundle)), stored);
                 entries.Add(new BundleReportEntry
                 {
                     Name = bundle.Name,

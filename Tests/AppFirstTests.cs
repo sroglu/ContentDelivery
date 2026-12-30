@@ -5,9 +5,11 @@ using System.Linq;
 using System.Text.RegularExpressions;
 using Cysharp.Threading.Tasks;
 using NUnit.Framework;
+using UnityEditor;
 using UnityEngine;
 using UnityEngine.TestTools;
 using PFound.ContentDelivery.Core;
+using PFound.ContentDelivery.Editor;
 
 namespace PFound.ContentDelivery.Tests
 {
@@ -21,19 +23,32 @@ namespace PFound.ContentDelivery.Tests
         public void MakeFiles()
         {
             MakeShader("Painted");
-            foreach (string name in new[] { "bark", "sail" })
+            foreach (string name in new[] { "bark", "sail", "roof" })
             {
                 MakePicture(name);
                 MakeMaterial(name, Load<Shader>("Painted.shader"), Load<Texture2D>(name + ".png"));
             }
             MakePrefab("tree", "bark");
             MakePrefab("boat", "sail");
+            MakePrefab("hut", "roof");
+        }
+
+        [TearDown]
+        public void ForgetTheApp()
+        {
+            // The start of an app registers its source and the hook for atlases, and both would stay for the other tests.
+            AssetManager.ResetForTests();
+            SpriteAtlasBinder.Disable();
         }
 
         private static string[] NamesIn(string folder) =>
             Directory.GetFileSystemEntries(folder, "*", SearchOption.AllDirectories).Select(Path.GetFileName).OrderBy(n => n, StringComparer.Ordinal).ToArray();
 
-        private static string PictureOf(GameObject prefab) => prefab.GetComponent<MeshRenderer>().sharedMaterial.mainTexture.name;
+        private static string PictureOf(GameObject prefab)
+        {
+            var material = prefab.GetComponent<MeshRenderer>().sharedMaterial;
+            return $"{material.mainTexture.name}*{material.mainTextureScale.x}";
+        }
 
         [Test]
         public void ABuild_WritesNothingIntoTheProject_AndSaysHowLargeAndHowGenuineItIs()
@@ -46,13 +61,13 @@ namespace PFound.ContentDelivery.Tests
             var catalog = CatalogJson.Parse(report.CatalogJson);
             var local = catalog.AllBundles.Where(b => b.Local).ToList();
             CollectionAssert.AreEquivalent(local.Select(b => b.Hash + ".bundle"), NamesIn(report.AppDirectory));
-            CollectionAssert.AreEquivalent(catalog.AllBundles.Except(local).Select(b => b.Hash), NamesIn(report.PublishDirectory));
+            CollectionAssert.AreEquivalent(catalog.AllBundles.Select(b => b.Hash), NamesIn(report.PublishDirectory), "every one, also the Local ones");
 
+            Assert.AreEqual("forest None, seaside Lzma, shared_local None", string.Join(", ", report.Bundles.Select(b => $"{b.Name} {b.Compression}")));
             foreach (var bundle in catalog.AllBundles)
-            {
-                string file = bundle.Local ? Path.Combine(report.AppDirectory, bundle.Hash + ".bundle") : Path.Combine(report.PublishDirectory, bundle.Hash);
-                Assert.AreEqual(new FileInfo(file).Length, bundle.SizeBytes, bundle.Name);
-            }
+                Assert.AreEqual(new FileInfo(Path.Combine(report.PublishDirectory, bundle.Hash)).Length, bundle.SizeBytes, "what a download of it brings");
+            foreach (var bundle in local)
+                FileAssert.AreEqual(Path.Combine(report.PublishDirectory, bundle.Hash), Path.Combine(report.AppDirectory, bundle.Hash + ".bundle"));
             Assert.AreEqual(Catalog.ComputeContentHash(catalog.AllBundles.Select(b => b.Hash), new XxHash3ContentHasher()), catalog.ContentHash, "what the app compares");
         }
 
@@ -67,8 +82,8 @@ namespace PFound.ContentDelivery.Tests
 
             var preload = await source.PreloadAsync(AssetPhase.Deferred);
             Assert.AreEqual(0, preload.Succeeded + preload.Failed, "there is nothing to load before");
-            Assert.AreEqual("bark", PictureOf(await source.LoadAsync<GameObject>("tree")));
-            Assert.AreEqual("sail", PictureOf(await source.LoadAsync<GameObject>("boat")));
+            Assert.AreEqual("bark*1", PictureOf(await source.LoadAsync<GameObject>("tree")));
+            Assert.AreEqual("sail*1", PictureOf(await source.LoadAsync<GameObject>("boat")));
 
             var open = source.SnapshotBundleRows();
             Assert.AreEqual("forest, seaside, shared_local", string.Join(", ", open.Select(row => row.Name).OrderBy(name => name)));
@@ -105,6 +120,85 @@ namespace PFound.ContentDelivery.Tests
             await UniTask.Yield(); // the line in the log comes a moment later
         });
 
+        // ----- an app in the store -----
+
+        /// <summary>Builds the app, publishes its content and returns the folder that the finished app has inside.</summary>
+        private string Release(CatalogEditorConfig config, string server, params string[] groups)
+        {
+            var report = CatalogEditorBuildRunner.Build(config, groups.Select(group => LocalGroup(group, group + ".prefab")).ToArray());
+            Directory.CreateDirectory(server);
+            foreach (string file in Directory.GetFiles(report.PublishDirectory)) File.Copy(file, Path.Combine(server, Path.GetFileName(file)), overwrite: true);
+
+            string app = Path.Combine(Root, "app", Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(app);
+            foreach (string file in Directory.GetFiles(ContentPlatform.GetEmbeddedAssetBundlePath())) File.Copy(file, Path.Combine(app, Path.GetFileName(file)));
+            return app;
+        }
+
+        private static void Repaint(string material, int scale)
+        {
+            Load<Material>(material + ".mat").mainTextureScale = new Vector2(scale, scale);
+            AssetDatabase.SaveAssets();
+        }
+
+        [UnityTest]
+        public IEnumerator AnAppInTheStore_DownloadsWhatIsNewInTheLocalGroups_UntilAnUpdateHasItInside() => UniTask.ToCoroutine(async () =>
+        {
+            string platform = ContentPlatform.ActivePlatformFolder(), origin = Path.Combine(Root, "server");
+            string server = Path.Combine(origin, AssetBundleLayout.AssetBundlesFolder, platform), downloads = Path.Combine(Root, "downloads_in_the_store");
+            var remote = new RemoteContentConfig(new Uri(origin).AbsoluteUri, platform, catalogFileName: null);
+            ContentServiceOptions Device(string app) => new ContentServiceOptions { PlatformFolder = app, CacheDirectory = downloads };
+
+            string yesterday, today;
+            string[] publishedYesterday;
+            var config = MakeConfig("store", isOffline: false);
+            using (PutContentOfTheGameAside())
+            {
+                yesterday = Release(config, server, "tree", "boat");
+                publishedYesterday = NamesIn(server);
+                Repaint("bark", 2);
+                today = Release(config, server, "tree", "boat", "hut");
+                Repaint("bark", 1);
+            }
+
+            // No update from the store yet. What has changed and what is new comes from the server, and the boat is in the app.
+            var start = await ContentDeliveryBootstrap.InitializeWithFallbackAsync(remote, Device(yesterday));
+            Assert.AreEqual(CatalogSource.Download, start.Origin, start.Error);
+            await AssertEverythingIsThere(start.Source);
+            var isNew = NamesIn(server).Except(publishedYesterday).ToList();
+            Assert.AreEqual(3, isNew.Count, "the catalog, the bundle of the tree and the one of the hut");
+            CollectionAssert.AreEquivalent(isNew, NamesIn(downloads));
+
+            // The next start has it all. The synchronous service looks in the same places.
+            var next = await ContentCatalogService.AcquireCatalogAsync(remote, Device(yesterday));
+            Assert.AreEqual(CatalogSource.Cached, next.Source, next.Error);
+            Assert.IsTrue((await ContentCatalogService.Current.DownloadCatalogContentAsync(remote)).Skipped, "nothing is missing");
+            foreach (var (address, picture) in s_today)
+            {
+                Assert.AreEqual(picture, PictureOf(ContentCatalogService.Current.LoadAsset<GameObject>(address)));
+                ContentCatalogService.Current.Unload(address);
+            }
+
+            // The update from the store has everything inside and needs neither the server nor the downloads.
+            Directory.Delete(origin, true);
+            Directory.Delete(downloads, true);
+            start = await ContentDeliveryBootstrap.InitializeWithFallbackAsync(remote, Device(today));
+            Assert.AreEqual(CatalogSource.Embedded, start.Origin, start.Error);
+            await AssertEverythingIsThere(start.Source);
+            Assert.IsFalse(Directory.Exists(downloads), "nothing is written");
+        });
+
+        private static readonly (string Address, string Picture)[] s_today = { ("tree", "bark*2"), ("boat", "sail*1"), ("hut", "roof*1") };
+
+        private static async UniTask AssertEverythingIsThere(RemoteBundleAssetSource source)
+        {
+            foreach (var (address, picture) in s_today)
+            {
+                Assert.AreEqual(picture, PictureOf(await source.LoadAsync<GameObject>(address)));
+                source.Release(address);
+            }
+        }
+
         [Test]
         public void TheSynchronousService_LooksInTheSamePlaces()
         {
@@ -113,13 +207,13 @@ namespace PFound.ContentDelivery.Tests
             string downloads = Path.Combine(Root, "downloads_of_the_service");
             var service = ContentCatalogService.Initialize(
                 "small", app.Catalog, new ContentServiceOptions { PlatformFolder = app.Folder, CacheDirectory = downloads });
-            Assert.AreEqual("bark", PictureOf(service.LoadAsset<GameObject>("tree")));
+            Assert.AreEqual("bark*1", PictureOf(service.LoadAsset<GameObject>("tree")));
             service.Unload("tree");
 
             var seaside = report.Bundles.Single(b => b.Name == "seaside");
             Directory.CreateDirectory(downloads);
             File.Copy(Path.Combine(report.PublishDirectory, seaside.Hash), Path.Combine(downloads, seaside.Hash));
-            Assert.AreEqual("sail", PictureOf(service.LoadAsset<GameObject>("boat")));
+            Assert.AreEqual("sail*1", PictureOf(service.LoadAsset<GameObject>("boat")));
             service.Unload("boat");
         }
     }

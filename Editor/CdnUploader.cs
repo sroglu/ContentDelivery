@@ -61,8 +61,7 @@ namespace PFound.ContentDelivery.Editor
     }
 
     /// <summary>
-    /// Mirrors content into a local origin directory — a CI/dev stand-in for a CDN bucket (and the
-    /// StreamingAssets target for <see cref="DistributionMode.Local"/> content). Fully offline-testable.
+    /// Mirrors content into a local origin directory — a CI/dev stand-in for a CDN bucket. Fully offline-testable.
     /// </summary>
     public sealed class DirectoryUploader : ICdnUploader
     {

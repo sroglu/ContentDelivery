@@ -81,6 +81,7 @@ namespace PFound.ContentDelivery.Tests
             Assert.AreEqual("Bundles: 5. This is only a plan, so there are no sizes.\n", text.Substring(0, text.IndexOf('\n') + 1));
             Assert.AreEqual(
                 "forest: Local\n" +
+                "  loaded from phase Standard on by an app that does not have it inside\n" +
                 "  needs forest_media: Assets/tree.prefab needs Assets/leaf.png\n" +
                 "  needs shared_local: Assets/tree.prefab needs Assets/bark.mat\n" +
                 "  Assets/leaf.mat\n" +
@@ -88,6 +89,7 @@ namespace PFound.ContentDelivery.Tests
                 "  Assets/tree.prefab = 'tree'\n" +
                 "\n" +
                 "forest_media: Local\n" +
+                "  loaded from phase Standard on by an app that does not have it inside, because forest needs it\n" +
                 "  Assets/leaf.png, needed by forest\n" +
                 "\n" +
                 "seaside: Remote\n" +
@@ -97,6 +99,7 @@ namespace PFound.ContentDelivery.Tests
                 "  Assets/boat.prefab = 'boat'\n" +
                 "\n" +
                 "shared_local: Local\n" +
+                "  loaded from phase Standard on by an app that does not have it inside, because forest needs it\n" +
                 "  Assets/bark.mat, needed by forest, seaside\n" +
                 "  Assets/bark.png, needed by forest, seaside\n" +
                 "\n" +
@@ -173,7 +176,9 @@ namespace PFound.ContentDelivery.Tests
             var layout = LayoutOf(Files().With("bark.mat", "wood.png"), forest, Group("paints", "bark.mat"), Group("pictures", "wood.png"));
             CollectionAssert.AreEqual(new[] { "paints", "pictures" }, layout.Bundles[0].RemoteNeeds);
             Assert.IsEmpty(layout.Bundles[1].RemoteNeeds, "a Remote bundle comes from the server itself");
-            StringAssert.Contains("forest: Local\n  does not open without the server, because it needs paints, pictures\n", layout.ToText());
+            StringAssert.Contains(
+                "forest: Local\n  loaded from phase Standard on by an app that does not have it inside\n" +
+                "  does not open without the server, because it needs paints, pictures\n", layout.ToText());
         }
     }
 }

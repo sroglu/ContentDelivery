@@ -5,13 +5,16 @@ using UnityEngine;
 
 namespace PFound.ContentDelivery.Editor
 {
-    /// <summary>How a group's content reaches the player.</summary>
+    /// <summary>How a group's content reaches the player. The server has it in both cases, and can bring a newer one.</summary>
     public enum DistributionMode
     {
-        /// <summary>Bundle ships inside the build (StreamingAssets) — no CDN, no post-launch update.</summary>
+        /// <summary>
+        /// Ships inside of the app, so it is there without a network. An app that does not have the newest one inside downloads
+        /// it.
+        /// </summary>
         Local = 0,
 
-        /// <summary>Bundle is uploaded to the CDN and pulled at runtime — updatable without an app rebuild.</summary>
+        /// <summary>Only on the server: every app downloads it.</summary>
         Remote = 1,
     }
 
@@ -51,12 +54,14 @@ namespace PFound.ContentDelivery.Editor
         [Tooltip("Logical bundle id (also the catalog bundle Name). Defaults to the asset file name when empty.")]
         public string BundleName;
 
-        [FoldoutGroup("Bundle"), CustomValueDrawer(nameof(DrawDistribution))] public DistributionMode Distribution = DistributionMode.Remote;
+        [FoldoutGroup("Bundle"), CustomValueDrawer(nameof(DrawDistribution))]
+        [Tooltip("Local: ships inside of the app, and is updated from the server like everything else. Remote: only on the server.")]
+        public DistributionMode Distribution = DistributionMode.Remote;
         [FoldoutGroup("Bundle"), CustomValueDrawer(nameof(DrawPacking))] public BundlePackingMode Packing = BundlePackingMode.PackTogether;
 
-        [FoldoutGroup("Bundle"), DisableIf(nameof(IsLocal)), CustomValueDrawer(nameof(DrawPhase))]
-        [Tooltip("Phased-preload band for remote content. What this group needs comes along, also a bundle of common files. " +
-                 "Local groups load synchronously — ignored there.")]
+        [FoldoutGroup("Bundle"), CustomValueDrawer(nameof(DrawPhase))]
+        [Tooltip("The preload that downloads this group, unless the app has it inside. What it needs comes along, also a bundle of " +
+                 "common files. For a Local group it counts after a change, in the apps that have only the old one.")]
         public AssetPhase Phase = AssetPhase.Standard;
 
         [FoldoutGroup("Bundle")]
@@ -83,8 +88,6 @@ namespace PFound.ContentDelivery.Editor
         [ListDrawerSettings(ShowFoldout = false, ListElementLabelName = nameof(AssetEntry.Address))]
         [Tooltip("Each asset + its stable Address (the load key) + optional Labels.")]
         public List<AssetEntry> Entries = new List<AssetEntry>();
-
-        bool IsLocal => Distribution == DistributionMode.Local;
 
         // Plain enum popups — Odin's enum selector opens a window that MissingMethodExceptions on this Unity
         // version. Every enum dropdown in a ContentDelivery SO goes through CustomValueDrawer + EditorGUILayout.

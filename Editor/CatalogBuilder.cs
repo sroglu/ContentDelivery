@@ -27,7 +27,7 @@ namespace PFound.ContentDelivery.Editor
             public string Hash;             // hash of the stored (compressed) object
             public string UncompressedHash; // hash of the raw bundle (== Hash when uncompressed)
             public string[] DirectDependencies;
-            public bool Local;   // DistributionMode.Local → ships in StreamingAssets rather than the CDN
+            public bool Local;   // DistributionMode.Local → ships inside of the app
             public BundleCompression Compression;
             public long SizeBytes; // of the stored object, what a download brings
         }

@@ -31,7 +31,7 @@ namespace PFound.ContentDelivery.Editor
         public string Name;
         public string Group;                    // the bundle name of the group it belongs to
         public bool Local;
-        public AssetPhase Phase;                // a preload of this phase or of a later one loads it, when it is Remote
+        public AssetPhase Phase;                // a preload of this phase or of a later one loads it, unless the app has it inside
         public string PhaseOf;                  // the bundle that is the reason for the phase: itself, or one that needs it
         public string Hash;                     // the name of its file; empty in a plan
         public long StoredSize;                 // the bytes of its file; 0 in a plan
@@ -231,8 +231,8 @@ namespace PFound.ContentDelivery.Editor
                 if (_isPacked) text.Append($", {Size(bundle.StoredSize)}, file {bundle.Hash}");
                 text.Append('\n');
 
-                if (!bundle.Local)
-                    text.Append($"  loaded from phase {bundle.Phase} on{(bundle.PhaseOf == bundle.Name ? "" : $", because {bundle.PhaseOf} needs it")}\n");
+                text.Append($"  loaded from phase {bundle.Phase} on{(bundle.Local ? " by an app that does not have it inside" : "")}" +
+                            $"{(bundle.PhaseOf == bundle.Name ? "" : $", because {bundle.PhaseOf} needs it")}\n");
                 if (bundle.RemoteNeeds.Count > 0)
                     text.Append($"  does not open without the server, because it needs {string.Join(", ", bundle.RemoteNeeds)}\n");
                 foreach (var need in bundle.Needs)
