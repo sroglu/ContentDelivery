@@ -79,11 +79,13 @@ namespace PFound.ContentDelivery
         /// <summary>The active catalog (bundle graph, packs, version).</summary>
         public Catalog Catalog => _index.Catalog;
 
-        // ---- capability 3: app-owns-catalog init (NO file IO; validates + indexes + configures paths) ----
+        // ---- capability 3: app-owns-catalog init (opens no bundle; validates + indexes + configures paths) ----
 
         /// <summary>
         /// Installs <paramref name="catalog"/> (already resolved/deserialized by the app) as the active content
-        /// catalog: builds the resolution index and configures bundle path resolution. Does no file IO of its own.
+        /// catalog: builds the resolution index and configures bundle path resolution. It opens no bundle yet. When the options
+        /// name no folder for downloads, it takes <see cref="ContentPlatform.DownloadsFolder"/>, and that call deletes the
+        /// folders of earlier versions.
         /// Any previously-initialized catalog is fully replaced — its loaded bundles are unloaded first.
         /// </summary>
         /// <param name="places">
