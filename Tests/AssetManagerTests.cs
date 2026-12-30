@@ -444,9 +444,7 @@ namespace PFound.ContentDelivery.Tests
             var front = Source("tool");
             var old = Source("a");
             var behind = Source("b", "c");
-            AssetManager.RegisterSource(front, AssetSourcePlace.Override);
-            AssetManager.RegisterSource(behind);
-            AssetManager.RegisterSource(old); // later, so it is asked before that one
+            foreach (var source in new[] { behind, old, front }) AssetManager.RegisterSource(source); // the last one is asked first
             foreach (string address in new[] { "tool", "a", "b", "c" }) Assert.IsNotNull(await Ask(address), address);
 
             var next = Source("tool", "a", "b");
@@ -475,11 +473,31 @@ namespace PFound.ContentDelivery.Tests
             var during = Ask("b");
             answers.TrySetResult();
             Assert.AreEqual((0, 0), (old.LoadCalls, next.LoadCalls), "the old one is not in use any more, and the next one cannot open its bundles yet");
+            await UniTask.DelayFrame(10);
+            Assert.AreEqual(0, next.LoadCalls, "however long it takes");
             isClosed.TrySetResult();
             await change;
             Assert.AreSame(next.Map["a"], await before);
             Assert.AreSame(next.Map["b"], await during);
             Assert.AreEqual((0, 2), (old.LoadCalls, next.LoadCalls));
+        });
+
+        [UnityTest]
+        public IEnumerator AChangeDuringAChange_WaitsUntilBothAreClosed() => UniTask.ToCoroutine(async () =>
+        {
+            var isClosed = new UniTaskCompletionSource();
+            var old = new FakeClosableSource { Closing = isClosed.Task };
+            var between = new FakeClosableSource();
+            var last = Source("a");
+            AssetManager.RegisterSource(old);
+            var first = AssetManager.ReplaceSourceAsync(old, between);
+            var second = AssetManager.ReplaceSourceAsync(between, last);
+            var waits = Ask("a");
+            await UniTask.DelayFrame(10); // more than the second one needs for itself
+            Assert.AreEqual(0, last.LoadCalls, "the bundles of the first one are still open");
+            isClosed.TrySetResult();
+            await UniTask.WhenAll(first, second);
+            Assert.AreSame(last.Map["a"], await waits);
         });
 
         [UnityTest]
