@@ -400,6 +400,10 @@ build first asks Unity's pipeline which file needs which, and then gives every f
 - Scripts and the parts of Unity itself (for example the material `Sprites-Default`) cannot be shared. They lie
   beside the files that need them, or in a bundle that is always open with these. The list names the copies.
 - The same content always gives the same bundles, in whatever order the groups and their entries stand.
+- A bundle does not say which Unity has made it (`ContentBuildFlags.StripUnityVersion`). With the version in it, each
+  patch of Unity would give every bundle another name, and every player would load everything again. Unity
+  [says](https://docs.unity.com/en-us/engine/6000.3/script-reference/unityeditor/buildassetbundleoptions/assetbundlestripunityversion)
+  that opening a bundle does not depend on it. A Unity that writes the content itself in another way still gives other names.
 
 **What stops a build.** The error names the group and the file and says what to do:
 - an entry without a file or without an address, or with something a bundle cannot hold (a script, a folder)

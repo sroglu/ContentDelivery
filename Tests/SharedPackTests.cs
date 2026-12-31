@@ -3,9 +3,11 @@ using System.Collections;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Text;
 using Cysharp.Threading.Tasks;
 using NUnit.Framework;
 using UnityEditor;
+using UnityEditor.Build.Content;
 using UnityEditor.SceneManagement;
 using UnityEngine;
 using UnityEngine.TestTools;
@@ -102,6 +104,7 @@ namespace PFound.ContentDelivery.Tests
             object parameters = Activator.CreateInstance(
                 Pipeline("BundleBuildParameters"), target, BuildPipeline.GetBuildTargetGroup(target), folder);
             parameters.GetType().GetProperty("BundleCompression").SetValue(parameters, compression);
+            parameters.GetType().GetProperty("ContentBuildFlags").SetValue(parameters, ContentBuildFlags.StripUnityVersion);
             object content = Activator.CreateInstance(Pipeline("BundleBuildContent"), new object[] { new[] { build } });
             var types = new[]
             {
@@ -225,6 +228,20 @@ namespace PFound.ContentDelivery.Tests
             CollectionAssert.AreEqual(first.Bundles.Select(b => $"{b.Name} {b.Hash}"), second.Bundles.Select(b => $"{b.Name} {b.Hash}"));
             Assert.AreEqual(first.CatalogVersion, second.CatalogVersion);
             Assert.AreEqual(first.Layout.ToText(), second.Layout.ToText());
+        }
+
+        [Test]
+        public void ABundle_DoesNotSayWhichUnityHasMadeIt()
+        {
+            var report = Build(BundleCompression.None, Forest_Seaside_Camp());
+            var catalog = CatalogJson.Parse(report.CatalogJson);
+            foreach (var bundle in catalog.AllBundles)
+            {
+                string text = Encoding.ASCII.GetString(File.ReadAllBytes(FileOnServer(report.PublishDirectory, catalog, bundle.Name)));
+                StringAssert.StartsWith("UnityFS", text, bundle.Name);
+                Assert.IsFalse(text.Contains(Application.unityVersion),
+                    $"{bundle.Name}: the next patch of Unity would give it another name, and every player would load it again");
+            }
         }
 
         [Test]

@@ -99,13 +99,21 @@ namespace PFound.ContentDelivery.Editor
             }
         }
 
-        /// <summary>Lets every bundle have a compression of its own. The one of Unity knows a single one for all.</summary>
+        /// <summary>
+        /// Lets every bundle have a compression of its own. The one of Unity knows a single one for all. And the bundles do not say
+        /// which Unity has made them: otherwise the next patch of Unity gives each of them another name, and every player loads
+        /// again what has not changed. Unity does not need it to open a bundle.
+        /// </summary>
         private sealed class Parameters : BundleBuildParameters
         {
             private readonly Func<string, BuildCompression> _compressionOf;
 
             public Parameters(BuildTarget target, string folder, Func<string, BuildCompression> compressionOf)
-                : base(target, BuildPipeline.GetBuildTargetGroup(target), folder) => _compressionOf = compressionOf;
+                : base(target, BuildPipeline.GetBuildTargetGroup(target), folder)
+            {
+                _compressionOf = compressionOf;
+                ContentBuildFlags |= ContentBuildFlags.StripUnityVersion;
+            }
 
             public override BuildCompression GetCompressionForIdentifier(string bundle) => _compressionOf(bundle);
         }
