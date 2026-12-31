@@ -38,6 +38,7 @@ namespace PFound.ContentDelivery.Editor
         {
             Name = group.name.Length > 0 ? group.name : group.BundleName, // a group made by a script can have no name
             Bundle = group.ResolveBundleName(),
+            Folder = group.Folder,
             Pack = group.Pack,
             Local = group.Distribution == DistributionMode.Local,
             Separate = group.Packing == BundlePackingMode.PackSeparately,

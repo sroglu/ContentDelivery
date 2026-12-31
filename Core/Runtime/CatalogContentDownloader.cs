@@ -36,7 +36,7 @@ namespace PFound.ContentDelivery.Core
     /// with retry, decompression and per-bundle hash validation via the existing <see cref="DownloadScheduler"/> +
     /// <see cref="BundleProvisioner"/>. An empty queue short-circuits (<see cref="CatalogContentResult.Skipped"/>).
     ///
-    /// <para>Pack model: PFound stores every bundle as its own content-addressed object (the hash IS the file name),
+    /// <para>Pack model: PFound stores every bundle as its own content-addressed object (the hash is in the file name),
     /// so a "pack" is purely a logical grouping, not a packed blob. "Download the whole pack once" therefore means
     /// enqueue every not-yet-present bundle in the pack's closure as a single batch; each bundle is still fetched and
     /// hash-validated on its own, so packed and standalone bundles are indistinguishable to the loader.</para>

@@ -26,7 +26,7 @@ namespace PFound.ContentDelivery.Editor
     {
         /// <summary>
         /// Uploads every file in a publish directory (the content-addressed bundles plus the single
-        /// <c>catalog_…_&lt;hash&gt;.lzma</c>), keyed by file name. Bundles upload BEFORE the catalog so the catalog never
+        /// <c>catalog_…_&lt;hash&gt;.lzma</c>), keyed by their path in it. Bundles upload BEFORE the catalog so the catalog never
         /// advertises absent content. The catalog is identified by its <c>catalog</c> prefix, not a fixed name.
         /// </summary>
         public static async Task UploadPublishDirectoryAsync(
@@ -35,27 +35,24 @@ namespace PFound.ContentDelivery.Editor
             if (uploader == null) throw new ArgumentNullException(nameof(uploader));
             if (!Directory.Exists(publishDirectory)) throw new DirectoryNotFoundException(publishDirectory);
 
-            var files = Directory.GetFiles(publishDirectory);
+            var files = Directory.GetFiles(publishDirectory, "*", SearchOption.AllDirectories);
 
             // Bundles first. IsShippableBundle excludes the catalog artifact + pointer/meta sidecars, so this is exactly
-            // the content-addressed bundle set.
-            foreach (var path in files)
-                if (AssetBundleLayout.IsShippableBundle(Path.GetFileName(path)))
-                    await uploader.UploadFileAsync(path, Path.GetFileName(path), cancellationToken);
+            // the bundle set.
+            foreach (string path in files)
+                if (AssetBundleLayout.IsShippableBundle(path)) await UploadAsync(path);
 
             // Then the single catalog (catalog_*.lzma) — after its bundles are live.
-            foreach (var path in files)
-            {
-                string name = Path.GetFileName(path);
-                if (AssetBundleLayout.IsCatalog(name) && !name.EndsWith(".meta", StringComparison.OrdinalIgnoreCase))
-                    await uploader.UploadFileAsync(path, name, cancellationToken);
-            }
+            foreach (string path in files)
+                if (AssetBundleLayout.IsCatalog(Path.GetFileName(path)) && !path.EndsWith(".meta", StringComparison.OrdinalIgnoreCase)) await UploadAsync(path);
 
             // Finally the remote pointers — they advertise the now-live catalog, so they are uploaded LAST and never name
             // absent content. This is what an app reads to discover the current catalog file name.
-            foreach (var path in files)
-                if (AssetBundleLayout.IsRemoteCatalogPointer(Path.GetFileName(path)))
-                    await uploader.UploadFileAsync(path, Path.GetFileName(path), cancellationToken);
+            foreach (string path in files)
+                if (AssetBundleLayout.IsRemoteCatalogPointer(Path.GetFileName(path))) await UploadAsync(path);
+
+            Task UploadAsync(string path) => uploader.UploadFileAsync(
+                path, Path.GetRelativePath(publishDirectory, path).Replace(Path.DirectorySeparatorChar, '/'), cancellationToken);
         }
     }
 
@@ -81,7 +78,8 @@ namespace PFound.ContentDelivery.Editor
 
     /// <summary>
     /// Uploads to an FTP origin via <see cref="FtpWebRequest"/> (built into .NET, no third-party SDK). The
-    /// base URI is the target directory; <c>remoteKey</c> is appended as the stored object name.
+    /// base URI is the target directory; <c>remoteKey</c> is appended as the stored object name. The folders in it have to be there
+    /// already, FTP makes none by itself.
     /// </summary>
     public sealed class FtpUploader : ICdnUploader
     {

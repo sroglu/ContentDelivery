@@ -104,7 +104,7 @@ namespace PFound.ContentDelivery.Core
                     return Instead(Both(trouble, NoServer));
 
                 byte[] bytes = await TimedDownload.GetBytesAsync(
-                    _transport, AssetBundleLayout.CombineUrl(remote.ResolveContentUrl(), required), _catalogTimeLimit, cancellationToken);
+                    _transport, remote.GetCatalogUrl(required), _catalogTimeLimit, cancellationToken);
                 Catalog newest = Decode(bytes, required); // first, so that a damaged file is never kept
                 return new AcquiredCatalog(newest, CatalogSource.Download, Both(trouble, Keep(copy, bytes)));
             }

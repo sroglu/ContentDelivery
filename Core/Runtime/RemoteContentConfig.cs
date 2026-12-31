@@ -6,7 +6,7 @@ namespace PFound.ContentDelivery.Core
     /// The coordinates that locate remote content, bundled into one value so callers pass a single config rather than
     /// a loose (origin, platform, catalog) triple. Immutable for the run: the CDN origin, the per-platform folder that
     /// hangs under <c>AssetBundles/</c>, and the catalog file name (with extension). <see cref="ResolveContentUrl"/>
-    /// is the folder every bundle and the catalog are fetched from. Pure Core (engine-free) — unit-testable without
+    /// is the folder that has everything for this platform: the pointers, and in folders of their own the catalogs and the bundles. Pure Core (engine-free) — unit-testable without
     /// Unity.
     /// </summary>
     public readonly struct RemoteContentConfig
@@ -33,13 +33,12 @@ namespace PFound.ContentDelivery.Core
             ? string.Empty
             : AssetBundleLayout.CombineUrl(AssetBundleLayout.CombineUrl(OriginUrl, AssetBundleLayout.AssetBundlesFolder), PlatformFolder);
 
-        /// <summary>The full URL of the catalog file itself, under <see cref="ResolveContentUrl"/>.</summary>
-        public string GetCatalogUrl() =>
-            AssetBundleLayout.CombineUrl(ResolveContentUrl(), CatalogFileName);
+        /// <summary>The full URL of the catalog file itself, see <see cref="AssetBundleLayout.CatalogOnServer"/>.</summary>
+        public string GetCatalogUrl() => GetCatalogUrl(CatalogFileName);
 
-        /// <summary>The full URL of a stored object (bundle) named <paramref name="storedObjectName"/>.</summary>
-        public string GetBundleUrl(string storedObjectName) =>
-            AssetBundleLayout.CombineUrl(ResolveContentUrl(), storedObjectName);
+        /// <summary>The full URL of another catalog there.</summary>
+        public string GetCatalogUrl(string catalogFileName) =>
+            AssetBundleLayout.CombineUrl(ResolveContentUrl(), AssetBundleLayout.CatalogOnServer(catalogFileName));
 
         /// <summary>
         /// An empty <see cref="OriginUrl"/> is the offline signal: there is no remote origin to fetch from

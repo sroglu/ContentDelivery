@@ -30,7 +30,7 @@ namespace PFound.ContentDelivery.Tests
         }
 
         private static string[] NamesIn(string folder) =>
-            Directory.GetFileSystemEntries(folder, "*", SearchOption.AllDirectories).Select(Path.GetFileName).OrderBy(n => n, StringComparer.Ordinal).ToArray();
+            Directory.GetFiles(folder, "*", SearchOption.AllDirectories).Select(file => Path.GetRelativePath(folder, file)).OrderBy(n => n, StringComparer.Ordinal).ToArray();
 
         [Test]
         public void ABuild_WritesNothingIntoTheProject_AndSaysHowLargeAndHowGenuineItIs()
@@ -43,13 +43,14 @@ namespace PFound.ContentDelivery.Tests
             var catalog = CatalogJson.Parse(report.CatalogJson);
             var local = catalog.AllBundles.Where(b => b.Local).ToList();
             CollectionAssert.AreEquivalent(local.Select(b => b.Hash + ".bundle"), NamesIn(report.AppDirectory));
-            CollectionAssert.AreEquivalent(catalog.AllBundles.Select(b => b.Hash), NamesIn(report.PublishDirectory), "every one, also the Local ones");
+            CollectionAssert.AreEquivalent(catalog.AllBundles.Select(b => $"{b.Name}/{b.Name}_{b.Hash}"), NamesIn(report.PublishDirectory),
+                "every one, also the Local ones, and each in the folder of its group");
 
             Assert.AreEqual("forest None, seaside Lzma, shared_local None", string.Join(", ", report.Bundles.Select(b => $"{b.Name} {b.Compression}")));
             foreach (var bundle in catalog.AllBundles)
-                Assert.AreEqual(new FileInfo(Path.Combine(report.PublishDirectory, bundle.Hash)).Length, bundle.SizeBytes, "what a download of it brings");
+                Assert.AreEqual(new FileInfo(FileOnServer(report.PublishDirectory, catalog, bundle.Name)).Length, bundle.SizeBytes, "what a download of it brings");
             foreach (var bundle in local)
-                FileAssert.AreEqual(Path.Combine(report.PublishDirectory, bundle.Hash), Path.Combine(report.AppDirectory, bundle.Hash + ".bundle"));
+                FileAssert.AreEqual(FileOnServer(report.PublishDirectory, catalog, bundle.Name), Path.Combine(report.AppDirectory, bundle.Hash + ".bundle"));
             Assert.AreEqual(Catalog.ComputeContentHash(catalog.AllBundles.Select(b => b.Hash), new XxHash3ContentHasher()), catalog.ContentHash, "what the app compares");
         }
 
@@ -161,6 +162,10 @@ namespace PFound.ContentDelivery.Tests
             }
         }
 
+        // On the server there is a folder, and before the hash of a bundle its name. A device has neither.
+        private static string NameOnDevice(string onServer) =>
+            onServer.StartsWith(AssetBundleLayout.CatalogsFolder) ? Path.GetFileName(onServer) : onServer.Split('_').Last();
+
         private static RemoteContentConfig ServerAt(string origin, string catalog = null) =>
             new RemoteContentConfig(new Uri(origin).AbsoluteUri, ContentPlatform.ActivePlatformFolder(), catalog);
 
@@ -177,7 +182,7 @@ namespace PFound.ContentDelivery.Tests
             Assert.AreEqual(CatalogSource.Download, start.Origin, start.Error);
             await AssertEverythingIsThere(start.Source);
             Assert.AreEqual(3, news.Length, "the catalog, the bundle of the tree and the one of the hut");
-            CollectionAssert.AreEquivalent(news, NamesIn(downloads));
+            CollectionAssert.AreEquivalent(news.Select(NameOnDevice), NamesIn(downloads));
 
             // The next start has it all. The synchronous service looks in the same places.
             var next = await ContentCatalogService.AcquireCatalogAsync(remote, Device(yesterday));
@@ -202,7 +207,7 @@ namespace PFound.ContentDelivery.Tests
         public IEnumerator AStartThatNamesACatalogOfTheServer_StillOpensWhatTheAppHasInside([Values] bool withEnvironments) => UniTask.ToCoroutine(async () =>
         {
             var (origin, yesterday, _, news) = ReleaseTwice("named" + withEnvironments);
-            string catalog = news.Single(file => file.StartsWith("catalog")), downloads = Path.Combine(Root, "downloads_beside_a_named_catalog" + withEnvironments);
+            string catalog = news.Select(NameOnDevice).Single(AssetBundleLayout.IsCatalog), downloads = Path.Combine(Root, "downloads_beside_a_named_catalog" + withEnvironments);
             var server = ServerAt(origin, catalog);
             var environments = new ContentEnvironments(
                 new Dictionary<string, string> { ["dev"] = server.OriginUrl, ["prod"] = "https://nobody.asks.this" }, active: "dev");
@@ -213,7 +218,7 @@ namespace PFound.ContentDelivery.Tests
                     ? await ContentDeliveryBootstrap.InitializeAsync(environments, server.GetCatalogUrl(), downloads)
                     : await ContentDeliveryBootstrap.InitializeAsync(server.ResolveContentUrl(), server.GetCatalogUrl(), downloads));
             }
-            CollectionAssert.AreEquivalent(news.Where(file => file != catalog), NamesIn(downloads), "the boat is in the app");
+            CollectionAssert.AreEquivalent(news.Select(NameOnDevice).Where(file => file != catalog), NamesIn(downloads), "the boat is in the app");
         });
 
         private static readonly (string Address, string Picture)[] s_today = { ("tree", "bark*2"), ("boat", "sail*1"), ("hut", "roof*1") };
@@ -241,7 +246,7 @@ namespace PFound.ContentDelivery.Tests
 
             var seaside = report.Bundles.Single(b => b.Name == "seaside");
             Directory.CreateDirectory(downloads);
-            File.Copy(Path.Combine(report.PublishDirectory, seaside.Hash), Path.Combine(downloads, seaside.Hash));
+            File.Copy(FileOnServer(report.PublishDirectory, CatalogJson.Parse(report.CatalogJson), "seaside"), Path.Combine(downloads, seaside.Hash));
             Assert.AreEqual("sail*1", PaintOf(service.LoadAsset<GameObject>("boat")));
             service.Unload("boat");
         }

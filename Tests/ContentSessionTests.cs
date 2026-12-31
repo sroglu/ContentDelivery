@@ -40,7 +40,8 @@ namespace PFound.ContentDelivery.Tests
             public string App;     // the folder that an app of this release has inside
             public string Publish; // the folder with the files for the server
 
-            public string PathOf(string file) => Path.Combine(Publish, file);
+            /// <summary>Of a catalog, or of the bundle with this hash.</summary>
+            public string PathOf(string file) => Directory.GetFiles(Publish, "*" + file, SearchOption.AllDirectories).Single();
         }
 
         // Every bundle has one text, and that begins with a word of its own: "lake2" is the lake of the second release.
@@ -148,21 +149,24 @@ namespace PFound.ContentDelivery.Tests
 
         // ----- the server -----
 
-        private string OnServer(string file) => $"{AssetBundleLayout.AssetBundlesFolder}/{ContentPlatform.ActivePlatformFolder()}/{file}";
+        private static string InPlatformFolder(string file) => $"{AssetBundleLayout.AssetBundlesFolder}/{ContentPlatform.ActivePlatformFolder()}/{file}";
+
+        // Where the server has this file of a release. On this Mac it lies in <Root>/<catalog>/publish.
+        private string OnServer(string path) => InPlatformFolder(Path.GetRelativePath(Root, path).Replace('\\', '/').Split(new[] { '/' }, 3)[2]);
 
         private void Put(string path, int silentAfter = int.MaxValue, int breaksAfter = int.MaxValue) =>
-            _server.Put(OnServer(Path.GetFileName(path)), File.ReadAllBytes(path), silentAfter, breaksAfter);
+            _server.Put(OnServer(path), File.ReadAllBytes(path), silentAfter, breaksAfter);
 
         /// <summary>Its catalog and its bundles.</summary>
         private void Publish(Release release)
         {
-            foreach (string path in Directory.GetFiles(release.Publish))
+            foreach (string path in Directory.GetFiles(release.Publish, "*", SearchOption.AllDirectories))
                 if (!AssetBundleLayout.IsRemoteCatalogPointer(Path.GetFileName(path))) Put(path);
         }
 
         /// <summary>The pointer names this catalog from now on.</summary>
         private void Name(string catalog, int silentAfter = int.MaxValue) => _server.Put(
-            OnServer(AssetBundleLayout.RemoteCatalogPointerFileNameFor(Application.version)),
+            InPlatformFolder(AssetBundleLayout.RemoteCatalogPointerFileNameFor(Application.version)),
             Encoding.UTF8.GetBytes($"{AssetBundleLayout.CatalogFileNameKey}={catalog}"), silentAfter);
 
         private void Name(Release release) => Name(release.Name);
@@ -171,9 +175,16 @@ namespace PFound.ContentDelivery.Tests
         private string FileOf(string word) => _shortNames.Single(pair => pair.Value == word).Key;
 
         /// <summary>What was asked for since the last time.</summary>
-        private string Asked() => string.Join(" ", _server.TakeAsked().Select(path => ShortNameOf(Path.GetFileName(path))));
+        private string Asked() => string.Join(" ", _server.TakeAsked().Select(ShortNameOnServer));
 
         private string ShortNameOf(string file) => _shortNames.TryGetValue(file, out string name) ? name : file;
+
+        // The name of a bundle stands before its hash there.
+        private string ShortNameOnServer(string path)
+        {
+            string file = Path.GetFileName(path);
+            return ShortNameOf(_shortNames.ContainsKey(file) ? file : file.Split('_').Last());
+        }
 
         // ----- the device -----
 
@@ -549,7 +560,7 @@ namespace PFound.ContentDelivery.Tests
             AssertOutcome(UpdateResult.Failed, "lake", await StartAsync());
             Assert.AreEqual("b3 sea3", Here(), "what has come stays, and nothing half");
             Assert.AreEqual("forest1 lake1 sea1", await OnTheScreen());
-            Assert.AreEqual(5, _server.TakeAsked().Count(path => ShortNameOf(Path.GetFileName(path)) == "lake2"));
+            Assert.AreEqual(5, _server.TakeAsked().Count(path => ShortNameOnServer(path) == "lake2"));
 
             await EndAsync();
             _session = await ContentSession.OpenAsync(_options);
@@ -571,7 +582,7 @@ namespace PFound.ContentDelivery.Tests
         public IEnumerator WrongBytes_AreNeverUsed() => UniTask.ToCoroutine(async () =>
         {
             Name(_second);
-            _server.Put(OnServer(FileOf("lake2")), Encoding.UTF8.GetBytes("<html>Welcome to our hotel</html>"));
+            _server.Put(OnServer(_second.PathOf(FileOf("lake2"))), Encoding.UTF8.GetBytes("<html>Welcome to our hotel</html>"));
             AssertOutcome(UpdateResult.Failed, "lake", await StartAsync());
             Assert.AreEqual("pointer b2 lake2 lake2", Asked(), "often it is only for a moment");
             Assert.AreEqual("b2", Here());
@@ -597,7 +608,7 @@ namespace PFound.ContentDelivery.Tests
         public IEnumerator ContentForAnotherVersionOfTheApp_IsRefused() => UniTask.ToCoroutine(async () =>
         {
             string other = CatalogNameVersion.Compose("game", "9.9", 7, "dev", CatalogNameVersion.Parse(_second.Name).Hash);
-            _server.Put(OnServer(other), File.ReadAllBytes(_second.PathOf(_second.Name)));
+            _server.Put(InPlatformFolder(AssetBundleLayout.CatalogOnServer(other)), File.ReadAllBytes(_second.PathOf(_second.Name)));
             Name(other);
             AssertOutcome(UpdateResult.Refused, "another version", await StartAsync());
             Assert.AreEqual("pointer no folder", Asked() + " " + Here());

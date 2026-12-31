@@ -15,6 +15,8 @@ namespace PFound.ContentDelivery.Core
     public sealed class CatalogBundle
     {
         public string Name;                              // logical bundle id
+        public string Folder;                            // the folder of its file on the server, see
+                                                         // AssetBundleLayout.NameOnServer; empty in a catalog of an earlier build
         public string Hash;                              // content hash of the STORED object (compressed, if any)
         public string UncompressedHash;                  // content hash of the raw bundle (== Hash when uncompressed);
                                                          // the loadable cache file is named by this, so cache stays 1×

@@ -10,6 +10,34 @@ namespace PFound.ContentDelivery.Tests
     /// <summary>The rules of <see cref="BundlePlanner"/> without Unity, with files that are only names.</summary>
     public sealed class BundlePlannerTests
     {
+        private static PlanGroup In(string folder, PlanGroup group)
+        {
+            group.Folder = folder;
+            return group;
+        }
+
+        [Test]
+        public void EveryBundle_HasAFolderOnTheServer_WithoutAWordOfTheAuthor()
+        {
+            var forest = Group("forest", "tree.prefab", "postcard.png");
+            forest.MediaApart = true;
+            var plan = BundlePlanner.Make(new[] { forest, Group("seaside", "boat.prefab"), In("common", Group("village", "lamp.prefab")) }, Files());
+            CollectionAssert.IsSubsetOf(
+                new[] { "forest in forest", "forest_media in forest", "seaside in seaside", "shared in shared", "village in common" },
+                plan.Bundles.Select(b => $"{b.Name} in {b.Folder}"));
+            CollectionAssert.AllItemsAreNotNull(plan.Bundles.Select(b => b.Folder));
+        }
+
+        [Test]
+        public void FoldersThatWouldMakeAMess_StopTheBuild()
+        {
+            StringAssert.EndsWith("The folders 'Common' and 'common' on the server differ only in capitals. Write them in one way.",
+                StopOf(Files(), In("Common", Group("forest", "tree.prefab")), In("common", Group("village", "lamp.prefab"))));
+            StringAssert.EndsWith("The bundles 'a b' and 'a-b' would both be called 'common/a-b' on the server. Give one another name.",
+                StopOf(Files(), In("common", Group("a b", "tree.prefab")), In("common", Group("a-b", "lamp.prefab"))));
+            StringAssert.Contains("that is the one of the catalogs", StopOf(Files(), In("catalogs/old", Group("forest", "tree.prefab"))));
+        }
+
         // One bundle after the other with its files, and behind the arrow the bundles it needs directly.
         private static string Text(BundlePlan plan) => string.Join(" | ", plan.Bundles.Select(b =>
             $"{b.Name}: {string.Join(", ", b.Files.Select(f => f.HasAddress ? $"{f.File}='{f.NameInBundle}'" : f.File))}" +

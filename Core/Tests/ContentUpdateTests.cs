@@ -136,7 +136,7 @@ namespace PFound.ContentDelivery.Core.Tests
                 var catalog = new Catalog(bundles.Select(name => BundleOf(name)), Array.Empty<CatalogAsset>(), null, PacksOf(bundles), platform: platform);
                 byte[] file = CompressionCodecs.Default.Compress(CatalogBinary.Write(catalog));
                 string named = CatalogNameVersion.Compose("camp", appVersion, build, "prod", s_hasher.Compute(file));
-                Server.Put(ServerFolder + named, file);
+                Server.Put(UrlOfCatalog(named), file);
                 _shortNames[named] = "b" + build;
                 Name(named);
                 return named;
@@ -154,7 +154,7 @@ namespace PFound.ContentDelivery.Core.Tests
             public void Name(string catalog) => Server.Put(PointerUrl, Payload("catalogFileName=" + catalog));
 
             public static string PointerUrl => ServerFolder + Pointer;
-            public static string UrlOfCatalog(string file) => ServerFolder + file;
+            public static string UrlOfCatalog(string file) => ServerFolder + "Catalogs/" + file;
             public static string UrlOf(string bundle) => ServerFolder + s_hasher.Compute(BytesOf(bundle));
 
             public static byte[] BytesOf(string bundle) => Payload(string.Concat(Enumerable.Repeat(bundle + " ", 20)));
@@ -195,7 +195,7 @@ namespace PFound.ContentDelivery.Core.Tests
             public string Asked()
             {
                 var asked = new List<string>();
-                while (Server.Asked.TryDequeue(out string url)) asked.Add(ShortNameOf(url.Substring(ServerFolder.Length)));
+                while (Server.Asked.TryDequeue(out string url)) asked.Add(ShortNameOf(Path.GetFileName(url)));
                 return string.Join(" ", asked);
             }
 

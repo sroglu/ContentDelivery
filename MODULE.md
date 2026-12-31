@@ -112,7 +112,7 @@ All shipped assemblies are `autoReferenced: false` — a consumer references the
 - `CatalogCodec` — decodes catalog bytes (binary or JSON); damaged bytes are always a `ContentDeliveryException`. `DecodeChecked` also compares the hashes that a catalog carries (§2).
 - `CatalogAcquirer` (`AcquiredCatalog`) — opens the newest catalog, with the one inside of the app as the fallback (the decisions behind `RemoteCatalogResolver`); `CatalogAcquisitionPlan` / `CatalogSource` — embedded-vs-cached-vs-download decision.
 - `RemoteCatalogPointerReader` (`RemoteCatalogPointer`: the name, or `Error` = why there is none).
-- `AssetBundleLayout` — the names of folders and files. A bundle has one on the server, one in the app and one among the downloads: `NameOnServer`, `NameInTheApp`, `NameOfDownload`. The pointer of one version of the app: `RemoteCatalogPointerFileNameFor`.
+- `AssetBundleLayout` — the names of folders and files. A bundle has one on the server, one in the app and one among the downloads: `NameOnServer`, `NameInTheApp`, `NameOfDownload`. Where a catalog lies on the server: `CatalogOnServer`. The pointer of one version of the app: `RemoteCatalogPointerFileNameFor`.
 - `FolderSweep` — makes a folder hold exactly the named files and folders (and their `.meta`), for the package inside of the app.
 
 **`PFound.ContentDelivery.Editor`**
@@ -311,7 +311,7 @@ the session that the app goes into the background. Without a session it is only 
 Create the ScriptableObjects (both under the `PFound/Content Delivery/` create menu; place them
 anywhere under `Assets` — the pipeline finds them via `AssetDatabase`):
 
-- **`AssetGroup`** — one per logical bundle. Set `BundleName` (defaults to the asset file name),
+- **`AssetGroup`** — one per logical bundle. Set `BundleName` (defaults to the asset file name), `Folder` (on the server),
   `Distribution`, `Packing` (`PackTogether`/`PackSeparately`), `Phase`, an optional
   content-`Pack` id, `ExcludeInProduction`, and the `Entries` (each an asset + stable `Address` +
   free-form `Labels`). `Distribution` says what an app has from the store: a `Local` group ships inside of it, a
@@ -319,7 +319,9 @@ anywhere under `Assets` — the pipeline finds them via `AssetDatabase`):
   a preload brings the bundle (a Local one only to an app that does not have it inside), and what this one needs
   comes along: a bundle of common files comes with the earliest phase that needs one of them. A build stops when two
   of its bundles would have the same name, and capitals make no difference; with `PackSeparately` the name of a bundle
-  is `<BundleName>/<Address>`. Two switches decide where files lie (§2):
+  is `<BundleName>/<Address>`. `Folder` is only for people who look at the server: it can lie in another one
+  (`Places/Forest`), groups can share one, and without a word there it is the bundle name. Another folder is another
+  address, but no device downloads again because of it. Two switches decide where files lie (§2):
   - `CollectsShared`: the bundle of this group also takes the common files, for a Local group those that Local
     groups need, for a Remote one the others. Only one group of a build can do that.
   - `MediaApart`: pictures and sounds go into a second bundle `<name>_media`. After a change of a prefab the app
@@ -408,6 +410,8 @@ build first asks Unity's pipeline which file needs which, and then gives every f
   editor), and a group that was deleted but is still in the call
 - two bundles with the same name, also when only the capitals differ or one name is the folder of the other. Two
   groups with one bundle name do not become one bundle: put the entries into one group
+- two bundles that would get one name on the server, two folders there that differ only in capitals, and a group in the folder
+  `Catalogs`
 - bundles that need each other in a circle: the app could open none of them. The error names for every step the
   two files that are the reason
 - a file that Unity has packed into two bundles all the same, or something that a file needs and that is in none.
@@ -436,7 +440,7 @@ before you use them once more.
 | --- | --- | --- |
 | In the app | `StreamingAssets/PFoundContent/AssetBundles/<platform>/` | `<hash>.bundle` |
 | Among the downloads | `ContentPlatform.DownloadsFolder()` | `<hash>`, for an LZMA bundle the hash of what is unpacked |
-| Missing: the server has it | `<origin>/AssetBundles/<platform>/` | `<hash>` |
+| Missing: the server has it | `<origin>/AssetBundles/<platform>/<Folder>/` | `<bundle name>_<hash>` |
 
 - What lies in the app is known from the catalog inside of the app alone: its Local bundles. In a catalog from the
   server the same mark only says that the newest app has the bundle inside. An older one downloads it.
@@ -504,6 +508,20 @@ Earlier versions of the module left Local bundles in two more places. Nobody ope
 them along. So a build deletes them, and so does "App Clear Embedded Package": all files that lie right in
 `StreamingAssets/PFoundContent/`, and each folder in `StreamingAssets/AssetBundles/` that holds an
 `embedded-catalog-pointer.txt`, for all platforms. Other folders there are not touched.
+
+**What the server has.** At the top only folders and the pointers, however many groups there are:
+
+```
+AssetBundles/<platform>/
+  Catalogs/catalog_….lzma            every catalog
+  <Folder>/<bundle name>_<hash>      every bundle, in the folder of its group; the shared ones in a folder of their own
+  remote-catalog-pointer….txt        their place never changes
+```
+
+The catalog names the folder of each bundle, after the sizes, and `AssetBundleLayout.NameOnServer` makes the path of it. What cannot
+stand in an address becomes a `-`. A catalog without folders is from an earlier build: its bundles lie at the top, with the hash
+alone as the name. **An app with an earlier version of the module** finds neither a catalog in `Catalogs/` nor a bundle in a
+folder. It keeps what it has, so new content for it has to be built with its own version of the module.
 
 **Pointer files** name the catalog, so the runtime never predicts the hash-stamped name:
 

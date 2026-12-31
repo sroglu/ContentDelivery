@@ -209,7 +209,7 @@ namespace PFound.ContentDelivery.Tests
             foreach (var scene in Bundle(report.Layout, "camp").Files.Where(f => f.Path.EndsWith(".unity")))
                 Assert.Greater(scene.Size, 0, "the objects of a scene count as the scene");
 
-            var camp = AssetBundle.LoadFromFile(Path.Combine(report.PublishDirectory, Bundle(report.Layout, "camp").Hash));
+            var camp = AssetBundle.LoadFromFile(FileOnServer(report.PublishDirectory, CatalogJson.Parse(report.CatalogJson), "camp"));
             try { CollectionAssert.AreEquivalent(new[] { "lake", "hill" }, camp.GetAllScenePaths()); }
             finally { camp.Unload(true); }
         }

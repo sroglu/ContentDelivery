@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 
 namespace PFound.ContentDelivery.Core
 {
@@ -76,8 +77,39 @@ namespace PFound.ContentDelivery.Core
 
         // ----- the name of a bundle's file in each of its places (see BundlePlaces) -----
 
-        /// <summary>On the server: the hash of the bytes that are sent.</summary>
-        public static string NameOnServer(CatalogBundle bundle) => bundle.Hash;
+        /// <summary>
+        /// On the server: <c>&lt;folder&gt;/&lt;bundle name&gt;_&lt;hash of the bytes that are sent&gt;</c>, so a person who looks there finds
+        /// his way. The hash stays in it: the same name is always the same file. With an earlier catalog, which knows no
+        /// folders, it is the hash alone.
+        /// </summary>
+        public static string NameOnServer(CatalogBundle bundle) => string.IsNullOrEmpty(bundle.Folder)
+            ? bundle.Hash
+            : CombineUrl(SafeFolder(bundle.Folder), SafeName(bundle.Name) + "_" + bundle.Hash);
+
+        /// <summary>The folder of the catalogs on the server. The pointers lie beside it and not in it: their place never changes.</summary>
+        public const string CatalogsFolder = "Catalogs";
+
+        /// <summary>A catalog on the server, by the name that a pointer gives it.</summary>
+        public static string CatalogOnServer(string fileName) => CombineUrl(CatalogsFolder, fileName);
+
+        /// <summary>The same for a folder, which can lie in others: <c>Places/Forest</c>.</summary>
+        public static string SafeFolder(string folder) => string.Join("/", folder.Split('/').Select(SafeName));
+
+        /// <summary>
+        /// The name as it can stand in an address and on every disk: a sign that is no plain letter, no digit and none of "-_." becomes
+        /// "-", and so does a dot at the beginning.
+        /// </summary>
+        public static string SafeName(string name)
+        {
+            char[] signs = name.ToCharArray();
+            for (int i = 0; i < signs.Length; i++)
+            {
+                char c = signs[i];
+                bool isPlain = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || (c == '.' && i > 0);
+                if (!isPlain) signs[i] = '-';
+            }
+            return new string(signs);
+        }
 
         /// <summary>
         /// Among the downloads: the hash of the bundle as Unity opens it. What was packed for the way is unpacked by then.

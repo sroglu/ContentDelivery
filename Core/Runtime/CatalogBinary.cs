@@ -10,9 +10,9 @@ namespace PFound.ContentDelivery.Core
     /// <see cref="BinaryWriter"/>/<see cref="BinaryReader"/> format, deliberately NOT a reflection/JSON converter.
     /// Smaller and faster to parse than the JSON form for large catalogs; the JSON form stays the
     /// human-readable / build-debug format. Pure Core (BCL only), engine-free.
-    /// Layout: magic "PFCB" · format version byte · catalog version string · bundle[] · asset[] · pack[] · size of each bundle.
-    /// The sizes came later. They stand at the end, where an app with an earlier reader passes over them: a new format
-    /// version would have cut it off from every new catalog.
+    /// Layout: magic "PFCB" · format version byte · catalog version string · bundle[] · asset[] · pack[] · size of each bundle · folder of each bundle.
+    /// The sizes came later, and the folders after them. They stand at the end, where an app with an earlier reader passes over them:
+    /// a new format version would have cut it off from every new catalog.
     /// The shipped catalog IS this binary form, so its build metadata (content hash + app version / build number /
     /// platform / dev-prod mode) is serialized HERE, mirrored by the file-name tokens (<see cref="CatalogNameVersion"/>).
     /// </summary>
@@ -76,6 +76,7 @@ namespace PFound.ContentDelivery.Core
                 }
 
                 foreach (var b in bundles) w.Write(b.SizeBytes);
+                foreach (var b in bundles) w.Write(b.Folder ?? string.Empty);
 
                 w.Flush();
                 return ms.ToArray();
@@ -156,6 +157,8 @@ namespace PFound.ContentDelivery.Core
 
                 if (ms.Position < ms.Length) // an earlier build ends here
                     foreach (var b in bundles) b.SizeBytes = r.ReadInt64();
+                if (ms.Position < ms.Length) // and one after it here
+                    foreach (var b in bundles) b.Folder = r.ReadString();
 
                 return new Catalog(bundles, assets, contentHash, packs, appVersion, buildNumber, platform, mode);
             }

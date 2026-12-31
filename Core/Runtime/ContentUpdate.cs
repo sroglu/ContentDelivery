@@ -436,7 +436,7 @@ namespace PFound.ContentDelivery.Core
         {
             Exception obstacle = FindObstacle();
             if (obstacle != null) throw obstacle;
-            return TimedDownload.GetBytesAsync(_options.Transport, _server.GetBundleUrl(_named), _options.CatalogLimit, stop);
+            return TimedDownload.GetBytesAsync(_options.Transport, _server.GetCatalogUrl(_named), _options.CatalogLimit, stop);
         }
 
         private UpdateOutcome OutcomeOf(BundleFailure[] failures, int missing)

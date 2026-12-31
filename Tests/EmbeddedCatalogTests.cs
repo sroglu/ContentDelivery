@@ -189,7 +189,7 @@ namespace PFound.ContentDelivery.Tests
             StringAssert.Contains(Path.Combine(_folder, Pointer), result.Error);
         });
 
-        private const string ServerFolder = "AssetBundles/Android/";
+        private const string ServerFolder = "AssetBundles/Android/", CatalogsFolder = ServerFolder + "Catalogs/";
 
         private static void PutPointer(TestServer server, string catalog) => server.Put(
             ServerFolder + AssetBundleLayout.RemoteCatalogPointerFileName, Encoding.UTF8.GetBytes(AssetBundleLayout.CatalogFileNameKey + "=" + catalog));
@@ -202,7 +202,7 @@ namespace PFound.ContentDelivery.Tests
             byte[] file = CatalogBinary.Write(new Catalog(
                 new[] { bundle }, Array.Empty<CatalogAsset>(), Catalog.ComputeContentHash(new[] { bundle.Hash }, hasher)));
             string name = CatalogNameVersion.Compose("test", "1.0", build, "dev", hasher.Compute(file));
-            server.Put(ServerFolder + name, file);
+            server.Put(CatalogsFolder + name, file);
             PutPointer(server, name);
             return name;
         }
@@ -223,7 +223,7 @@ namespace PFound.ContentDelivery.Tests
             // The same catalog under another name: the name stands for other bytes.
             byte[] file = File.ReadAllBytes(Path.Combine(Cache, newest));
             string other = Publish(server, build: 3).Replace("_dev_", "_dev_0");
-            server.Put(ServerFolder + other, file);
+            server.Put(CatalogsFolder + other, file);
             PutPointer(server, other);
             LogAssert.Expect(LogType.Warning, new Regex(Regex.Escape(CatalogName) + ".*" + Regex.Escape(other) + ".*other bytes than its name says"));
             Assert.AreEqual(CatalogSource.Embedded, (await Resolve(server.Url, null)).Source);

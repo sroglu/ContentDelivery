@@ -120,6 +120,7 @@ namespace PFound.ContentDelivery.Tests
             CollectionAssert.AreEqual(new[] { "ui" }, asset.Labels, "labels survive the build → JSON → parse round-trip");
             Assert.IsTrue(catalog.TryGetBundle("ui", out var ui));
             Assert.AreEqual("h_ui", ui.Hash);
+            Assert.AreEqual("Interface", ui.Folder, "its folder on the server");
 
             var closure = catalog.GetBundleClosure("ui");
             Assert.AreEqual("shared", closure[0].Name);

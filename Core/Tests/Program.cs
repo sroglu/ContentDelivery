@@ -339,9 +339,26 @@ namespace PFound.ContentDelivery.Core.Tests
             var early = new CatalogBundle { Name = "early", Hash = "d4" }; // a catalog that names only one hash
 
             string All(Func<CatalogBundle, string> name) => name(plain) + " " + name(packed) + " " + name(early);
-            AssertEqual("a1 b2 d4", All(AssetBundleLayout.NameOnServer), "the bytes that are sent");
+            AssertEqual("a1 b2 d4", All(AssetBundleLayout.NameOnServer), "the bytes that are sent, in a catalog without folders");
             AssertEqual("a1 c3 d4", All(AssetBundleLayout.NameOfDownload), "the bytes that Unity opens");
             AssertEqual("a1.bundle c3.bundle d4.bundle", All(AssetBundleLayout.NameInTheApp), "the same with the ending that Android leaves alone");
+
+            foreach (var (folder, name, onServer) in new[]
+            {
+                ("Seaside", "Camp_Seaside_media", "Seaside/Camp_Seaside_media_b2"),
+                ("cards", "cards/fox 1", "cards/cards-fox-1_b2"), // of a group that packs every entry separately
+                ("Göl & Sea", "été?#%", "G-l---Sea/-t----_b2"),
+                ("Places/Forest", "Camp_Forest", "Places/Forest/Camp_Forest_b2"),
+                ("../..", "..", "-./-./-._b2"), // nobody leads the app out of the folder of its server
+            })
+            {
+                packed.Folder = folder;
+                packed.Name = name;
+                AssertEqual(onServer, AssetBundleLayout.NameOnServer(packed), "a person finds it");
+                AssertEqual(Uri.EscapeDataString(onServer).Replace("%2F", "/"), onServer, "and it can stand in an address as it is");
+                AssertEqual("c3 c3.bundle", AssetBundleLayout.NameOfDownload(packed) + " " + AssetBundleLayout.NameInTheApp(packed), "a device has no folders");
+            }
+            AssertEqual("Catalogs/catalog_a.lzma", AssetBundleLayout.CatalogOnServer("catalog_a.lzma"), "the catalogs have a folder of their own");
         }
 
         private static void Places_BundleOrCatalog()
@@ -951,7 +968,7 @@ namespace PFound.ContentDelivery.Core.Tests
             var bundles = new[]
             {
                 new CatalogBundle { Name = "shared", Hash = "hs", Dependencies = Array.Empty<string>(), Local = true, Compression = BundleCompression.None },
-                new CatalogBundle { Name = "ui", Hash = "hu", Dependencies = new[] { "shared" }, Local = false, Compression = BundleCompression.Lzma },
+                new CatalogBundle { Name = "ui", Folder = "Interface", Hash = "hu", Dependencies = new[] { "shared" }, Local = false, Compression = BundleCompression.Lzma },
             };
             var assets = new[]
             {
@@ -976,6 +993,7 @@ namespace PFound.ContentDelivery.Core.Tests
             Assert(back.TryResolveAsset("ui/bare", out var bare) && bare.Labels.Length == 0, "absent labels read back as empty, not null");
             Assert(back.TryGetBundle("ui", out var ui), "bundle present");
             AssertEqual("hu", ui.Hash, "hash preserved");
+            AssertEqual("Interface", ui.Folder, "folder on the server preserved");
             AssertEqual(BundleCompression.Lzma, ui.Compression, "compression flag preserved");
             Assert(!ui.Local, "remote flag preserved");
             Assert(back.TryGetBundle("shared", out var sh) && sh.Local, "local flag preserved");
@@ -1000,9 +1018,10 @@ namespace PFound.ContentDelivery.Core.Tests
             byte[] file = CatalogBinary.Write(new Catalog(bundles, Array.Empty<CatalogAsset>(), "v"));
             AssertEqual("large=5368709120 small=12", SizesOf(CatalogBinary.Read(file)), "each bundle has its size");
 
-            // An earlier build ends before the sizes. What comes before them must stay as it is: an app with an earlier module
+            // An earlier build ends before the folders (here two empty ones, a byte each), a still earlier one before the sizes. What comes before them must stay as it is: an app with an earlier module
             // reads new catalogs too, and does not look any further.
-            byte[] earlier = file.AsSpan(0, file.Length - bundles.Length * sizeof(long)).ToArray();
+            AssertEqual("large=5368709120 small=12", SizesOf(CatalogBinary.Read(file.AsSpan(0, file.Length - 2).ToArray())), "without folders");
+            byte[] earlier = file.AsSpan(0, file.Length - 2 - bundles.Length * sizeof(long)).ToArray();
             AssertEqual("large=0 small=0", SizesOf(CatalogBinary.Read(earlier)), "the sizes are not known");
             AssertEqual(4, (int)file[4], "the format version that the earlier reader asks for");
         }
@@ -2377,6 +2396,8 @@ namespace PFound.ContentDelivery.Core.Tests
         private const string OlderName = "catalog_game_v1.0_b4_dev_cccc.lzma";
         private const string NameWithoutHash = "catalog_game_v1.0_b6_dev.lzma"; // the config does not know the hash
         private const string ServerFolder = "https://cdn/AssetBundles/Android/";
+
+        private static string UrlOfCatalog(string file) => ServerFolder + "Catalogs/" + file;
         private static readonly string NewerName = NameOf("1.0", 6, CatalogFile("newer"));
 
         // A catalog that is known by the name of its bundle.
@@ -2604,7 +2625,7 @@ namespace PFound.ContentDelivery.Core.Tests
             })
             {
                 var server = ServerNaming(NewerName);
-                server.Put(ServerFolder + NewerName, damaged);
+                server.Put(UrlOfCatalog(NewerName), damaged);
                 yield return (when, server, NewerName);
             }
         }
@@ -2613,7 +2634,7 @@ namespace PFound.ContentDelivery.Core.Tests
         {
             var cache = Path.Combine(Fresh(root), "not", "there", "yet");
             var server = ServerNaming(NewerName);
-            server.Put(ServerFolder + NewerName, CatalogFile("newer"));
+            server.Put(UrlOfCatalog(NewerName), CatalogFile("newer"));
 
             var first = Acquire(server, cache);
             AssertEqual("newer", MarkOf(first.Catalog), "the catalog the server names");
@@ -2678,7 +2699,7 @@ namespace PFound.ContentDelivery.Core.Tests
                     "the copy is damaged and the server does not have it: both are told, but it is '" + silent.Problem + "'");
                 AssertEqual(shipped == null ? null : "shipped", silent.Catalog == null ? null : MarkOf(silent.Catalog), "what opens then");
 
-                server.Put(ServerFolder + NewerName, good);
+                server.Put(UrlOfCatalog(NewerName), good);
                 var healed = Acquire(server, cache, shipped);
                 AssertNewestOpens(healed, CatalogSource.Download, "a damaged copy and a server that answers");
                 Assert(healed.Problem != null && healed.Problem.Contains(copy), "the log says that the copy was damaged, but it is '" + healed.Problem + "'");
@@ -2692,7 +2713,7 @@ namespace PFound.ContentDelivery.Core.Tests
         private static void Acquire_CannotKeepTheCopy(string root)
         {
             var server = ServerNaming(NewerName);
-            server.Put(ServerFolder + NewerName, CatalogFile("newer"));
+            server.Put(UrlOfCatalog(NewerName), CatalogFile("newer"));
             foreach (string shipped in new[] { ShippedName, null })
             {
                 // A file stands where the folder has to be: as on a full disk, nothing can be written.
@@ -2729,7 +2750,7 @@ namespace PFound.ContentDelivery.Core.Tests
                 foreach (string path in new[] { "../../save.dat", "../../evil.lzma", save })
                 {
                     var server = ServerNaming(path);
-                    server.Put(ServerFolder + path, CatalogFile("evil"));
+                    server.Put(UrlOfCatalog(path), CatalogFile("evil"));
 
                     var opened = Acquire(server, cache, shipped);
                     if (shipped == null) Assert(opened.Catalog == null && opened.Problem.Contains("names no catalog"), "nothing opens: " + path);
@@ -2778,7 +2799,7 @@ namespace PFound.ContentDelivery.Core.Tests
                 foreach (string shipped in new[] { ShippedName, shippedB })
                 {
                     var server = ServerNaming(older);
-                    server.Put(ServerFolder + older, CatalogFile("older"));
+                    server.Put(UrlOfCatalog(older), CatalogFile("older"));
                     AssertShippedOpens(Acquire(server, Fresh(root), shipped), older, older + " against " + shipped, shipped);
                     AssertEqual(1, server.Calls, "the older one is not downloaded: " + older + " against " + shipped);
                 }
@@ -2787,7 +2808,7 @@ namespace PFound.ContentDelivery.Core.Tests
                 foreach (string shipped in new[] { ShippedName, shippedB })
                 {
                     var server = ServerNaming(newer);
-                    server.Put(ServerFolder + newer, CatalogFile("newer"));
+                    server.Put(UrlOfCatalog(newer), CatalogFile("newer"));
                     AssertNewestOpens(Acquire(server, Fresh(root), shipped), CatalogSource.Download, newer + " against " + shipped);
                 }
         }
@@ -2802,7 +2823,7 @@ namespace PFound.ContentDelivery.Core.Tests
             Assert(nothing.Catalog == null && nothing.Problem.Contains("names no catalog"), "the problem says so, but it is '" + nothing.Problem + "'");
             AssertEqual(2, server.Calls, "only the pointer is asked for, a folder is not");
 
-            server.Put(ServerFolder + NewerName, CatalogFile("newer"));
+            server.Put(UrlOfCatalog(NewerName), CatalogFile("newer"));
             var byConfig = Acquire(server, Fresh(root), nameInConfig: NewerName);
             AssertEqual("newer", MarkOf(byConfig.Catalog), "a server without a pointer still serves the catalog the config names");
         }
@@ -2813,8 +2834,8 @@ namespace PFound.ContentDelivery.Core.Tests
             foreach (string page in new[] { "<html><body>Please log in</body></html>", "{}", "{\"error\":\"please log in\"}" })
             {
                 var hotel = new FakeTransport();
-                foreach (string file in new[] { AssetBundleLayout.RemoteCatalogPointerFileName, NameWithoutHash })
-                    hotel.Put(ServerFolder + file, Payload(page));
+                foreach (string url in new[] { ServerFolder + AssetBundleLayout.RemoteCatalogPointerFileName, UrlOfCatalog(NameWithoutHash) })
+                    hotel.Put(url, Payload(page));
                 var cache = Fresh(root);
                 AssertShippedOpens(Acquire(hotel, cache, nameInConfig: NameWithoutHash), NameWithoutHash, page);
                 Assert(Acquire(hotel, cache, shipped: null, nameInConfig: NameWithoutHash).Catalog == null, "with nothing inside of the app, nothing opens: " + page);
@@ -2826,7 +2847,7 @@ namespace PFound.ContentDelivery.Core.Tests
         private static void Acquire_Cancellation(string root)
         {
             var server = ServerNaming(NewerName);
-            server.Put(ServerFolder + NewerName, CatalogFile("newer"));
+            server.Put(UrlOfCatalog(NewerName), CatalogFile("newer"));
             foreach (int answers in new[] { 0, 1 }) // while the pointer comes, and while the catalog comes
                 using (var cancelled = new CancellationTokenSource())
                 {
@@ -2861,7 +2882,7 @@ namespace PFound.ContentDelivery.Core.Tests
         {
             TimeSpan soon = TimeSpan.FromMilliseconds(50), never = TimeSpan.FromHours(1);
             var server = ServerNaming(NewerName);
-            server.Put(ServerFolder + NewerName, CatalogFile("newer"));
+            server.Put(UrlOfCatalog(NewerName), CatalogFile("newer"));
 
             // The pointer does not come, then the catalog does not come. Each has a limit of its own.
             foreach (var (answers, pointer, catalog) in new[] { (0, soon, never), (1, never, soon) })
@@ -2917,7 +2938,7 @@ namespace PFound.ContentDelivery.Core.Tests
         private static void Acquire_TellsBothReasons(string root)
         {
             var server = new FakeTransport();
-            server.Put(ServerFolder + NewerName, Payload("rubbish"));
+            server.Put(UrlOfCatalog(NewerName), Payload("rubbish"));
             string problem = Acquire(server, Fresh(root), shipped: null, nameInConfig: NewerName).Problem;
             Assert(problem.Contains(AssetBundleLayout.RemoteCatalogPointerFileName), "why the name of the config was tried, but it is '" + problem + "'");
             Assert(problem.Contains(NewerName), "and why that one did not open, but it is '" + problem + "'");

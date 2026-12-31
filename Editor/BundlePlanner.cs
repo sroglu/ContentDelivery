@@ -48,6 +48,7 @@ namespace PFound.ContentDelivery.Editor
     {
         public string Name;     // of the group, for a message
         public string Bundle;   // the name of its bundle
+        public string Folder;   // of its bundles on the server; empty = the name of its bundle
         public string Pack;     // the content pack its bundles belong to
         public bool Local;
         public bool Separate;   // every entry is a bundle of its own
@@ -81,6 +82,7 @@ namespace PFound.ContentDelivery.Editor
         public PlanGroup Group;
         public bool HoldsMedia; // the second bundle of a group with MediaApart
         public bool Local;      // as its group, but an offline build has all of them in the app
+        public string Folder => string.IsNullOrEmpty(Group.Folder) ? Group.Bundle : Group.Folder; // on the server
         public readonly List<PlannedFile> Files = new List<PlannedFile>();                    // by id
         public readonly List<BundleNeed> Needs = new List<BundleNeed>();                      // directly, by name
         public readonly HashSet<PlannedBundle> AllNeeds = new HashSet<PlannedBundle>();       // also through others
@@ -206,6 +208,7 @@ namespace PFound.ContentDelivery.Editor
             foreach (var file in _placed.Values) file.Bundle.Files.Add(file);
             var bundles = BundlesWithFiles();
             StopAt("The content cannot be built", FindDoubleNames(bundles)); // once more, now with the common files
+            StopAt("The content cannot be built", FindMistakesOnServer(bundles));
             StopAt("These bundles need each other in a circle, so the app could open none of them", FindCircles(bundles));
 
             Connect(from user in _placed.Values from file in _needs[user.File] where _placed.ContainsKey(file) select (user, _placed[file]));
@@ -377,7 +380,9 @@ namespace PFound.ContentDelivery.Editor
             if (mistakes.Count > 0) return mistakes; // such a file has no place yet, and so no bundle with a name
 
             var planner = new BundlePlanner(groups, files);
-            return planner.FindDoubleNames(planner.BundlesWithFiles()).ToList();
+            List<PlannedBundle> bundles = planner.BundlesWithFiles();
+            mistakes.AddRange(planner.FindDoubleNames(bundles));
+            return mistakes.Count > 0 ? mistakes : FindMistakesOnServer(bundles).ToList();
         }
 
         private static IEnumerable<string> FindMistakesInGroups(IReadOnlyList<PlanGroup> groups, IPlanFiles files)
@@ -477,6 +482,29 @@ namespace PFound.ContentDelivery.Editor
             }
 
             bool IsMade(PlannedBundle bundle) => bundle.Group == _shared || bundle.Group == _localShared;
+        }
+
+        // On the server a person has to find his way, and a disk may see no difference between capitals and small letters.
+        private static IEnumerable<string> FindMistakesOnServer(List<PlannedBundle> bundles)
+        {
+            var files = new Dictionary<string, PlannedBundle>(StringComparer.OrdinalIgnoreCase);
+            var folders = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var bundle in bundles)
+            {
+                string folder = AssetBundleLayout.SafeFolder(bundle.Folder), file = AssetBundleLayout.SafeName(bundle.Name);
+                if (string.Equals(folder.Split('/')[0], AssetBundleLayout.CatalogsFolder, StringComparison.OrdinalIgnoreCase))
+                    yield return $"'{bundle.Name}' would lie in the folder '{folder}' on the server, and that is the one of the catalogs. " +
+                                 $"Give {Title(bundle.Group)} another folder.";
+
+                if (!folders.TryGetValue(folder, out string spelling)) folders.Add(folder, folder);
+                else if (spelling != folder)
+                    yield return $"The folders '{spelling}' and '{folder}' on the server differ only in capitals. Write them in one way.";
+
+                if (files.TryGetValue(folder + "/" + file, out var same))
+                    yield return $"The bundles '{same.Name}' and '{bundle.Name}' would both be called '{folder}/{file}' on the server. Give one another name.";
+                else
+                    files.Add(folder + "/" + file, bundle);
+            }
         }
 
         private IEnumerable<string> FindCircles(List<PlannedBundle> bundles)

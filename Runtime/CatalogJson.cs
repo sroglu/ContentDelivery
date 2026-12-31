@@ -11,7 +11,7 @@ namespace PFound.ContentDelivery
     /// pure-C# <see cref="Catalog"/>. The on-disk shape is owned here; <c>Core</c> stays Unity- and
     /// format-free. Shape:
     /// <code>
-    /// { "bundles":[{"name","hash","dependencies":[],"sizeBytes"}],
+    /// { "bundles":[{"name","folder","hash","dependencies":[],"sizeBytes"}],
     ///   "assets":[{"address","bundle","assetName","phase","labels":[]}],
     ///   "packs":[{"name","bundles":[]}] }
     /// </code>
@@ -19,7 +19,7 @@ namespace PFound.ContentDelivery
     public static class CatalogJson
     {
         [Serializable]
-        private struct BundleDto { public string name; public string hash; public string uncompressedHash; public string[] dependencies; public bool local; public int compression; public long sizeBytes; }
+        private struct BundleDto { public string name; public string folder; public string hash; public string uncompressedHash; public string[] dependencies; public bool local; public int compression; public long sizeBytes; }
 
         [Serializable]
         private struct AssetDto { public string address; public string bundle; public string assetName; public int phase; public string[] labels; }
@@ -48,6 +48,7 @@ namespace PFound.ContentDelivery
                 bundles[i] = new CatalogBundle
                 {
                     Name = b.name,
+                    Folder = b.folder,
                     Hash = b.hash,
                     // Fall back to the stored hash when uncompressed-hash is absent (uncompressed bundles coincide).
                     UncompressedHash = string.IsNullOrEmpty(b.uncompressedHash) ? b.hash : b.uncompressedHash,
@@ -125,6 +126,7 @@ namespace PFound.ContentDelivery
                 dto.bundles[i] = new BundleDto
                 {
                     name = b.Name,
+                    folder = b.Folder,
                     hash = b.Hash,
                     uncompressedHash = b.UncompressedHash,
                     dependencies = b.Dependencies ?? Array.Empty<string>(),

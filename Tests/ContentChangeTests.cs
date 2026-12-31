@@ -35,7 +35,8 @@ namespace PFound.ContentDelivery.Tests
             public Catalog Catalog;
             public string Server; // the folder with its files
 
-            public string FileOf(string bundle) => Path.Combine(Server, Catalog.AllBundles.Single(b => b.Name == bundle).Hash);
+            public string FileOf(string bundle) => FileOnServer(Server, Catalog, bundle);
+            public string DownloadOf(string bundle) => AssetBundleLayout.NameOfDownload(Catalog.AllBundles.Single(b => b.Name == bundle));
         }
 
         private Content _red, _blue;
@@ -145,7 +146,7 @@ namespace PFound.ContentDelivery.Tests
             var inItsWay = AssetBundle.LoadFromFile(_red.FileOf("core"));
             using var log = new HeardInTheLog();
             var refused = ErrorOf(source.LoadAsync<Sprite>("hero"));
-            File.Delete(Path.Combine(cache, Path.GetFileName(_blue.FileOf("core"))));
+            File.Delete(Path.Combine(cache, _blue.DownloadOf("core")));
             var server = new SlowServer();
             var download = Open(_blue, cache, server).PreloadAsync(AssetPhase.Deferred);
             await UniTask.WaitUntil(() => log.Texts.Count > 0);
@@ -196,7 +197,7 @@ namespace PFound.ContentDelivery.Tests
             string cache = FreshCache();
             await Open(_red, cache).PreloadAsync(AssetPhase.Deferred);
             // The scene needs this one after the first, and nobody may open it any more: Unity would tell the log that it cannot.
-            File.WriteAllText(Path.Combine(cache, Path.GetFileName(_red.FileOf("places"))), "no bundle");
+            File.WriteAllText(Path.Combine(cache, _red.DownloadOf("places")), "no bundle");
             var source = Open(_red, cache);
             var asset = source.LoadAsync<Sprite>("hero").Preserve(); // the files are there, so Unity is opening the first one now
             var scene = source.AcquireSceneBundleAsync("meadow").Preserve();
@@ -410,7 +411,7 @@ namespace PFound.ContentDelivery.Tests
             if (trouble == Trouble.DamagedFile)
             {
                 await Open(_red, cache).PreloadAsync(AssetPhase.Deferred);
-                File.WriteAllText(Path.Combine(cache, Path.GetFileName(_red.FileOf("core"))), "damaged");
+                File.WriteAllText(Path.Combine(cache, _red.DownloadOf("core")), "damaged");
             }
             var red = Open(_red, cache, server);
             AssetManager.RegisterSource(red);

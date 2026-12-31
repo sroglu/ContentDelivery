@@ -22,8 +22,8 @@ namespace PFound.ContentDelivery.Editor
     /// <summary>Result of a content build: where the publish-ready files live and the catalog that maps them.</summary>
     public struct ContentBuildReport
     {
-        public string PublishDirectory;   // folder with EVERY bundle file, content-addressed, ready to upload; empty after an
-                                          // offline build
+        public string PublishDirectory;   // folder with EVERY bundle file, as the server has them (AssetBundleLayout.NameOnServer),
+                                          // ready to upload; empty after an offline build
         public string CatalogJson;        // the catalog document IN-MEMORY (no catalog file is written here — the
                                           // config-aware CatalogEditorBuildRunner is the single catalog-file producer)
         public int BundleCount;
@@ -39,8 +39,8 @@ namespace PFound.ContentDelivery.Editor
     /// <summary>
     /// Orchestrates a content build on the Scriptable Build Pipeline (<see cref="ContentPipeline"/>): decides in which
     /// bundle every file of the <see cref="AssetGroup"/>s lies (<see cref="BundlePlanner"/>), turns that into
-    /// AssetBundles, content-addresses each output by its hash (so the remote object name and the cache file name are
-    /// the hash), and emits the runtime catalog JSON. Bundle dependency edges come from SBP's per-bundle results; the
+    /// AssetBundles, content-addresses each output by its hash (it is in the name on the server, and it is the name of the cache
+    /// file), and emits the runtime catalog JSON. Bundle dependency edges come from SBP's per-bundle results; the
     /// runtime walks the closure. SBP gives deterministic hashes, an incremental build cache, and per-object
     /// WriteResults, from which the <see cref="ContentLayout"/> of the report is made. Editor-only.
     /// </summary>
@@ -133,6 +133,7 @@ namespace PFound.ContentDelivery.Editor
                 built.Add(new CatalogBuilder.BuiltBundle
                 {
                     Name = name,
+                    Folder = bundle.Folder,
                     Hash = hasher.Compute(stored),                 // the transferred/cached-blob hash
                     SizeBytes = stored.Length,
                     UncompressedHash = hasher.Compute(raw),        // names the 1× decompressed cache file at runtime
@@ -171,7 +172,12 @@ namespace PFound.ContentDelivery.Editor
             foreach (var bundle in CatalogJson.Parse(catalogJson).AllBundles)
             {
                 byte[] stored = storedBytes[bundle.Name];
-                if (!isOffline) File.WriteAllBytes(Path.Combine(publish, AssetBundleLayout.NameOnServer(bundle)), stored);
+                if (!isOffline)
+                {
+                    string file = Path.Combine(publish, AssetBundleLayout.NameOnServer(bundle));
+                    Directory.CreateDirectory(Path.GetDirectoryName(file));
+                    File.WriteAllBytes(file, stored);
+                }
                 if (bundle.Local) File.WriteAllBytes(Path.Combine(app, AssetBundleLayout.NameInTheApp(bundle)), stored);
                 entries.Add(new BundleReportEntry
                 {

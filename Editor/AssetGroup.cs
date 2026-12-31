@@ -54,6 +54,11 @@ namespace PFound.ContentDelivery.Editor
         [Tooltip("Logical bundle id (also the catalog bundle Name). Defaults to the asset file name when empty.")]
         public string BundleName;
 
+        [FoldoutGroup("Bundle")]
+        [Tooltip("The folder of its files on the server, only so that a person finds them there. It can lie in another one, 'Places/Forest', and groups can share one. Empty: a " +
+                 "folder of its own with the bundle name. A device does not download anything again because of another folder.")]
+        public string Folder;
+
         [FoldoutGroup("Bundle"), CustomValueDrawer(nameof(DrawDistribution))]
         [Tooltip("Local: ships inside of the app, and is updated from the server like everything else. Remote: only on the server.")]
         public DistributionMode Distribution = DistributionMode.Remote;

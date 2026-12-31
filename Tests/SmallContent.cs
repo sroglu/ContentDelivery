@@ -251,8 +251,17 @@ namespace PFound.ContentDelivery.Tests
         protected static void CopyFiles(string from, string to)
         {
             Directory.CreateDirectory(to);
-            foreach (string file in Directory.GetFiles(from)) File.Copy(file, Path.Combine(to, Path.GetFileName(file)), overwrite: true);
+            foreach (string file in Directory.GetFiles(from, "*", SearchOption.AllDirectories))
+            {
+                string copy = Path.Combine(to, Path.GetRelativePath(from, file));
+                Directory.CreateDirectory(Path.GetDirectoryName(copy));
+                File.Copy(file, copy, overwrite: true);
+            }
         }
+
+        /// <summary>The file of a bundle among those for the server.</summary>
+        protected static string FileOnServer(string server, Catalog catalog, string bundle) =>
+            Path.Combine(server, AssetBundleLayout.NameOnServer(catalog.AllBundles.Single(b => b.Name == bundle)));
     }
 
     /// <summary>Takes folders of the project away while a test builds into their place, and puts them back as they were.</summary>

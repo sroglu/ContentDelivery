@@ -229,7 +229,7 @@ namespace PFound.ContentDelivery.Tests
                 Assert.AreEqual(inside, string.Join(", ", catalog.AllBundles.Where(b => b.Local).Select(b => b.Name)));
                 Assert.AreEqual(inside, string.Join(", ", report.Layout.Bundles.Where(b => b.Local).Select(b => b.Name)));
                 Assert.AreEqual(isOffline, File.ReadAllText(report.LayoutTextFile).Contains(", Remote 0.0 KB.\n"), "the list tells how large the app gets");
-                if (isOffline) CollectionAssert.IsEmpty(Directory.GetFiles(report.PublishDirectory), "there is nothing to publish");
+                if (isOffline) CollectionAssert.IsEmpty(Directory.GetFileSystemEntries(report.PublishDirectory), "there is nothing to publish");
             }
         });
 
@@ -267,13 +267,13 @@ namespace PFound.ContentDelivery.Tests
                 CdnUpload.UploadPublishDirectoryAsync(new DirectoryUploader(server), report.PublishDirectory).GetAwaiter().GetResult();
                 foreach (string folder in new[] { report.PublishDirectory, server })
                 {
-                    string[] files = Directory.GetFiles(folder).Select(Path.GetFileName).ToArray();
+                    string[] files = Directory.GetFiles(folder, "*", SearchOption.AllDirectories).Select(Path.GetFileName).ToArray();
                     if (config.OfflineBuild)
                     {
                         CollectionAssert.IsEmpty(files, build);
                         continue;
                     }
-                    CollectionAssert.AreEquivalent(report.Bundles.Select(b => b.Hash), files.Where(AssetBundleLayout.IsShippableBundle), build);
+                    CollectionAssert.AreEquivalent(report.Bundles.Select(b => $"{b.Name}_{b.Hash}"), files.Where(AssetBundleLayout.IsShippableBundle), build);
                     string inside = File.ReadAllText(Path.Combine(ContentPlatform.GetEmbeddedAssetBundlePath(), AssetBundleLayout.EmbeddedCatalogPointerFileName));
                     Assert.AreEqual(inside, files.Single(f => f.EndsWith(".lzma")), build);
                 }

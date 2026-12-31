@@ -65,7 +65,7 @@ namespace PFound.ContentDelivery.Tests
         }
 
         private static string[] FilesIn(string folder) =>
-            Directory.GetFileSystemEntries(folder).Select(Path.GetFileName).ToArray();
+            Directory.GetFiles(folder, "*", SearchOption.AllDirectories).Select(file => Path.GetRelativePath(folder, file).Replace('\\', '/')).ToArray();
 
         private void AssertTheLastBuildIsWhole() => CollectionAssert.IsSubsetOf(s_lastBuild, FilesIn(_inside), "the last build still opens");
 
@@ -74,14 +74,16 @@ namespace PFound.ContentDelivery.Tests
         {
             File.WriteAllText(Path.Combine(_built, "local.bundle"), "local");
             if (offline) File.WriteAllText(Path.Combine(_built, "remote.bundle"), "remote");
-            else foreach (string name in new[] { "local", "remote" }) File.WriteAllText(Path.Combine(_publish, name), name);
+            else
+                foreach (var (folder, name, text) in new[] { ("A", "a_local", "local"), ("B", "b_remote", "remote") })
+                    File.WriteAllText(Path.Combine(Directory.CreateDirectory(Path.Combine(_publish, folder)).FullName, name), text);
             _config.OfflineBuild = offline;
 
             Stage(new Catalog(
                 new[]
                 {
-                    new CatalogBundle { Name = "a", Hash = "local", Local = true, SizeBytes = 5 },
-                    new CatalogBundle { Name = "b", Hash = "remote", Local = offline, SizeBytes = 6 },
+                    new CatalogBundle { Name = "a", Folder = "A", Hash = "local", Local = true, SizeBytes = 5 },
+                    new CatalogBundle { Name = "b", Folder = "B", Hash = "remote", Local = offline, SizeBytes = 6 },
                 },
                 Array.Empty<CatalogAsset>()));
         }
@@ -106,7 +108,7 @@ namespace PFound.ContentDelivery.Tests
             string catalog = opened.FileName;
             CollectionAssert.AreEquivalent(new[] { "local.bundle", catalog, Pointer, Pointer + ".meta" }, FilesIn(_inside));
             string ofThisVersion = AssetBundleLayout.RemoteCatalogPointerFileNameFor(_config.AppVersion()), general = AssetBundleLayout.RemoteCatalogPointerFileName;
-            CollectionAssert.AreEquivalent(new[] { "local", "remote", catalog, ofThisVersion, general }, FilesIn(_publish));
+            CollectionAssert.AreEquivalent(new[] { "A/a_local", "B/b_remote", "Catalogs/" + catalog, ofThisVersion, general }, FilesIn(_publish));
             foreach (string pointer in new[] { ofThisVersion, general })
             {
                 RemoteCatalogPointerReader.TryParseCatalogFileName(File.ReadAllText(Path.Combine(_publish, pointer)), out string named);
@@ -134,8 +136,8 @@ namespace PFound.ContentDelivery.Tests
 
             string catalog = OpenAsTheApp().FileName;
             CollectionAssert.AreEquivalent(FilesIn(_publish), uploads.Keys, "every file, once");
-            CollectionAssert.AreEquivalent(new[] { "local", "remote" }, uploads.Keys.Take(2), "first what the catalog names");
-            Assert.AreEqual(catalog, uploads.Keys[2], "then the catalog");
+            CollectionAssert.AreEquivalent(new[] { "A/a_local", "B/b_remote" }, uploads.Keys.Take(2), "first what the catalog names");
+            Assert.AreEqual("Catalogs/" + catalog, uploads.Keys[2], "then the catalog");
             Assert.IsTrue(uploads.Keys.Skip(3).All(AssetBundleLayout.IsRemoteCatalogPointer), "the pointers last");
         }
 

@@ -24,6 +24,7 @@ namespace PFound.ContentDelivery.Editor
         public struct BuiltBundle
         {
             public string Name;
+            public string Folder;           // of its file on the server
             public string Hash;             // hash of the stored (compressed) object
             public string UncompressedHash; // hash of the raw bundle (== Hash when uncompressed)
             public string[] DirectDependencies;
@@ -50,6 +51,7 @@ namespace PFound.ContentDelivery.Editor
                 catalogBundles.Add(new CatalogBundle
                 {
                     Name = b.Name,
+                    Folder = b.Folder,
                     Hash = b.Hash,
                     UncompressedHash = string.IsNullOrEmpty(b.UncompressedHash) ? b.Hash : b.UncompressedHash,
                     Dependencies = b.DirectDependencies ?? System.Array.Empty<string>(),
