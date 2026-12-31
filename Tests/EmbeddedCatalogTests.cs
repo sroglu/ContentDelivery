@@ -259,8 +259,8 @@ namespace PFound.ContentDelivery.Tests
             using var server = new TestServer();
             foreach (string page in new[] { "{}", "{\"error\":\"please log in\"}" })
             {
-                foreach (string file in new[] { AssetBundleLayout.RemoteCatalogPointerFileName, named })
-                    server.Put(ServerFolder + file, Encoding.UTF8.GetBytes(page));
+                foreach (string file in new[] { ServerFolder + AssetBundleLayout.RemoteCatalogPointerFileName, CatalogsFolder + named })
+                    server.Put(file, Encoding.UTF8.GetBytes(page));
                 LogAssert.Expect(LogType.Warning, new Regex(Regex.Escape(CatalogName) + ".*" + Regex.Escape(named) + ".*names no bundle"));
 
                 var result = await Resolve(server.Url, null, nameInConfig: named);
@@ -274,7 +274,7 @@ namespace PFound.ContentDelivery.Tests
         {
             using var server = new TestServer();
             string folder = server.Url + ServerFolder, built = Publish(server, build: 2);
-            UniTask<RemoteBundleAssetSource> Start(string catalog) => ContentDeliveryBootstrap.InitializeAsync(folder, folder + catalog, Cache);
+            UniTask<RemoteBundleAssetSource> Start(string catalog) => ContentDeliveryBootstrap.InitializeAsync(folder, server.Url + CatalogsFolder + catalog, Cache);
             async UniTask AssertRefused(string catalog, string why)
             {
                 var error = await ErrorOf(Start(catalog));
@@ -286,9 +286,9 @@ namespace PFound.ContentDelivery.Tests
             CollectionAssert.Contains(AssetManager.Sources, source, "the app loads from it");
             Assert.IsTrue(SpriteAtlasBinder.IsEnabled, "and Unity gets the atlases out of it");
 
-            server.Put(ServerFolder + built, CatalogBytes());
+            server.Put(CatalogsFolder + built, CatalogBytes());
             await AssertRefused(built, "other bytes than its name says");
-            server.Put(ServerFolder + "catalog.json", Encoding.UTF8.GetBytes("{\"error\":\"please log in\"}")); // the Wi-Fi of a hotel
+            server.Put(CatalogsFolder + "catalog.json", Encoding.UTF8.GetBytes("{\"error\":\"please log in\"}")); // the Wi-Fi of a hotel
             await AssertRefused("catalog.json", "names no bundle");
         });
 
@@ -299,7 +299,7 @@ namespace PFound.ContentDelivery.Tests
             using var server = new TestServer();
             string silent = Publish(server, build: 2);
             if (isPointer) silent = AssetBundleLayout.RemoteCatalogPointerFileName;
-            server.Put(ServerFolder + silent, new byte[10], silentAfter: 0);
+            server.Put((isPointer ? ServerFolder : CatalogsFolder) + silent, new byte[10], silentAfter: 0);
             LogAssert.Expect(LogType.Warning, new Regex(Regex.Escape(silent) + ".*did not come within 0"));
             TimeSpan soon = TimeSpan.FromMilliseconds(200), late = TimeSpan.FromHours(1);
             var clock = System.Diagnostics.Stopwatch.StartNew();

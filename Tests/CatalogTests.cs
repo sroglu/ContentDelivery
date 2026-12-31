@@ -105,7 +105,7 @@ namespace PFound.ContentDelivery.Tests
             var bundles = new List<CatalogBuilder.BuiltBundle>
             {
                 new CatalogBuilder.BuiltBundle { Name = "shared", Hash = "h_shared", DirectDependencies = new string[0] },
-                new CatalogBuilder.BuiltBundle { Name = "ui", Hash = "h_ui", DirectDependencies = new[] { "shared" } },
+                new CatalogBuilder.BuiltBundle { Name = "ui", Folder = "Interface", Hash = "h_ui", DirectDependencies = new[] { "shared" } },
             };
             var packs = new List<CatalogBuilder.PackRecord>
             {
