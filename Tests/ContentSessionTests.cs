@@ -39,6 +39,7 @@ namespace PFound.ContentDelivery.Tests
             public string Name;    // the file name of its catalog
             public string App;     // the folder that an app of this release has inside
             public string Publish; // the folder with the files for the server
+            public Catalog Catalog;
 
             /// <summary>Of a catalog, or of the bundle with this hash.</summary>
             public string PathOf(string file) => Directory.GetFiles(Publish, "*" + file, SearchOption.AllDirectories).Single();
@@ -99,12 +100,12 @@ namespace PFound.ContentDelivery.Tests
         {
             var report = CatalogEditorBuildRunner.Build(config, groups);
             string name = File.ReadAllText(Path.Combine(ContentPlatform.GetEmbeddedAssetBundlePath(), AssetBundleLayout.EmbeddedCatalogPointerFileName));
-            var release = new Release { Name = name, App = Path.Combine(Root, name, "app"), Publish = Path.Combine(Root, name, "publish") };
+            var release = new Release { Name = name, App = Path.Combine(Root, name, "app"), Publish = Path.Combine(Root, name, "publish"), Catalog = CatalogJson.Parse(report.CatalogJson) };
             CopyFiles(ContentPlatform.GetEmbeddedAssetBundlePath(), release.App);
             CopyFiles(report.PublishDirectory, release.Publish);
 
             _shortNames[name] = "b" + config.CatalogBuildNumber;
-            foreach (var bundle in CatalogJson.Parse(report.CatalogJson).AllBundles)
+            foreach (var bundle in release.Catalog.AllBundles)
             {
                 string text = $"{Folder}/{bundle.Name}.txt";
                 _shortNames[bundle.Hash] = File.Exists(text) ? File.ReadAllText(text).Split(' ')[0] : bundle.Name;
@@ -454,7 +455,9 @@ namespace PFound.ContentDelivery.Tests
             Name(_seaApart);
             await StartAsync();
             await _session.LoadPackAsync("coast");
-            string file = Path.Combine(_options.DownloadsFolder, FileOf("sea4"));
+            // It comes packed and lies here unpacked, so it has another name than on the server.
+            string file = Path.Combine(_options.DownloadsFolder, AssetBundleLayout.NameOfDownload(_seaApart.Catalog.AllBundles.Single(b => b.Name == "sea")));
+            Assert.IsTrue(File.Exists(file), "the download");
             var sea = AssetManager.LoadAssetAsync<TextAsset>("sea");
             await sea.Task;
 
